@@ -188,7 +188,7 @@ const elements = {
     conversationBotAvatarInput: document.getElementById('conversationBotAvatarInput'),
     conversationBotAvatarClear: document.getElementById('conversationBotAvatarClear'),
     conversationBotNameInput: document.getElementById('conversationBotNameInput'),
-    // 对话模型的单模型字段已移除；卡片与两个下拉由 providers.js 直接 getElementById，不经 elements。
+    // 对话模型的单模型字段已移除；卡片与两个下拉由 providers-chat.js / providers-model.js 直接 getElementById，不经 elements。
     // 对话优化：思考强度（四档下拉，off 即"不思考"）+ 第三人称两段式开关，位置在「设置 → 模型」。
     settingThinkingEffort: document.getElementById('settingThinkingEffort'),
     thinkingModeHint: document.getElementById('thinkingModeHint'),

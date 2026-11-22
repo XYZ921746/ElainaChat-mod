@@ -1,6 +1,6 @@
 // 插件 Agent 工具桥：把插件注册的工具接进 ElainaOps 注册表，模型调用直达插件实现。
 // 分工：本文件只管「校验 + 命名 + 通道」；故障预算（exec 抛错计入插件错误）与生命周期（停用摘除 / 启用挂回）在
-// mods-host-extras.js 的 agentToolsHostApi。
+// mods-host.js 的 agentToolsHostApi。
 // 通道完全开放且与权限档位解耦：不设确认层、不接 off/strict/auto/full（那套档位管的是内置的电脑操作）——
 // 安装即信任，安全交由安装决策与开源社区审查。可见性两处：manifest.capabilities 的声明让"带工具"在清单里
 // 可见，插件卡片列出登记的工具名。

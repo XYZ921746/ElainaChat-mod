@@ -137,7 +137,7 @@
     /** 简易事件总线（宿主 ↔ 插件、插件 ↔ 插件） */
     const bus = new Map();
 
-    // 插槽登记在 mods-slots.js、清单发现与排序在 mods-load.js、脚本注入在 mods-loader.js：本文件只做装配。
+    // 插槽登记在 mods-slots.js、加载管线在 mods-load.js、脚本注入与错误隔离在 mods-runtime.js、宿主接口在 mods-host.js：本文件只做装配。
 
     /** 插件脚本通过它注册初始化函数（在脚本执行时调用） */
     const pendingRegistrations = new Map();

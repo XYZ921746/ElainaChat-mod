@@ -199,7 +199,7 @@ function takePendingAgentImage() {
 }
 
 function phoneVisionModelConfigured() {
-    // 视觉配置可能来自选中的对话模型提供商；providers.js 未加载时退回旧字段判定。
+    // 视觉配置可能来自选中的对话模型提供商；providers-capability.js 未加载时退回旧字段判定。
     if (typeof visionConfigured === 'function') return visionConfigured();
     return state.settings.visionEnabled === true
         && Boolean(String(state.settings.visionBaseUrl || '').trim() && String(state.settings.visionModel || '').trim());
