@@ -335,7 +335,6 @@ function extractReplyTags(text) {
 async function describeImageWithVision(prompt, imageDataUrl) {
     const cfg = resolveVisionConfig();
     const base = cfg.baseUrl.replace(/\/+$/, '');
-    const endpoint = /\/chat\/completions$/i.test(base) ? base : `${base}/chat/completions`;
     const messages = [
         {
             role: 'system',
@@ -352,16 +351,24 @@ async function describeImageWithVision(prompt, imageDataUrl) {
     // 画面转述的超时要比普通请求宽松：网关强制开思考时，模型要先想再答，看图尤其慢；
 // 用默认的 120 秒实测会稳定撞「Direct provider request failed: timeout」，这一格整个白截。
 const VISION_DESCRIBE_TIMEOUT_MS = 200000;
-    const result = await postJsonFromDevice(endpoint, {
+    // 走对话网关：图片部件（image_url）由服务端按协议转换，页面不再自己拼请求体。
+    const result = await postProviderChat({
+        baseUrl: base,
+        apiFormat: 'openai-compatible',
         model: cfg.model,
         messages,
         // 画面转述要列元素与建议坐标，512 在「网关强制开思考」的模型上会先被思考吃光、正文被截成半句
         // （实测只剩「1) 这是什么应用、什么页面」）。2048 是上限不是定额，短回答不会因此变长。
-        max_tokens: 2048
-    }, { Authorization: 'Bearer ' + (cfg.apiKey || 'sk-no-key') }, { timeoutMs: VISION_DESCRIBE_TIMEOUT_MS });
+        maxTokens: 2048,
+        stream: false,
+        // 服务端上游超时也按这个值给（钳在 10 分钟内）：不显式给的话服务端按默认 120s 掐断，
+        // 页面等 200s 就没了意义。
+        timeoutMs: VISION_DESCRIBE_TIMEOUT_MS,
+        key: String(cfg.apiKey || 'sk-no-key'),
+        keyRef: ''
+    }, VISION_DESCRIBE_TIMEOUT_MS);
     if (!result.ok) await throwProviderResponseError(result, '视觉模型请求失败');
-    const text = result.payload?.choices?.[0]?.message?.content;
-    return typeof text === 'string' ? text : '';
+    return String(result.payload?.text || '');
 }
 
 function splitVoiceReply(rawText) {

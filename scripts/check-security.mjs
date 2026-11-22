@@ -14,7 +14,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
 import { readFrontend } from './frontend-sources.mjs';
-import { runChecks, ROOT, startGoServer } from './check-harness.mjs';
+import { runChecks, ROOT, startGoServer, cleanupDir } from './check-harness.mjs';
 import { extractFunction } from './check-source.mjs';
 
 // 写入黑名单与内网判定的"函数级矩阵"住在 go test 里：
@@ -120,6 +120,20 @@ async function caseSecurityHardening(c) {
             c.ok(!(relayBody && relayBody.relayError),
                 '本机经中转访问本机服务仍放行（否则 Ollama 会挂）',
                 relayBody && relayBody.message);
+
+            // 服务商代理与中转共用同一套 SSRF 口径：自定义搜索源指向云元数据地址必须被拒。
+            const metaProvider = await fetch(`${base}/api/provider/search`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    provider: 'custom', key: 'k', query: 'q',
+                    endpoint: 'https://169.254.169.254/search',
+                }),
+            });
+            const metaProviderBody = await metaProvider.json().catch(() => null);
+            c.ok(metaProvider.status === 403 && metaProviderBody && metaProviderBody.ok === false,
+                '★ 服务商代理拒绝云元数据地址（与中转同一套 SSRF 判定）',
+                'HTTP ' + metaProvider.status);
         }
 
         // 内网判定的函数级穷举在 go test；这里验的是"来源分层"接在真实路由上：
@@ -287,8 +301,8 @@ async function caseSecurityHardening(c) {
         if (lanSrv) { try { lanSrv.stop(); } catch { /* ignore */ } }
         // 探针可能还残留（用例中途抛异常时），这里再收一次
         cleanProbes();
-        rmSync(LOG_DIR, { recursive: true, force: true });
-        rmSync(DATA_DIR, { recursive: true, force: true });
+        cleanupDir(LOG_DIR);
+        cleanupDir(DATA_DIR);
     }
 }
 
@@ -471,7 +485,7 @@ async function caseLANShare(c) {
     const srv = await startGoServer({ env: { DATA_DIR: dataTmp, LOG_DIR: path.join(dataTmp, 'logs'), ELAINA_CONFIG_FILE: cfgPath } });
     if (!srv) {
         c.ok(true, '环境性跳过：本机没有 Go 工具链，起不了真实服务端');
-        rmSync(dataTmp, { recursive: true, force: true });
+        cleanupDir(dataTmp);
         return;
     }
     try {
@@ -569,12 +583,16 @@ async function caseLANShare(c) {
                 }
             } finally {
                 try { fresh.stop(); } catch { /* ignore */ }
-                rmSync(freshDir, { recursive: true, force: true });
+                // 等进程真的退出再删：Windows 上刚 kill 的进程还握着日志文件与监听 socket，
+                // 立刻 rm 会 EPERM（force 只忽略「不存在」，不忽略「被占用」）。
+                await fresh.stopped();
+                cleanupDir(freshDir);
             }
         }
     } finally {
         srv.stop();
-        rmSync(dataTmp, { recursive: true, force: true });
+        await srv.stopped();
+        cleanupDir(dataTmp);
     }
 }
 

@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -269,5 +270,22 @@ func TestTraceHelpers(t *testing.T) {
 	}
 	if got := flattenContent([]any{map[string]any{"type": "image_url", "image_url": map[string]any{"url": "AAAA"}}}); !strings.Contains(got, "图片") {
 		t.Fatalf("图片不应把 base64 记进日志：%q", got)
+	}
+}
+
+func TestValidateTargetGate(t *testing.T) {
+	// market 自定义源这类「客户端给地址、服务端去 GET」的入口与代理端点同一套口径。
+	h := New(logx.Discard())
+	if status, _ := h.ValidateTarget(context.Background(), "http://169.254.169.254/latest/meta-data/", "203.0.113.5:1234"); status == 0 {
+		t.Fatal("云元数据地址应被拒绝")
+	}
+	if status, _ := h.ValidateTarget(context.Background(), "http://192.168.1.10/index.json", "203.0.113.5:1234"); status == 0 {
+		t.Fatal("公网来源访问内网应被拒绝")
+	}
+	if status, _ := h.ValidateTarget(context.Background(), "ftp://example.com/index.json", "127.0.0.1:1234"); status == 0 {
+		t.Fatal("非 http/https 应被拒绝")
+	}
+	if status, _ := h.ValidateTarget(context.Background(), "https://example.com/index.json", "127.0.0.1:1234"); status != 0 {
+		t.Fatalf("本机来源访问公网地址应放行：%d", status)
 	}
 }

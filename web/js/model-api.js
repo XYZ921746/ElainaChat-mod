@@ -1,5 +1,6 @@
 // 嵌入 / 重排序的调用接口：模型区「嵌入」「重排序」两类的唯一请求出口，后续消费方（记忆召回等）也走这两个函数。
-// 请求一律经 postJsonFromDevice（APK 原生 / 本机中转 / 直连三级出口），Key 缺失与上游错误抛 ClientApiError。
+// 远程请求经 /api/provider/embeddings|rerank 服务端代理（URL 拼接、请求体、响应归一路都由 Go 完成）；
+// 对话模型兜底（chatEmbeddingFallback / chatRerankFallback）仍在本地跑。Key 缺失与上游错误抛 ClientApiError。
 'use strict';
 
 // 嵌入 / 重排序的绑定值允许两种形态：专用提供商 id，或对话模型兜底。
@@ -17,10 +18,6 @@ function isChatCurrentBinding(value) {
 
 function chatCurrentBindingValue() {
     return CHAT_CURRENT_BINDING;
-}
-
-function chatModelBindingValue(providerId, model) {
-    return CHAT_MODEL_BINDING_PREFIX + String(providerId || '') + ':' + String(model || '');
 }
 
 // 当前对话实际要用的「提供商 × 模型」：会话级绑定有效时优先，否则回落默认模型。
@@ -224,17 +221,16 @@ async function callEmbeddingAPI(texts, { providerId = '' } = {}) {
     if (!baseUrl) throw new ClientApiError('APP_BAD_URL', '这家嵌入服务还没填接口地址');
     const model = String(target.model || '').trim();
     if (!model) throw new ClientApiError('APP_BAD_URL', '这家嵌入服务还没填模型名');
-    const result = await postJsonFromDevice(baseUrl + '/embeddings', { model, input }, {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-    }, { timeoutMs: 60000 });
-    if (!result.ok) await throwProviderResponseError(result, '嵌入请求失败');
-    const data = Array.isArray(result.payload?.data) ? result.payload.data : [];
-    const embeddings = data
-        .map((item) => (Array.isArray(item?.embedding) ? item.embedding : null))
-        .filter(Boolean);
+    const result = await postProviderProxy('embeddings', {
+        baseUrl,
+        model,
+        ...providerKeyPayload('provider:' + target.provider.id, apiKey),
+        input
+    }, 60000);
+    if (!result.ok) throw providerProxyError(result, '嵌入请求失败');
+    const embeddings = Array.isArray(result.payload?.embeddings) ? result.payload.embeddings : [];
     if (!embeddings.length) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '嵌入接口没有返回向量（data.embedding 为空）');
-    return { embeddings, model, dims: embeddings[0].length };
+    return { embeddings, model, dims: Number(result.payload?.dims) || embeddings[0].length };
 }
 
 // 通用 /rerank（Jina / Cohere / 硅基流动同形状）：POST {base}/rerank { model, query, documents, top_n? }，
@@ -251,19 +247,17 @@ async function callRerankAPI(query, documents, { topN = 0, providerId = '' } = {
     if (!baseUrl) throw new ClientApiError('APP_BAD_URL', '这家重排序服务还没填接口地址');
     const model = String(target.model || '').trim();
     if (!model) throw new ClientApiError('APP_BAD_URL', '这家重排序服务还没填模型名');
-    const body = { model, query: String(query ?? ''), documents: docs };
     const n = Math.floor(Number(topN) || 0);
-    if (n > 0) body.top_n = n;
-    const result = await postJsonFromDevice(baseUrl + '/rerank', body, {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json'
-    }, { timeoutMs: 60000 });
-    if (!result.ok) await throwProviderResponseError(result, '重排序请求失败');
-    const raw = Array.isArray(result.payload?.results) ? result.payload.results : [];
-    const results = raw
-        .map((r) => ({ index: Number(r?.index), relevanceScore: Number(r?.relevance_score ?? r?.score ?? 0) }))
-        .filter((r) => Number.isInteger(r.index) && r.index >= 0 && r.index < docs.length)
-        .sort((a, b) => b.relevanceScore - a.relevanceScore);
+    const result = await postProviderProxy('rerank', {
+        baseUrl,
+        model,
+        ...providerKeyPayload('provider:' + target.provider.id, apiKey),
+        query: String(query ?? ''),
+        documents: docs,
+        topN: n
+    }, 60000);
+    if (!result.ok) throw providerProxyError(result, '重排序请求失败');
+    const results = Array.isArray(result.payload?.results) ? result.payload.results : [];
     if (!results.length) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '重排序接口没有返回结果（results 为空）');
     return { results, model };
 }

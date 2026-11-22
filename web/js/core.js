@@ -149,26 +149,29 @@ function mergeLeadingSystemMessages(messages) {
     return [{ role: 'system', content: merged }, ...list.slice(end)];
 }
 
-// 三种协议实现在 chat-providers.js：普通 <script> 作用域独立，依赖必须显式挂到 window，
-    // 加新依赖要同步加到这里，漏了只会在运行到那一步炸（check-chat-providers.mjs 会扫 deps() 断言）。
-window.ChatDeps = {
-    ClientApiError,
-    getChatBaseUrl,
-    stripChatFunctionSuffix,
-    isDeepSeekOfficial,
-    postJsonFromDevice,
-    requestChatJson,
-    buildThinkingParams,
-    normalizeChatReply,
-    throwProviderResponseError,
-    extractTextContent,
-    stripThinkTags,
-    resolveOutputTokenLimit,
-    ANTHROPIC_MIN_MAX_TOKENS,
-};
+/* 本轮回复的元信息交给调用方：工具调用、停止原因、思考正文、tools 是否被网关剥掉。
+   只写调用方给的容器（opts.replyInfo），没有就什么也不做。 */
+function reportChatReplyInfo(opts, info) {
+    if (opts && opts.replyInfo) Object.assign(opts.replyInfo, info);
+}
 
 async function callChatAPI(messages, opts = {}, settings = activeChatSettings()) {
     const format = getChatApiFormat(settings);
+    // 发送前预检：默认模型对失效（删掉默认供应商 / 添加时没勾"设为默认"）时，
+    // settings 回落到原始值 —— providerId 为空、flat apiKey 在多供应商迁移后也是空的。
+    // 这种请求注定 400 APP_KEY_MISSING，而那条文案会把"已有 Key 但没选默认"
+    // 误导成"没填 Key"（实测：卡片上有 Key 仍报「需要填写 Key」）。
+    // 本地判定我们有而服务端没有：chatProviderKeys 里有没有已配置的 Key，决定了指引方向。
+    const hasInlineKey = String(settings.apiKey || '').trim() !== '';
+    const hasKeyRef = String(settings.providerId || '').trim() !== '';
+    if (!hasInlineKey && !hasKeyRef) {
+        const anyConfigured = Object.values(state.settings.chatProviderKeys || {})
+            .some((v) => String(v || '').trim() !== '');
+        throw new ClientApiError(anyConfigured ? 'DEFAULT_MODEL_NOT_SET' : 'NO_CHAT_PROVIDER',
+            anyConfigured
+                ? '已配置的模型还没有被设为默认：到 设置 → 模型 → 总览 的「当前使用」里选择默认对话模型。'
+                : '还没有可用的对话模型：先在 设置 → 模型 里添加提供商并配置 Key，再设为默认。');
+    }
     if (!String(settings.apiKey || '').trim() && String(settings.dashscopeApiKey || '').trim()
         && /dashscope\.aliyuncs\.com/i.test(String(settings.baseUrl || ''))) {
         settings = Object.assign({}, settings, { apiKey: settings.dashscopeApiKey });
@@ -190,8 +193,50 @@ async function callChatAPI(messages, opts = {}, settings = activeChatSettings())
     });
     // 只记 role 不记内容（可能含对话隐私与图片 base64），顺带记输出上限便于对 400。
     console.log(`[Chat] ${format} 发送 ${normalized.length} 条：${normalized.map(m => m && m.role).join(',')}，输出上限 ${Number.isFinite(resolvedOpts.maxTokens) ? resolvedOpts.maxTokens : '服务商默认'}`);
-    // 按格式分发到 chat-providers.js 的 PROVIDERS 表；新增格式只改那边一处。
-    return window.ChatProviders.forFormat(format)(normalized, resolvedOpts, settings);
+    // 网关请求：三协议差异由服务端按 apiFormat 处理；页面侧不再组装请求体。
+    // 网关返回 { ok, status, payload }，与非流式解析同构，下面统一走一次解析。
+    const proxyBody = {
+        baseUrl: String(settings.baseUrl || '').trim(),
+        apiFormat: format,
+        model: String(settings.model || '').trim(),
+        messages: normalized,
+        maxTokens: resolvedOpts.maxTokens,
+        thinking: resolvedOpts.thinking === true,
+        thinkingEffort: String(resolvedOpts.thinkingEffort || ''),
+        stream: resolvedOpts.stream !== false,
+        ...(resolvedOpts.temperature !== undefined && { temperature: resolvedOpts.temperature }),
+        ...(resolvedOpts.topP !== undefined && { topP: resolvedOpts.topP }),
+        ...(Array.isArray(resolvedOpts.tools) && resolvedOpts.tools.length ? { tools: resolvedOpts.tools } : {}),
+        ...(typeof providerKeyPayload === 'function'
+            ? providerKeyPayload(settings.providerId ? 'provider:' + settings.providerId : '', settings.apiKey,
+                // 连接测试的草稿 Key 还没落进密钥表，也不该等它落盘：带 forceInline 让 Key 随本次请求体直发。
+                // 正常对话路径不带 forceInline —— Web 端的 Key 只走 keyRef，请求体不出现明文。
+                settings.forceInlineKey === true)
+            : { key: String(settings.apiKey || '') })
+    };
+    const result = await postProviderChat(proxyBody, resolvedOpts.timeoutMs, resolvedOpts.onDelta, resolvedOpts.signal);
+    if (!result.ok) await throwProviderResponseError(result, '对话服务请求失败');
+    if (!result.payload) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '对话服务返回格式异常');
+    const payload = result.payload;
+    const toolCalls = Array.isArray(payload.toolCalls)
+        ? payload.toolCalls.map((call) => ({
+            id: String(call?.id || ''),
+            name: String(call?.name || ''),
+            args: (call && typeof call.args === 'object' && call.args) ? call.args : {},
+            badArgs: call?.badArgs === true,
+            raw: String(call?.raw || '')
+        }))
+        : [];
+    const reasoning = String(payload.reasoning || '');
+    reportChatReplyInfo(opts, {
+        toolCalls,
+        finishReason: String(payload.finishReason || ''),
+        toolsSkipped: payload.toolsSkipped === true,
+        reasoning
+    });
+    // 网关剥过 tools 就记下来：下一轮提示词据此改教标签写法（见 agent-tools.js）。
+    if (typeof noteToolsSkipped === 'function') noteToolsSkipped(payload.toolsSkipped === true);
+    return normalizeChatReply(payload.text, reasoning, toolCalls);
 }
 
 // 取 Live2D 插件注册的服务；插件不在/停用时返回 null（D3）。

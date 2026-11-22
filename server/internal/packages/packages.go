@@ -57,6 +57,8 @@ type InstallResult struct {
 	Files int    `json:"files,omitempty"`
 	Skip  int    `json:"skipped,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Code 是失败原因的语义码（页面据此选措辞）；上游/文件系统给的原始错误没有码，留空。
+	Code string `json:"code,omitempty"`
 }
 
 // Skill 是 /api/skills 的一条。kind 永远是 knowledge：
@@ -215,7 +217,10 @@ func (m *Manager) ScanMods() ([]plugin.Module, []InstallResult, error) {
 		}
 		if exists {
 			// 覆盖会把用户已有设置一并带走，所以明确报「已安装」并清掉包。
-			results = append(results, InstallResult{Zip: zipName, OK: false, Error: fmt.Sprintf("插件 %s 已安装（如需更新请先卸载）", id)})
+			results = append(results, InstallResult{
+				Zip: zipName, OK: false, ID: id, Code: "PLUGIN_ALREADY_INSTALLED",
+				Error: fmt.Sprintf("插件 %s 已安装（如需更新请先卸载）", id),
+			})
 			_ = os.Remove(filepath.Join(m.ModsDir, zipName))
 			continue
 		}

@@ -79,9 +79,12 @@ function syncExtMenuParent() {
     }
 }
 
-// 模型列表接口的地址：OpenAI 系 Base URL 惯例带 /v1，故直接拼 /models；Anthropic 惯例不带，而它的 Models API 在 /v1/models，直接拼会 404。这条规则必须与 chat-providers.js 里 callAnthropicChat 拼 /messages 的规则一致，否则会出现"对话能通、获取模型 404"。
+// 模型列表接口的地址：OpenAI 系 Base URL 惯例带 /v1，故直接拼 /models；Anthropic 惯例不带，而它的 Models API 在 /v1/models，直接拼会 404。这条规则必须与对话网关（internal/relay/chat.go 的 buildAnthropicChat）拼 /messages 的规则一致，否则会出现"对话能通、获取模型 404"。
 async function init() {
     syncViewportHeight();
+    // 后端存活监测不依赖数据加载：越早开始，掉线横幅越早出现（监视器自带启动宽限，
+    // APK 会先等 __nodeReadyPromise，不会把「服务正在启动」误报成异常）。
+    void window.ServerHealth?.start?.();
     // 先把 data/ 里的数据读进内存缓存（必须在任何读取之前）：Web 用同步 XHR、APK 用异步 Filesystem，这里 await 一次读完；两条路都不让业务代码写平台判断，差异全在 store.js 里。
     await Store.bootstrap();
     // 首帧外观由 index.html 的内联脚本按启动快照回放；这里读完真实数据后再校准一次并更新快照（首次访问无快照、APK 上尤其必要）。

@@ -611,7 +611,9 @@ async function deleteTtsProvider(id) {
     const ok = await showCustomConfirm('删除「' + ((prov && prov.name) || '未命名') + '」？\n\n它的 API Key 也会一并清掉。');
     if (!ok) return;
     s.ttsProviders = (s.ttsProviders || []).filter((p) => p.id !== id);
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') delete s.chatProviderKeys[id];
+    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
+    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
+    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
     if (s.defaultTtsProviderId === id) s.defaultTtsProviderId = (s.ttsProviders[0] || {}).id || '';
     ttsProviderEditingId = '';
     ttsProviderDetailOpen = false;
@@ -629,6 +631,8 @@ async function testTtsProviderDraft() {
     await withSettingsTestButton(btn, '测试中…', async () => {
         commitTtsProviderDetail();
         const cfg = ttsProviderSettings(prov);
+        // 测试按钮读的是详情页输入框里的草稿 Key，可能还没落盘：直接随请求体发，别等密钥表。
+        cfg.forceInlineKey = true;
         const name = prov.name || '这家服务';
         if (prov.apiFormat === 'mimo') {
             const audio = await generateMimoTtsAudio('你好，这是语音连接测试。', cfg);
@@ -650,18 +654,17 @@ async function testTtsProviderDraft() {
         }
         if (!cfg.minimaxApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先填写 MiniMax API Key');
         if (!cfg.minimaxVoice) throw new ClientApiError('BAD_REQUEST', '请先填写自己的 MiniMax 音色 ID');
-        const result = await postJsonFromDevice(MINIMAX_TTS_HTTP, {
-            model: cfg.minimaxModel,
+        const result = await postProviderProxyAudio({
+            format: 'minimax',
+            ...providerKeyPayload('provider:' + prov.id, cfg.minimaxApiKey, true),
             text: 'こんにちは、接続テストです。',
-            stream: false,
-            language_boost: 'Japanese',
-            voice_setting: { voice_id: cfg.minimaxVoice, speed: 1, vol: 1, pitch: 0 },
-            audio_setting: { sample_rate: 24000, bitrate: 128000, format: 'mp3', channel: 1 }
-        }, { Authorization: `Bearer ${cfg.minimaxApiKey}` });
-        if (!result.ok || Number(result.payload?.base_resp?.status_code || 0) !== 0) {
-            await throwProviderResponseError(result, 'MiniMax 语音连接测试失败');
-        }
-        if (!String(result.payload?.data?.audio || '')) throw new ClientApiError('UPSTREAM_UNAVAILABLE', 'MiniMax 返回了空音频');
+            model: cfg.minimaxModel,
+            voice: cfg.minimaxVoice,
+            speed: 1,
+            volume: 1
+        }, 120000);
+        if (!result.ok) throw providerProxyError(result, 'MiniMax 语音连接测试失败');
+        if (!result.bytes || !result.bytes.byteLength) throw new ClientApiError('UPSTREAM_UNAVAILABLE', 'MiniMax 返回了空音频');
         showCustomAlert(name + ' 已成功返回测试音频，Key、模型与音色 ID 可以使用。', '语音连接正常');
     });
 }
@@ -771,7 +774,9 @@ async function deleteAsrProvider(id) {
     const ok = await showCustomConfirm('删除「' + ((prov && prov.name) || '未命名') + '」？\n\n它的 API Key 也会一并清掉；删除后云端语音转文字随之关闭。');
     if (!ok) return;
     s.asrProviders = (s.asrProviders || []).filter((p) => p.id !== id);
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') delete s.chatProviderKeys[id];
+    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
+    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
+    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
     if (s.defaultAsrProviderId === id) s.defaultAsrProviderId = '';
     asrProviderEditingId = '';
     asrProviderDetailOpen = false;
@@ -801,36 +806,24 @@ async function testAsrProviderDraft() {
         if (!key) throw new ClientApiError('APP_KEY_MISSING', '请先填写 API Key');
         const samples = new Float32Array(ASR_TARGET_SAMPLE_RATE * 0.5); // 0.5s 静音
         try {
-            if (prov.apiFormat === 'aliyun') {
-                if (/streaming/i.test(model)) {
-                    show('❌ 「' + model + '」是实时流式模型（走 WebSocket），本应用调不了 —— 请改用非流式模型', false);
-                    return;
-                }
-                const result = await postJsonFromDevice(baseUrl,
-                    buildAliyunAsrRequestBody(model, float32ToWavBase64(samples, ASR_TARGET_SAMPLE_RATE)),
-                    { Authorization: `Bearer ${key}`, 'X-DashScope-DataInspection': 'enable' }, { timeoutMs: 20000 });
-                if (result.ok || isAsrNoWordsError(result)) {
-                    show('✅ 连接成功（HTTP ' + (result.status || 200) + '）：Key 有效、' + model + ' 可调用'
-                        + (result.ok ? '' : '（测试发的是 0.5 秒静音，模型如实回「没有听到词」—— 属正常，录真话就会出文字）'), true);
-                } else {
-                    show('❌ ' + String(result.payload?.base_resp?.status_msg || result.payload?.message
-                        || result.payload?.error?.message || result.payload?.error || ('HTTP ' + result.status))
-                        + '（HTTP ' + (result.status || '?') + '）', false);
-                }
+            if (prov.apiFormat === 'aliyun' && /streaming/i.test(model)) {
+                show('❌ 「' + model + '」是实时流式模型（走 WebSocket），本应用调不了 —— 请改用非流式模型', false);
+                return;
+            }
+            const result = await postProviderProxy('asr', {
+                format: prov.apiFormat === 'mimo' ? 'mimo' : 'aliyun',
+                ...providerKeyPayload('provider:' + prov.id, key, true),
+                audio: float32ToWavBase64(samples, ASR_TARGET_SAMPLE_RATE),
+                baseUrl,
+                model
+            }, 20000);
+            if (result.ok) {
+                const heard = String(result.payload?.text || '');
+                show('✅ 连接成功（HTTP ' + (result.status || 200) + '）：Key 有效、' + model + ' 可调用'
+                    + (heard ? '' : '（测试发的是 0.5 秒静音，返回空文本属正常，录真话就会出文字）'), true);
             } else {
-                // 与 asr.js 的 MiMo 运行时同一条规则：已有版本段（可能是 /v4）就原样用，缺才补 /v1。
-                const strippedAsrBase = stripChatFunctionSuffix(baseUrl);
-                const asrBase = /\/v\d+$/i.test(strippedAsrBase) ? strippedAsrBase : strippedAsrBase + '/v1';
-                const result = await postJsonFromDevice(asrBase + '/chat/completions', {
-                    model,
-                    messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: `data:audio/wav;base64,${float32ToWavBase64(samples, ASR_TARGET_SAMPLE_RATE)}`, format: 'wav' } }] }],
-                    asr_options: { language: 'zh' },
-                    stream: false
-                }, { 'api-key': key, 'Content-Type': 'application/json' }, { timeoutMs: 20000 });
-                show(result.ok
-                    ? '✅ 连接成功（HTTP ' + (result.status || 200) + '）：' + model + ' 可用'
-                    : '❌ ' + String(result.payload?.message || result.payload?.error?.message || result.payload?.error || ('HTTP ' + result.status))
-                        + '（HTTP ' + (result.status || '?') + '）', result.ok);
+                show('❌ ' + String(result.message || ('HTTP ' + result.httpStatus))
+                    + '（HTTP ' + (result.status || '?') + '）', false);
             }
         } catch (err) {
             show('❌ ' + (err.message || err), false);
@@ -952,7 +945,9 @@ async function deleteSimpleProvider(kind, id) {
     const ok = await showCustomConfirm('删除「' + ((prov && prov.name) || '未命名') + '」？\n\n它的 API Key 也会一并清掉。');
     if (!ok) return;
     s[kind + 'Providers'] = (s[kind + 'Providers'] || []).filter((p) => p.id !== id);
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') delete s.chatProviderKeys[id];
+    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
+    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
+    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
     if (isEmbedding && s.defaultEmbeddingProviderId === id) s.defaultEmbeddingProviderId = (s.embeddingProviders[0] || {}).id || '';
     if (!isEmbedding && s.defaultRerankProviderId === id) s.defaultRerankProviderId = (s.rerankProviders[0] || {}).id || '';
     if (isEmbedding) { embeddingProviderEditingId = ''; embeddingProviderDetailOpen = false; }
@@ -976,18 +971,14 @@ async function fetchSimpleProviderModels(kind) {
     btn.disabled = true;
     btn.textContent = '⏳ 获取中…';
     try {
-        const models = await fetchModelList(prov.baseUrl, getProviderSecret(prov.id), 'openai-compatible');
+        const models = await fetchModelList(prov.baseUrl, getProviderSecret(prov.id), 'openai-compatible', { providerId: prov.id });
         if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
         const modelInput = document.getElementById(kind === 'embedding' ? 'settingEmbeddingModel' : 'settingRerankModel');
         if (modelInput && !String(modelInput.value || '').trim()) modelInput.value = models[0];
         showCustomAlert('可用模型（前 30 个）：\n' + models.slice(0, 30).join('\n')
             + (models.length > 30 ? '\n… 共 ' + models.length + ' 个' : ''), '获取模型');
     } catch (err) {
-        const detail = String(err?.message || err);
-        const isNetwork = /Failed to fetch|NetworkError|Load failed/i.test(detail);
-        showCustomAlert('获取模型列表失败：' + detail
-            + (isNetwork ? '\n\n（浏览器直连被跨域拦截且本机中转不可用）' : '')
-            + '\n\n拉不到列表也可以直接手动填模型名。', '获取模型');
+        showCustomAlert(modelFetchFailureText(err), '获取模型');
     } finally {
         btn.disabled = false;
         btn.textContent = old;
@@ -1233,55 +1224,6 @@ function openModelPageForAnchor(anchorId) {
     modelFilter = 'chat';
     modelSectionPage = 'chat';
     renderModelPage();
-}
-
-/**
- * 某类模型「当前用谁」的一句话摘要。手机「我的」每行直接显示它 ——
- * 不点进去就能知道全家现在用的是什么，这是入口不收起来的前提（收起来反而更难找）。
- */
-function describeModelBinding(kind) {
-    const s = state.settings;
-    const listOf = (k) => (Array.isArray(s[k + 'Providers']) ? s[k + 'Providers'] : []);
-    const providerName = (k, id) => {
-        const p = listOf(k).find((x) => x.id === String(id || ''));
-        return p ? String(p.name || '未命名') : '';
-    };
-    if (kind === 'chat') {
-        const pair = s.defaultChatModel || {};
-        const prov = listOf('chat').find((p) => p.id === pair.providerId);
-        const n = listOf('chat').length;
-        if (!n) return '还没有供应商';
-        if (!prov || !pair.model) return n + ' 家供应商 · 未选默认模型';
-        return pair.model + ' · ' + n + ' 家供应商';
-    }
-    if (kind === 'tts') {
-        const p = typeof activeTtsProvider === 'function' ? activeTtsProvider() : null;
-        return p ? String(p.name || '未命名') : '还没有供应商';
-    }
-    if (kind === 'asr') {
-        const p = typeof activeAsrProvider === 'function' ? activeAsrProvider() : null;
-        if (!p) return '不使用云端识别';
-        return String(p.name || '未命名');
-    }
-    if (kind === 'embedding') {
-        const raw = String(s.defaultEmbeddingProviderId || '');
-        if (typeof isChatModelBinding === 'function' && isChatModelBinding(raw)) {
-            const pair = typeof resolveCurrentChatPair === 'function' ? resolveCurrentChatPair() : null;
-            return pair ? ('对话模型 · ' + pair.model) : '未启用 · 只按关键词召回';
-        }
-        const name = providerName('embedding', raw);
-        return name || '未启用 · 只按关键词召回';
-    }
-    if (kind === 'rerank') {
-        const raw = String(s.defaultRerankProviderId || '');
-        if (typeof isChatModelBinding === 'function' && isChatModelBinding(raw)) {
-            const pair = typeof resolveCurrentChatPair === 'function' ? resolveCurrentChatPair() : null;
-            return pair ? ('对话模型 · ' + pair.model) : '未启用 · 保持召回顺序';
-        }
-        const name = providerName('rerank', raw);
-        return name || '未启用 · 保持召回顺序';
-    }
-    return '';
 }
 
 /** 手机「我的」模型一行的摘要：与总览同一个口径，避免两处数字对不上。 */
@@ -2165,7 +2107,7 @@ async function fetchModelAddModels() {
         const protocol = s.kind === 'chat'
             ? ((s.detected && s.detected.id) || s.presetProtocol || 'openai-compatible')
             : 'openai-compatible';
-        const models = await fetchModelList(url, key, protocol);
+        const models = await fetchModelList(url, key, protocol, { forceInline: true });
         if (modelAddState !== s) return;   // 用户已离开添加页：结果作废，别写到空状态上
         if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
         s.models = models;
@@ -2619,12 +2561,18 @@ async function testTavilyConnection() {
         }
         let result;
         try {
-            result = await postJsonFromDevice(
-                endpoint,
-                def.buildBody('连接测试', { maxResults: 1, depth: 'basic' }),
-                def.buildHeaders(key),
-                { timeoutMs: 20000 }
-            );
+            result = await postProviderProxy('search', {
+                provider: id,
+                ...providerKeyPayload('setting:searchApiKey_' + id, key, true),
+                query: '连接测试',
+                maxResults: 1,
+                depth: 'basic',
+                endpoint: id === 'custom' ? endpoint : '',
+                auth: state.settings.searchCustomAuth,
+                authHeader: state.settings.searchCustomAuthHeader,
+                bodyTemplate: state.settings.searchCustomBody,
+                resultsPath: state.settings.searchCustomResultsPath
+            }, 20000);
         } catch (err) {
             const altId = alternateSearchProviderId(id);
             showCustomAlert(
@@ -2636,26 +2584,22 @@ async function testTavilyConnection() {
             );
             return;
         }
-        const bizCode = String(result.payload?.code || '').trim();
-        const status = result.status || Number(bizCode) || 0;
-        if (!result.ok || /^[45]\d\d$/.test(bizCode)) {
-            const detail = String(
-                result.payload?.detail?.error || result.payload?.detail || result.payload?.error
-                || result.payload?.message || result.rawText || ''
-            ).slice(0, 300);
+        const status = Number(result.status) || 0;
+        if (!result.ok) {
+            const detail = String(result.message || ('HTTP ' + result.httpStatus)).slice(0, 300);
             const info = describeSearchFailure(status, detail, def);
             const altId = alternateSearchProviderId(id);
             const advice = info.switchable && altId
                 ? '\n\n可以先把「搜索服务商」换成 ' + SEARCH_PROVIDERS[altId].label + '（你已经填过它的 Key），那边还有额度就能继续搜。'
                 : (info.switchable ? '\n\n换一家服务商并填上它的 Key 就能继续搜。' : '');
             showCustomAlert(
-                def.label + ' 返回 HTTP ' + status + (info.hint ? '\n\n' + info.hint : '')
+                def.label + ' 返回 HTTP ' + (status || '?') + (info.hint ? '\n\n' + info.hint : '')
                 + (detail ? '\n\n服务商返回：' + detail : '') + advice,
                 info.switchable ? '这一家暂时用不了' : '测试失败'
             );
             return;
         }
-        const count = (def.parse(result.payload || {}).items || []).length;
+        const count = (Array.isArray(result.payload?.items) ? result.payload.items : []).length;
         showCustomAlert(def.label + ' 可用，测试查询返回了 ' + count + ' 条结果。', '联网搜索正常');
     });
 }
@@ -2672,10 +2616,14 @@ async function withSettingsTestButton(button, runningText, callback) {
 
 // 块内「测试」：按块内当前值拼草稿发一条极小消息（未保存也能测），maxTokens 给 256 ——
 // 思考型模型给太少会全花在 reasoning 上，思考完还能留下可见的 "OK"，测试不会假红。
-async function testChatProviderBlock(block, btn, model) {
+// providerId 与 forceInlineKey 必须带上：网关请求体只在 forceInline 时才随请求直发 Key；
+// 草稿框为空时靠 keyRef 回退到已保存的 Key —— 否则填了 Key 也永远报「需要填写 Key」。
+async function testChatProviderBlock(block, btn, model, providerId) {
     const target = String(model || '').trim();
     const draft = {
         ...state.settings,
+        providerId: String(providerId || ''),
+        forceInlineKey: true,
         apiFormat: block.querySelector('.cpc-format')?.value || 'openai-compatible',
         baseUrl: block.querySelector('.cpc-baseurl')?.value.trim() || '',
         model: target,
@@ -2719,7 +2667,9 @@ async function deleteChatProviderById(id) {
     if (!ok) return;
     commitChatProviderDetail();
     s.chatProviders = (s.chatProviders || []).filter((p) => p.id !== id);
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') delete s.chatProviderKeys[id];
+    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
+    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
+    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
     if (s.defaultChatModel && s.defaultChatModel.providerId === id) s.defaultChatModel = { providerId: '', model: '' };
     s.fallbackChatModels = (s.fallbackChatModels || []).filter((c) => c.providerId !== id);
     if (s.visionProviderId === id) { s.visionProviderId = ''; s.visionModel = ''; }
@@ -2755,7 +2705,8 @@ function bindChatProviderSettingsUI() {
                     const models = await fetchModelList(
                         block.querySelector('.cpc-baseurl').value,
                         block.querySelector('.cpc-key').value,
-                        block.querySelector('.cpc-format').value
+                        block.querySelector('.cpc-format').value,
+                        { forceInline: true }
                     );
                     if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
                     applyChatProviderEditorToState();
@@ -2821,7 +2772,7 @@ function bindChatProviderSettingsUI() {
             }
             if (ev.target.closest('.cpc-test-model')) {
                 const model = ev.target.closest('.cpc-test-model').getAttribute('data-cpc-model');
-                await testChatProviderBlock(block, ev.target.closest('.cpc-test-model'), model);
+                await testChatProviderBlock(block, ev.target.closest('.cpc-test-model'), model, id);
                 return;
             }
             if (ev.target.closest('.cpc-delete')) {

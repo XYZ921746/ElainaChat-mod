@@ -18,6 +18,23 @@ func writeJSON(w http.ResponseWriter, code int, obj any, extra map[string]string
 	writeJSONCookies(w, code, obj, extra, nil)
 }
 
+// logNoteWriter 由 httpapi 的请求包装层实现（见 server.go 的 logWriter）：
+// 失败响应把语义码注记到访问日志上，4xx 才分得清是缺 Key 还是请求体坏。
+type logNoteWriter interface {
+	SetLogNote(note string)
+}
+
+// noteFromResponse 取响应对象里的语义码（D24：失败响应的 code 键）。
+// 只认 map 形状 —— 结构体响应不反射，避免为日志做一次序列化。
+func noteFromResponse(obj any) string {
+	if m, ok := obj.(map[string]any); ok {
+		if s, ok := m["code"].(string); ok && s != "" {
+			return "code=" + s
+		}
+	}
+	return ""
+}
+
 // writeJSONCookies 支持一次下发多条 Set-Cookie。用 Add 而不是 Set：
 // 登录要同时写新 cookie 和清掉旧的无后缀 cookie，Set 会让后一条覆盖前一条。
 func writeJSONCookies(w http.ResponseWriter, code int, obj any, extra map[string]string, cookies []string) {
@@ -25,6 +42,11 @@ func writeJSONCookies(w http.ResponseWriter, code int, obj any, extra map[string
 	if err != nil {
 		body = []byte(`{"ok":false,"message":"响应序列化失败"}`)
 		code = http.StatusInternalServerError
+	}
+	if code >= 400 {
+		if nw, ok := w.(logNoteWriter); ok {
+			nw.SetLogNote(noteFromResponse(obj))
+		}
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/json; charset=utf-8")

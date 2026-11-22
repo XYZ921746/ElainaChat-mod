@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -15,6 +16,8 @@ const (
 	memoryDeleteBodyMax = 4 << 20
 	memoryResetBodyMax  = 64 << 10
 	memoryItemsBodyMax  = 8 << 20
+	// 查询向量最大 8192 维，base64 后约 11KB；留余量给 dims/topK 等字段。
+	memorySearchBodyMax = 256 << 10
 )
 
 // handleMemory 是记忆索引的 HTTP 面。索引是派生数据：这里只负责存取，
@@ -32,6 +35,10 @@ func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
 		s.handleMemoryStatus(w, r)
 	case path == "/api/memory/index":
 		s.handleMemoryLoad(w, r)
+	case path == "/api/memory/index/search":
+		s.handleMemoryIndexSearch(w, r)
+	case path == "/api/memory/index/rebuild":
+		s.handleMemoryIndexRebuild(w, r)
 	case path == "/api/memory/index/upsert":
 		s.handleMemoryUpsert(w, r)
 	case path == "/api/memory/index/begin":
@@ -121,6 +128,48 @@ func (s *Server) handleMemoryLoad(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "fingerprint": index.Fingerprint, "dims": index.Dims, "items": index.Items,
 	}, nil)
+}
+
+// handleMemoryIndexSearch 把向量召回的算分放在库侧：页面只发查询向量与 topK，不再把整个桶拉回去。
+// 老页面 / 无本机服务的页面仍走 /api/memory/index 全量读取 + 本地算分，两条路结果同口径。
+func (s *Server) handleMemoryIndexSearch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "message": "只支持 POST"}, nil)
+		return
+	}
+	var body struct {
+		Fingerprint string `json:"fingerprint"`
+		Dims        int    `json:"dims"`
+		Query       string `json:"query"`
+		TopK        int    `json:"topK"`
+	}
+	if err := readJSONInto(r, memorySearchBodyMax, &body); err != nil {
+		code := http.StatusBadRequest
+		message := err.Error()
+		if err == errBodyTooLarge {
+			code = http.StatusRequestEntityTooLarge
+			message = "查询向量请求体过大"
+		}
+		writeJSON(w, code, map[string]any{"ok": false, "message": message}, nil)
+		return
+	}
+	query, err := base64.StdEncoding.DecodeString(body.Query)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "查询向量不是合法 base64"}, nil)
+		return
+	}
+	if body.Dims > 0 && body.Dims != len(query) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok": false, "message": "查询向量长度与维度不一致",
+		}, nil)
+		return
+	}
+	hits, err := s.memory.Search(body.Fingerprint, query, body.TopK)
+	if err != nil {
+		writeMemoryError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hits": hits}, nil)
 }
 
 func (s *Server) handleMemoryUpsert(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +329,7 @@ func (s *Server) handleMemoryItemsDelete(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": n}, nil)
 }
 
-// handleMemoryItemsIDs 返回索引里全部 id：页面据此判断哪些 id 已从语料消失。
+// handleMemoryItemsIDs 返回索引里全部 id：调用方据此判断哪些 id 已从语料消失。
 func (s *Server) handleMemoryItemsIDs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "message": "只支持 GET"}, nil)

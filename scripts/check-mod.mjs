@@ -2207,6 +2207,9 @@ async function caseModServerGate(c) {
             c.ok(/未启用/.test((byId['zz-gate-disabled'] || {}).error || ''),
                 '★ 停用原因可读并指到操作路径（到「设置 → 插件」打开开关，然后重启服务）',
                 (byId['zz-gate-disabled'] || {}).error);
+            c.ok((byId['zz-gate-disabled'] || {}).code === 'PLUGIN_NOT_ENABLED',
+                '★ 停用原因带语义码（D24：页面按码选措辞，不必解析中文）',
+                (byId['zz-gate-disabled'] || {}).code);
             c.ok((view.needsRestart || []).length === 0,
                 '★ 已装载成功的插件不被误报“需重启”（signature 同形状比较）',
                 JSON.stringify(view.needsRestart || []));
@@ -2587,7 +2590,50 @@ async function caseModE2E(c) {
 }
 
 const only = process.argv[2];
+// 插件包下载已搬到服务端（/api/plugins/fetch-install）：页面只发包地址，下载/换源/完整性检查在 Go。
+async function caseServerFetchInstall(c) {
+    const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+    const market = read('web/js/mod-market.js');
+    const html = read('web/index.html');
+    const goDl = read('server/internal/relay/download.go');
+    const goHandler = read('server/internal/httpapi/plugin_fetch.go');
+    const nativeMod = read('web/js/core-native-mod.js');
+
+    c.ok(/\/api\/plugins\/fetch-install/.test(market), '★ 市场安装走服务端下载端点');
+    // 商店索引拉取同样在服务端（/api/market/index）：多源兜底、UA、缓存、失败沿用上次成功清单。
+    const goMarket = read('server/internal/market/market.go');
+    c.ok(/\/api\/market\/index/.test(market), '★ 商店索引由服务端拉取');
+    c.ok(!/fetch\(urls\[i\]|MIRROR_INDEX_URLS/.test(market), '页面不再逐个直连商店源（国内会被墙）');
+    c.ok(/func \(s \*Service\) Get\(ctx context\.Context, customSource string\)/.test(goMarket),
+        '服务端按自定义源取索引');
+    c.ok(/if custom == "" && s\.cached != nil/.test(goMarket),
+        '★ 自定义源不进共享缓存（改完地址立刻生效）');
+    c.ok(!/downloadZip\(/.test(market), '页面不再自己分片下载');
+    c.ok(!/\/js\/download\.js/.test(html), 'index.html 不再加载 download.js');
+    c.ok(!existsSync(path.join(ROOT, 'web', 'js', 'download.js')), 'download.js 已删除');
+
+    c.ok(/func \(h \*Handler\) DownloadPackage/.test(goDl), '服务端提供下载');
+    c.ok(/func PackageMirrors/.test(goDl), '镜像候选按官方源推导');
+    c.ok(/func zipLooksComplete/.test(goDl), '★ zip 完整性检查在服务端（EOCD）');
+    c.ok(/packageDownloadMax/.test(goDl), '包体积上限');
+    c.ok(/func \(s \*Server\) handlePluginFetchInstall/.test(goHandler), '安装端点存在');
+    c.ok(/isLocal\(r\)/.test(goHandler), '★ 只有本机可以安装');
+    c.ok(/https/.test(goHandler), '只接受 https 包地址');
+    c.ok(/路径成分/.test(goHandler), '插件名拒绝路径成分');
+    c.ok(/'\/api\/plugins\/fetch-install'/.test(nativeMod) || /api\/plugins/.test(nativeMod),
+        'APK 转发清单覆盖 /api/plugins（既有前缀）');
+    // 版本判定与依赖排序是本地纯计算（几个版本号比较），不走服务端：
+    // 每个插件列表页发一次请求换不来收益，还多一个失败点。
+    const utils = read('web/js/market-utils.js');
+    c.ok(/function comparePluginVersions/.test(utils), '页面本地做插件版本比较');
+    c.ok(/function updateCandidatesOf/.test(utils), '页面本地算可更新清单');
+    c.ok(/function sortUpdateFirstDeps/.test(utils), '★ 依赖先行排序在本地');
+    c.ok(/sortUpdateFirstDeps\(updateCandidatesOf\(/.test(market), '更新检查走本地判定链');
+    c.ok(!/market-compare/.test(market), '不再为版本判定发网络请求');
+}
+
 const allCases = [
+    { name: '插件包服务端下载安装', fn: caseServerFetchInstall },
     { name: '插件系统核心（扫描 / 安装 / 清单 / 安全）', fn: caseModsCore },
     { name: '插件 id 归一化与依赖可解析', fn: caseModId },
     { name: '插件身份与路径解析', fn: caseModIdentity },

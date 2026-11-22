@@ -114,9 +114,46 @@ public class ShizukuHolderService extends IDisplayHolder.Stub {
     @Override
     public byte[] capture() {
         try {
-            return holder.capture(4000);
+            return fitBinderBudget(holder.capture(4000));
         } catch (Exception error) {
             throw new IllegalStateException(describe(error));
+        }
+    }
+
+    /**
+     * 截图字节要跨 binder 事务回来，单次事务上限约 1MB：复杂画面（照片、游戏帧）的
+     * 整屏 PNG 很容易超，一超整步截图就抛 TransactionTooLargeException。
+     * 超限时就地转 JPEG / 降采样压到预算内 —— 应用侧拿到字节后按内容解码再统一转 JPEG，
+     * 这里变格式不影响下游，只是把「复杂画面整步失败」变成「能拿到截图」。
+     */
+    private static byte[] fitBinderBudget(byte[] png) {
+        final int budget = 768 * 1024;
+        if (png == null || png.length <= budget) return png;
+        android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+        if (bitmap == null) return png;
+        try {
+            int quality = 85;
+            for (int round = 0; round < 4; round++) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out);
+                byte[] data = out.toByteArray();
+                if (data.length <= budget) return data;
+                if (quality > 55) {
+                    quality -= 15;
+                    continue;
+                }
+                // 质量到底还超：降尺寸再来一轮（宽高各砍 1/4 面积减半）
+                int w = Math.max(1, bitmap.getWidth() * 3 / 4);
+                int h = Math.max(1, bitmap.getHeight() * 3 / 4);
+                android.graphics.Bitmap smaller = android.graphics.Bitmap.createScaledBitmap(bitmap, w, h, true);
+                if (smaller != bitmap) bitmap.recycle();
+                bitmap = smaller;
+                quality = 85;
+            }
+            // 四轮都压不进预算：交回原 PNG 让上游如实报错，而不是回一张小到没用的图
+            return png;
+        } finally {
+            bitmap.recycle();
         }
     }
 

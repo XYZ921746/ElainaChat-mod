@@ -12,14 +12,22 @@ type updateResponse struct {
 	updatecheck.Result
 	Current string `json:"current"`
 	Edition string `json:"edition"`
+	// Summary 是页面直接渲染的形状：hasUpdate 与按平台分好的下载项都在这里算，
+	// 前端不再各持一份版本比较与资产分类（APK 也有内嵌服务，两端走同一条路）。
+	Summary *updatecheck.Summary `json:"summary,omitempty"`
 }
 
 // handleAppUpdate 只做检测与提示，不做自我更新。
 func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 	result := s.update.Check(r.Context())
-	writeJSON(w, http.StatusOK, updateResponse{
+	response := updateResponse{
 		Result:  result,
 		Current: s.cfg.Version,
 		Edition: s.cfg.Edition,
-	}, nil)
+	}
+	if result.OK && result.Release != nil {
+		summary := updatecheck.BuildSummary(result.Release, s.cfg.Version, s.cfg.Edition, result.Release.URL)
+		response.Summary = &summary
+	}
+	writeJSON(w, http.StatusOK, response, nil)
 }

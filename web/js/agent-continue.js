@@ -427,10 +427,11 @@ async function continueAgentLoop() {
     // 回复里带了新的 [操作:…] → 真的执行它（同一条标签管线，停止 / 授权照常生效）。判据必须同步看标签，不能靠「等一下再看 agentContinueTimer」：drive() 的操作是异步的，此刻定时器还没设上，会误判成「AI 已收尾」。带工具调用则走工具通道，放在标签判据之前。
     const rawText = String(raw || '');
     const hasAnyTags = /\[操作[:：]/.test(rawText);
-    const hasMoreOps = agentTagKeepsRunning(rawText);
     const hasCompletion = /\[完成(?::[^\]]*)?\]/.test(rawText);
     const repliedToolCalls = (agentToolOpt && agentToolOpt.replyInfo
         && Array.isArray(agentToolOpt.replyInfo.toolCalls)) ? agentToolOpt.replyInfo.toolCalls : [];
+
+    const hasMoreOps = agentTagKeepsRunning(rawText);
     if (repliedToolCalls.length) {
         state._agentNarrationStreak = 0;   // 模型真的动手了：纯叙述连击清零
         void runToolCalls(repliedToolCalls, { access: currentAgentAccess() });

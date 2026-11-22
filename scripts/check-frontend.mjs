@@ -334,6 +334,73 @@ async function caseRouterLoadOrder(c) {
         late.join('、') + ' 未在 router.js 之前引入');
 }
 
+// 7. 前后端错误边界（AGENTS.md D24）
+// 这条边界只有写成可判定的检查才守得住 —— 否则下一次"顺手加一句提示"就把页签导航
+// 又写回 Go 里，而那句话会随界面改动变成谎言。
+async function caseErrorBoundary(c) {
+    const SERVER_DIR = path.join(ROOT, 'server', 'internal');
+    const goFiles = [];
+    const walk = (dir) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (entry.name.endsWith('.go') && !entry.name.endsWith('_test.go')) goFiles.push(full);
+        }
+    };
+    walk(SERVER_DIR);
+
+    // 允许写用户导航文案的例外（读者分别是模型 / 插件作者 / 服务端自渲染的登录页）。
+    // 只列实际会命中的文件 —— 空例外等于给将来的违规留后门，所以新加例外必须有命中的
+    // 理由，并在 AGENTS.md D24 的例外说明里同步。
+    const NAV_COPY_EXCEPTIONS = {
+        'httpapi/agent.go': 'agentDisabledMessage 会随工具结果回灌给模型读',
+        'httpapi/browser.go': '拒绝原因同时进模型上下文',
+        'httpapi/server.go': '登录响应带设置路径；登录页由服务端渲染',
+        'plugin/host.go': '装载失败原因落在插件卡片（D20）',
+    };
+
+    const offenders = [];
+    for (const file of goFiles) {
+        const rel = path.relative(SERVER_DIR, file).replace(/\\/g, '/');
+        if (NAV_COPY_EXCEPTIONS[rel]) continue;
+        readFileSync(file, 'utf8').split('\n').forEach((line, index) => {
+            if (line.trim().startsWith('//')) return;
+            // 只看字符串字面量：注释里讨论页签不算违规。
+            const literals = [...line.matchAll(/"([^"\n]*)"/g)].map((m) => m[1]);
+            if (literals.some((text) => /设置\s*(→|->)\s*/.test(text))) {
+                offenders.push(rel + ':' + (index + 1));
+            }
+        });
+    }
+    c.ok(offenders.length === 0,
+        '★ 后端不写用户导航文案（D24：页面路径是前端知识）',
+        offenders.join('、'));
+
+    // 前端必须优先读码：顺序写反了，后端给码也白给。
+    const coreChat = readFileSync(path.join(JS_DIR, 'core-chat.js'), 'utf8');
+    c.ok(/const explicitCode = String\(payload\?\.code \|\| ''\)\.trim\(\);\s*\n\s*if \(explicitCode\) return explicitCode;/
+        .test(coreChat), '★ 前端优先读服务端给的 code，读不到才按文本反猜（D24）');
+
+    // 代理出口必须把 payload 传下去：丢在中间层等于让码在链路里消失。
+    const coreRelay = readFileSync(path.join(JS_DIR, 'core-relay.js'), 'utf8');
+    c.ok(/inferApiErrorCode\(status, result\?\.payload \|\| null, message\)/.test(coreRelay),
+        '★ 代理出口把 payload（含 code）传给错误分类（D24）');
+
+    // 请求层只能有一份：超时/中止的区分写错一处，就会把"用户点停止"当成超时静默吞掉。
+    const requestLayer = readFileSync(path.join(JS_DIR, 'request-json.js'), 'utf8');
+    c.ok(/async function fetchWithTimeout\(/.test(requestLayer), '统一请求层存在');
+    c.ok(!/async function fetchWithTimeout\(/.test(readFileSync(path.join(JS_DIR, 'asr.js'), 'utf8')),
+        '★ fetchWithTimeout 只有一份实现（asr.js 不再重复定义）');
+
+    // 服务端插件的装载失败必须落到插件页：只写日志的话，用户启用了插件、接口却 404，
+    // 界面上一句话都没有（D20 要求"说清楚：哪个插件、为什么、下一步做什么"）。
+    const pluginsJs = readFileSync(path.join(JS_DIR, 'plugins.js'), 'utf8');
+    c.ok(/data\.serverRoutes|routes\s*=\s*data\.serverRoutes/.test(pluginsJs),
+        '★ 插件页读取服务端半边装载状态（serverRoutes）');
+    c.ok(/PLUGIN_NOT_ENABLED/.test(pluginsJs) && /PLUGIN_ALREADY_INSTALLED/.test(pluginsJs),
+        '★ 插件页按服务端给的码选措辞（D24）');
+}
+
 await runChecks({
     title: '前端结构（DOM 引用 / 内联脚本 / Store 键 / 消息渲染）',
     usage: 'node scripts/check-frontend.mjs',
@@ -345,6 +412,7 @@ await runChecks({
         { name: '路由加载顺序', fn: caseRouterLoadOrder },
         { name: '检查工具自身（源码抽取）', fn: caseCheckSourceTools },
         { name: 'CSS 分层（基础层不得被覆盖层压掉）', fn: caseCssLayers },
+        { name: '前后端错误边界（D24）', fn: caseErrorBoundary },
     ],
 });
 

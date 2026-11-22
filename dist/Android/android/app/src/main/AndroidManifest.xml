@@ -129,6 +129,9 @@
          配套权限，不声明则 startForeground 抛 SecurityException。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- PARTIAL_WAKE_LOCK：保活服务要自己持锁防 CPU 休眠，不声明则 acquire() 抛
+         SecurityException（被 catch 吞掉后只剩前台服务一半，熄屏/doze 下仍会被冻结）。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Shizuku 授权：由 Shizuku 管理器按这个自定义权限判断本应用是否申请过。
          没有它 requestPermission 会直接被拒。 -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />

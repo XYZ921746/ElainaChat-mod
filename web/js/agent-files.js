@@ -81,7 +81,7 @@ async function doAgentFile(action, { path, content } = {}, access, traceItem) {
     try {
         let result;
         if (action === 'delete') {
-            // 删除走独立接口，必须用同源 fetch：postJsonFromDevice 会走本机中转，相对路径会报「目标地址无效」。
+            // 删除走独立接口，必须用同源 fetch：走中转出口时相对路径会报「目标地址无效」。
             const send = async (confirmed) => {
                 const res = await fetch('/api/agent/delete', {
                     method: 'POST',
@@ -107,7 +107,7 @@ async function doAgentFile(action, { path, content } = {}, access, traceItem) {
                 result = await send(true);
             }
         } else if (action === 'write') {
-            // 必须用同源 fetch，不能用 postJsonFromDevice：后者走本机中转会解析失败，写入永远不成功。
+            // 必须用同源 fetch：走中转出口会解析失败，写入永远不成功。
             const send = async (overwrite) => {
                 const res = await fetch('/api/agent/write', {
                     method: 'POST',
@@ -150,6 +150,13 @@ async function doAgentFile(action, { path, content } = {}, access, traceItem) {
             result = await (await fetch(`/api/agent/${action}?${buildQuery()}`)).json();
         }
         const errMsg = (() => {
+            // 服务端给的语义标志优先：同一件事（权限档位拦下、删除被禁）在不同界面该有不同说法，
+            // 措辞归页面。认不出标志才退回服务端的 message。
+            if (result?.agentDisabled) return AGENT_DISABLED_NOTE;
+            if (result?.deleteForbidden || result?.code === 'AGENT_DELETE_FORBIDDEN') {
+                return '当前是「自动通过（禁止删除）」模式，AI 不能删除文件。'
+                    + '需要删除的话，请在「设置 → 能力 → AI 权限」里切到「完全访问」，或自己手动删除。';
+            }
             const msg = result?.payload?.message || result?.message || '';
             if (msg) return String(msg);
             const raw = String(result?.rawText || '');

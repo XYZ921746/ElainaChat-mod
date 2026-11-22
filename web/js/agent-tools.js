@@ -32,18 +32,19 @@ function insertToolResult(callId, result, meta = {}) {
 
 // 工具通道"真的"用过一次了吗（决定还要不要教标签写法）：判据是亲眼看到一次 tool_calls 并执行，而不是发出去过 tools；只存内存，每次刷新重新判定。
 let agentToolsProven = false;
+// 上一次回复里网关是否把 tools 剥掉了（服务端 400 点名 tools 时会剥并记住）。
+// 拒收记忆现在在服务端，这里只消费它下发的结果，不再自己查协议层。
+let agentToolsSkippedLastTurn = false;
 
-// 提示词要不要教标签写法：① 工具还没被证明可用；② 这个供应商明确拒过 tools（见 noteToolsRejected）。
+function noteToolsSkipped(skipped) {
+    agentToolsSkippedLastTurn = skipped === true;
+}
+
+// 提示词要不要教标签写法：① 工具还没被证明可用；② 上次请求里网关明确把 tools 剥掉了
+// （该网关不认 function calling，只能用文本标签通道）。
 function shouldTeachTags() {
     if (!agentToolsProven) return true;
-    try {
-        const cp = window.ChatProviders;
-        if (cp && typeof cp.toolsAllowedFor === 'function') {
-            const eff = activeChatSettings();
-            return !cp.toolsAllowedFor(eff.baseUrl, eff.model);
-        }
-    } catch (e) { /* 探测不了就当"要教"—— 保守那边不会让人做不了事 */ }
-    return false;
+    return agentToolsSkippedLastTurn;
 }
 
 // 工具使用守则：跨能力的同一条规则，散进每个能力说明会变成三种措辞、三处维护。

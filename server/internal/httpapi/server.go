@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,12 +17,14 @@ import (
 	"time"
 
 	"elainachat/server/internal/agent"
+	"elainachat/server/internal/announcements"
 	"elainachat/server/internal/auth"
 	"elainachat/server/internal/browser"
 	"elainachat/server/internal/config"
 	"elainachat/server/internal/fsx"
 	"elainachat/server/internal/lanshare"
 	"elainachat/server/internal/logx"
+	"elainachat/server/internal/market"
 	"elainachat/server/internal/mcp"
 	"elainachat/server/internal/memoryindex"
 	"elainachat/server/internal/packages"
@@ -48,8 +51,17 @@ type Server struct {
 	browser  *browser.Session
 	lan      *lanshare.Handler
 	update   *updatecheck.Checker
+	announce *announcements.Service
+	market   *market.Service
+	// secrets 是「只活在内存」的密钥覆盖层：APK 的 Key 在 Keystore，页面启动后同步过来，
+	// 服务商代理据此按 keyRef 取值，请求体不再携带 Key。进程退出即消失。
+	secrets  *store.SecretOverlay
 	storeHub *storeHub
 	memory   *memoryindex.Store
+
+	// rebuildMu 把记忆索引重建限成同一时刻一个：重建要读全量语料并嵌入上千条，
+	// 并发进来会各自持一份全量内存、嵌入费用翻倍，且第二个请求只能靠指纹过期报 502。
+	rebuildMu sync.Mutex
 
 	serviceMode bool
 	shutdown    func()
@@ -98,6 +110,9 @@ func New(cfg *config.Config, log *logx.Logger, authStore *auth.Store, guard *aut
 		storeHub:      newStoreHub(),
 		execApprovals: make(map[string]execApproval),
 		update:        updatecheck.New(os.Getenv("ELAINA_UPDATE_REPO"), ""),
+		announce:      announcements.New(log),
+		market:        market.New(log),
+		secrets:       store.NewSecretOverlay(),
 		closing:       make(chan struct{}),
 		allowedHosts:  buildAllowedHosts(cfg),
 		serviceMode:   cfg.ServiceMode,
@@ -128,6 +143,23 @@ func (s *Server) SetConfigPath(path string) { s.configPath = path }
 // SetMemoryIndex 由入口注入。nil 表示索引没打开（库损坏 / 权限），
 // /api/memory/* 返回 501，页面改动只留在页面内存。
 func (s *Server) SetMemoryIndex(index *memoryindex.Store) { s.memory = index }
+
+// StartAnnouncements 起公告的后台定时拉取：缓存预热，用户打开面板时不用等一次网络往返。
+// 传 nil 时用默认服务（已由 New 装配）。
+// SecretResolver 暴露给装配方（main）：relay 用它按 keyRef 取凭据，
+// 覆盖层优先（APK 同步来的会话期副本），其余落到磁盘密钥表。
+func (s *Server) SecretResolver() func(string) string {
+	return s.store.SecretResolver(s.secrets)
+}
+
+func (s *Server) StartAnnouncements(ctx context.Context) {
+	if s.announce != nil {
+		s.announce.StartBackground(ctx)
+	}
+	if s.market != nil {
+		s.market.StartBackground(ctx)
+	}
+}
 
 // BeginShutdown 通知长连接主动收尾。SSE（/api/store/stream）不会自己结束，
 // 不先断开它，http.Server.Shutdown 只能干等到调用方给的超时（用户看到的就是关窗卡几秒）。
@@ -409,6 +441,57 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		}
 		s.relay.Handle(w, r)
 		return
+	// 服务商代理：搜索 / 语音合成 / 语音识别的协议细节在服务端，页面只发配置与凭据，
+	// 音频响应走同源二进制（浏览器直连拿不到，还要吃 CORS 预检）。
+	case pathname == "/api/provider/search" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderSearch(w, r)
+		return
+	case pathname == "/api/provider/tts" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderTTS(w, r)
+		return
+	case pathname == "/api/provider/asr" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderASR(w, r)
+		return
+	case pathname == "/api/provider/embeddings" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderEmbeddings(w, r)
+		return
+	case pathname == "/api/provider/rerank" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderRerank(w, r)
+		return
+	case pathname == "/api/provider/models" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderModels(w, r)
+		return
+	case pathname == "/api/provider/chat" && r.Method == http.MethodPost:
+		if s.relay == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "代理未启用"}, nil)
+			return
+		}
+		s.relay.HandleProviderChat(w, r)
+		return
 	case pathname == "/api/client-log" && r.Method == http.MethodPost:
 		s.handleClientLog(w, r)
 		return
@@ -432,6 +515,9 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		return
 	case pathname == "/api/plugins" && r.Method == http.MethodGet:
 		s.handlePluginsList(w, r)
+		return
+	case pathname == "/api/plugins/fetch-install" && r.Method == http.MethodPost:
+		s.handlePluginFetchInstall(w, r)
 		return
 	case pathname == "/api/plugins/install" && r.Method == http.MethodPost:
 		s.handlePluginInstall(w, r)
@@ -471,6 +557,64 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		return
 	case pathname == "/api/app/update" && r.Method == http.MethodGet:
 		s.handleAppUpdate(w, r)
+		return
+	case pathname == "/api/secrets" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": s.secrets.Count()}, nil)
+		return
+	case pathname == "/api/secrets" && r.Method == http.MethodPost:
+		var body struct {
+			Secrets map[string]any `json:"secrets"`
+		}
+		if err := readJSONInto(r, 1<<20, &body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "密钥同步请求体无效"}, nil)
+			return
+		}
+		parsed := store.ParseSecretRefs(body.Secrets)
+		count := s.secrets.Replace(parsed)
+		// 页面显式报空的 ref 要同时清磁盘密钥表：overlay 只活在内存，不清盘的话
+		// 重启后 resolver 回落磁盘旧值，已删除的 Key 会复活并继续用于代理请求。
+		// 失败只记日志：覆盖层已经更新，下次同步会再试。
+		var cleared []string
+		for ref, value := range parsed {
+			if value == "" {
+				cleared = append(cleared, ref)
+			}
+		}
+		if len(cleared) > 0 {
+			if err := s.store.ClearSecretRefs(cleared); err != nil {
+				s.log.Warnf("Secrets", "清除已删除的密钥条目失败（下次同步重试）：%v", err)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": count}, nil)
+		return
+	case pathname == "/api/announcements" && r.Method == http.MethodGet:
+		if s.announce == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "items": []any{}, "message": "公告服务未启用"}, nil)
+			return
+		}
+		result := s.announce.Get(r.Context())
+		writeJSON(w, http.StatusOK, result, nil)
+		return
+	case pathname == "/api/market/index" && r.Method == http.MethodGet:
+		if s.market == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "商店服务未启用"}, nil)
+			return
+		}
+		// 自定义源随查询串传入：它不进共享缓存（用户改完地址该立刻生效）。
+		// 自定义源是客户端可控的地址，必须过与 /api/provider/* 同一套目标校验，
+		// 否则已鉴权客户端能让服务端 GET 任意内网/元数据地址并回传内容。
+		if source := strings.TrimSpace(r.URL.Query().Get("source")); source != "" {
+			if s.relay == nil {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "message": "自定义商店源不可用"}, nil)
+				return
+			}
+			if status, message := s.relay.ValidateTarget(r.Context(), source, r.RemoteAddr); status != 0 {
+				writeJSON(w, status, map[string]any{"ok": false, "message": message}, nil)
+				return
+			}
+		}
+		result := s.market.Get(r.Context(), r.URL.Query().Get("source"))
+		writeJSON(w, http.StatusOK, result, nil)
 		return
 	case pathname == "/favicon.ico":
 		w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -952,8 +1096,10 @@ func (s *Server) handleClientLog(w http.ResponseWriter, r *http.Request) {
 func (s *Server) logRequest(r *http.Request, code int, elapsed time.Duration, note string) {
 	pathOnly := r.URL.Path
 	// /api/store/stream 是 SSE 长连接，成功连接的寿命以分钟计，按耗时判「慢」没有意义；
-	// 只在它以 4xx/5xx 收场时才值得记。
-	if code < 400 && (isQuietFile(pathOnly) || pathOnly == "/api/logs/tail" || pathOnly == "/api/client-log" || pathOnly == "/api/store/stream") {
+	// 只在它以 4xx/5xx 收场时才值得记。前端掉线探针按秒级频率打 /api/server-info，
+	// 成功请求不静默会把内存日志缓冲刷成探针的回音。
+	if code < 400 && (isQuietFile(pathOnly) || pathOnly == "/api/logs/tail" || pathOnly == "/api/client-log" ||
+		pathOnly == "/api/store/stream" || pathOnly == "/api/server-info") {
 		return
 	}
 	slow := elapsed > 3*time.Second
@@ -1022,4 +1168,17 @@ func (w *logWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// SetLogNote 让失败写出口把语义码带进访问日志：所有 400 在日志里都长同一句
+// "request failed"，缺 Key 与请求体坏分不开，排查只能靠翻响应。码已经在响应体里
+// （D24），这里只是让同一条访问日志也带上它 —— 4xx 的可区分性靠的是这个注记。
+func (w *logWriter) SetLogNote(note string) {
+	if note == "" {
+		return
+	}
+	if w.note != "" {
+		w.note += " · "
+	}
+	w.note += note
 }

@@ -42,17 +42,65 @@ function readWebApiSecretsIntoState() {
 /** 多设备同步只重读密钥，不跑迁移：迁移会 persistSettings，同步时重跑会把本地刚排进队列的设置包冲掉。 */
 function reloadApiSecretsFromStore() {
     if (getNativeSecretsPlugin()) {
-        void loadApiSecrets().catch(() => { /* 读不到就保留现值，下次同步再试 */ });
+        void loadApiSecrets().then(syncNativeSecretsWithStore).catch(() => { /* 读不到就保留现值，下次同步再试 */ });
         return;
     }
     readWebApiSecretsIntoState();
     restoreObjectSecrets();
+}
+
+/* 把密钥值归一成可比对的文本：chatProviderKeys 在磁盘上是 JSON 串、在内存里是对象，
+   且两端写入方（页面 JSON.stringify 与 Go marshalCompact）的键序不同，
+   直接比字符串会把"键序不同、内容相同"误判成有变化。顶层键排序后比较消除键序差异。 */
+function canonicalSecretText(value) {
+    if (value && typeof value === 'object') {
+        return JSON.stringify(value, Object.keys(value).sort());
+    }
+    const text = String(value ?? '').trim();
+    try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return JSON.stringify(parsed, Object.keys(parsed).sort());
+        }
+    } catch (e) { /* 非 JSON：按普通字符串比 */ }
+    return text;
+}
+
+/* 多设备同步只落到磁盘密钥表，APK 的 Keystore 不会自己跟上（回填只补空）：
+   远端换过的 Key 在本机 Keystore 里还是旧值，下一次快照同步又把旧值推回服务端
+   —— 表现为"桌面换了 Key，手机还在用旧的、还继续计费"。
+   同步落地是一个明确的用户动作，此刻磁盘表就是远端权威，这里做差量写透：
+   - 值不同（含显式空值 ''）→ setSecret 写进 Keystore，换 Key 与删 Key 都随同步生效；
+   - 磁盘表里"没提及"的名字不动（远端没配过的 Key 不会清掉本机的）。
+   非 inline：等启动回填结束后再比对，拿到的是回填后的最新值。 */
+async function syncNativeSecretsWithStore() {
+    const stored = readWebSecretsObject();
+    const changed = {};
+    API_SECRET_NAMES.forEach((name) => {
+        if (!Object.prototype.hasOwnProperty.call(stored, name)) return;
+        const incoming = stored[name];
+        if (canonicalSecretText(incoming) !== canonicalSecretText(state.settings[name])) {
+            changed[name] = incoming;
+        }
+    });
+    if (Object.keys(changed).length) {
+        try {
+            await saveApiSecrets(changed);
+            console.info('[BYOK] 已把多设备同步的密钥写透进 Keystore（' + Object.keys(changed).length + ' 项）');
+        } catch (e) {
+            console.warn('[BYOK] 同步密钥写透 Keystore 失败（下次同步重试）', e);
+        }
+    }
 }
 /* 原生密钥库的回填是异步的：回填没落地时 state.settings 里还是空值，
    这中间任何一次「保存模型设置」都会把空值写回密钥库（等于清空 Key）。
    写入方必须等最近一次回填结束再取值；迁移函数在回填流程内部调用自己，
    带 inline 标记绕开等待，否则就是自己等自己。 */
 let nativeSecretsBackfill = Promise.resolve();
+
+/* Keystore 解不开（SECRET_UNREADABLE）的名字：读取失败 ≠ Key 为空，
+   同步给服务端时必须跳过 —— 把它当空值发出去会把磁盘表里还存在的 Key 清掉。 */
+const unreadableSecretNames = new Set();
 
 /* 一个密钥名是否有「真实的值」。不能只看字符串非空：chatProviderKeys 是 JSON 串，
    空壳 `{"prov_x":""}` / `{}` 都是非空字符串，但它不承载任何 Key。
@@ -89,7 +137,10 @@ async function doLoadApiSecrets() {
                 // 返回 null 表示"这项读不到"，下面按名字过滤，设置里已有的值不会被冲掉。
                 // 密钥库解不开（Keystore 密钥失效）是用户必须知道的事：不提示的话，
                 // 用户只会看到"某个服务的 Key 空了"，不知道是自己没填还是程序丢了。
-                if (String(error?.code || '') === 'SECRET_UNREADABLE') unreadable.push(name);
+                if (String(error?.code || '') === 'SECRET_UNREADABLE') {
+                    unreadable.push(name);
+                    unreadableSecretNames.add(name);
+                }
                 else console.warn(`[BYOK] 无法读取 ${name}，保留现有值`, error);
                 return null;
             }
@@ -137,6 +188,8 @@ async function doLoadApiSecrets() {
     await migrateLegacySharedAsrKey();
     migrateLegacyChatProviderSettings();
     await migrateLegacyTtsAsrProviders();
+    // 迁移可能补出了新 Key：同步给服务端，代理侧 keyRef 才拿得到。
+    await syncSecretsToServer(true);
 }
 
 // 密钥表里唯一的对象值条目 chatProviderKeys：落盘时是 JSON 串，赋回 settings 后解析成对象。
@@ -355,6 +408,32 @@ async function migrateLegacySharedAsrKey() {
    密钥还没回填）少了某个名字，全量写回会把"缺失"当成"用户清空"，把密钥库连同其它设备的 Key 一起冲掉。
    原生通道的写入先等回填结束（inline=true 的是回填流程内部的迁移调用，不等待），
    等待后再从 state.settings 取值 —— 它是活引用，拿到的是回填 + 用户改动之后的最新值。 */
+/* 把当前内存里的密钥同步给本机服务端：APK 的 Key 存在 Keystore，服务端读不到，
+   同步后服务商代理才能按 keyRef 取值，请求体里就不必再带 Key（Web 端同理，密钥本就在服务端密钥表）。
+   必须发 API_SECRET_NAMES 全量快照（含空值）：服务端把空值当「用户删了这个 Key」，
+   会同时清掉会话期覆盖层与磁盘密钥表。只发非空值的话，删掉最后一个 Key 时这里什么都不发，
+   已删的 Key 会从服务端旧值里复活继续生效（用户以为停用了，实际还在计费）；
+   解不开（SECRET_UNREADABLE）的名字整条跳过：读取失败不是清空，发空值会误删磁盘上还存在的 Key。
+   失败静默 —— 代理会回退到请求体里的 inline key，功能不受影响。 */
+let secretsSyncedOnce = false;
+async function syncSecretsToServer(force = false) {
+    if (secretsSyncedOnce && !force) return;
+    const secrets = {};
+    API_SECRET_NAMES.forEach((name) => {
+        if (unreadableSecretNames.has(name)) return;
+        const value = state.settings ? state.settings[name] : '';
+        secrets[name] = (value && typeof value === 'object') ? value : String(value ?? '');
+    });
+    try {
+        const response = await fetch('/api/secrets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ secrets })
+        });
+        if (response.ok) secretsSyncedOnce = true;
+    } catch (e) { /* 服务不可用：下次保存或启动再试 */ }
+}
+
 async function saveApiSecrets(secrets, { inline = false } = {}) {
     const nativePlugin = getNativeSecretsPlugin();
     if (nativePlugin?.setSecret && !inline) {
@@ -381,13 +460,8 @@ async function saveApiSecrets(secrets, { inline = false } = {}) {
     }
     Object.assign(state.settings, normalized);
     restoreObjectSecrets();
-}
-async function clearStoredApiSecrets() {
-    const nativePlugin = getNativeSecretsPlugin();
-    if (nativePlugin?.clearSecrets) await nativePlugin.clearSecrets();
-    try { Store.removeItem('elainachat_open_api_secrets'); } catch (e) {}
-    API_SECRET_NAMES.forEach(name => { state.settings[name] = ''; });
-    state.settings.chatProviderKeys = {};
+    // 保存后立即同步：APK 的 Keystore 变了，服务端的会话期副本要跟上（删除也要反映）。
+    void syncSecretsToServer(true);
 }
 function saveCharacterCard() {
     // 旧单卡镜像不再写：cards 列表与 current_card 才是权威。

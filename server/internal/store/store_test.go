@@ -173,7 +173,12 @@ func TestMigrationFromLegacySingleFile(t *testing.T) {
 	if !jsonEqual(t, out[ConversationKey], convs) {
 		t.Fatalf("迁移后对话不一致：%s", out[ConversationKey])
 	}
-	if out["elaina_open_settings"] != `{"keep":"yes"}` {
+	// 设置包会被启动归一补上默认值，断言只钉「非分类键的既有项不被丢弃」。
+	var migratedSettings map[string]any
+	if err := json.Unmarshal([]byte(out["elaina_open_settings"]), &migratedSettings); err != nil {
+		t.Fatalf("非分类键的设置包不是合法 JSON：%q", out["elaina_open_settings"])
+	}
+	if migratedSettings["keep"] != "yes" {
 		t.Fatalf("非分类键应留在 store.json，实际 %q", out["elaina_open_settings"])
 	}
 

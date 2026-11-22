@@ -145,27 +145,27 @@ function isAnnounceActive(a, today) {
     return true;
 }
 
-/** 拉单个地址（带超时） */
-async function fetchAnnounceFrom(url) {
+/* 公告拉取在服务端（/api/announcements）：多源兜底、UA、缓存都在那边 ——
+   浏览器直连 GitHub Pages / jsDelivr 在国内常被墙，2.5 秒超时一到就静默放弃，
+   用户看到的是"永远没有公告"。服务端拉不到时会沿用上次成功结果，面板不会空白。
+   有效期过滤与已读仍留在页面（已读是用户数据）。 */
+async function fetchAnnouncements() {
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), ANNOUNCE_TIMEOUT_MS) : null;
     try {
-        const res = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+        const res = await fetch('/api/announcements', {
+            cache: 'no-store',
+            signal: ctrl ? ctrl.signal : undefined
+        });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        return normalizeAnnouncements(await res.json());
+        const payload = await res.json();
+        if (!payload || payload.ok !== true) {
+            throw new Error(String((payload && payload.message) || '公告服务不可用'));
+        }
+        return normalizeAnnouncements(payload.items || []);
     } finally {
         if (timer) clearTimeout(timer);
     }
-}
-
-/** 拉公告源：多源逐个试，全失败抛最后一个异常（由调用方静默处理） */
-async function fetchAnnouncements() {
-    let lastErr = null;
-    for (const url of announceSourceUrls()) {
-        try { return await fetchAnnounceFrom(url); }
-        catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error('没有可用的公告源');
 }
 
 // 「星屑之日」生日插件是否已启用。读 Store 里的启用开关（elaina_plugin_birthday）而不是 ElainaMods.list()：

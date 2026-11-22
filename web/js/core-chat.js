@@ -1,4 +1,7 @@
-// 对话 API：错误归一化、端点判定、思考参数（ClientApiError / 错误文案 / getChatBaseUrl / isDeepSeekOfficial / 思考四档与 buildThinkingParams）。纯函数与常量，无 DOM / 网络副作用。
+// 对话 API：错误归一化与错误文案（ClientApiError / 错误码反推 / getClientErrorPresentation）、
+// 端点剥离（stripChatFunctionSuffix，模型列表与对话地址同源规则）、提供商卡到请求 settings 的映射、
+// 思考档位词汇（THINKING_EFFORTS，供设置页与输入框共用）。
+// 协议构造、思考参数映射、错误分类的最终判定都在服务端（internal/relay），这里只做呈现与本地兜底。
 'use strict';
 
 class ClientApiError extends Error {
@@ -63,6 +66,32 @@ function getClientErrorPresentation(error) {
     switch (apiError.code) {
         case 'APP_KEY_MISSING':
             return { title: '需要填写 Key', message: apiError.message || '请先在设置中填写对应服务商的 API Key。' };
+        case 'DEFAULT_MODEL_NOT_SET':
+            return { title: '还没选默认模型', message: apiError.message || '已配置的模型还没有被设为默认：到 设置 → 模型 → 总览 选择默认对话模型。' };
+        case 'NO_CHAT_PROVIDER':
+            return { title: '还没有对话模型', message: apiError.message || '先在 设置 → 模型 里添加提供商并配置 Key，再设为默认。' };        case 'APP_BAD_URL':
+            return { title: '接口地址有问题', message: apiError.message || '请先在设置中填写可用的 API Base URL（https:// 开头）。' };
+        case 'MISSING_CONFIG':
+            return { title: '还差一项设置', message: apiError.message || '请先在设置里把这家服务必需的项填完。' };
+        case 'MISSING_INPUT':
+            return { title: '内容为空', message: apiError.message || '这次请求没有可处理的内容，请先输入要发送的文本。' };
+        case 'UNSUPPORTED_FORMAT': {
+            const detail = String(apiError.message || '').trim();
+            return {
+                title: '这个服务不支持',
+                message: detail || '当前选择的协议或模型形态应用调不了，请换一个。'
+            };
+        }
+        case 'UPSTREAM_EMPTY_RESULT': {
+            const detail = String(apiError.message || '').trim();
+            return {
+                title: '服务商返回了空结果',
+                message: (detail ? detail + '\n\n' : '')
+                    + '上游回了成功状态，但内容为空（空音频 / 空向量 / 空结果）。'
+                    + '\n· 换个模型名或音色再试一次；'
+                    + '\n· 仍为空时多半是该模型在当前账号下不可用，去服务商控制台确认。'
+            };
+        }
         case 'APP_KEY_INVALID':
             return { title: 'Key 无效', message: '当前 Key 错误或已失效，请在设置中更换新的 Key。' };
         case 'MINIMAX_QUOTA_EXHAUSTED':
@@ -159,15 +188,6 @@ function showClientApiError(error) {
     showCustomAlert(presentation.message, presentation.title);
 }
 
-function getChatBaseUrl(settings = state.settings) {
-    const raw = String(settings.baseUrl || '').trim().replace(/\/$/, '');
-    if (!raw) throw new Error('请先在设置中填写 API Base URL');
-    let parsed;
-    try { parsed = new URL(raw); } catch { throw new Error('API Base URL 格式不正确'); }
-    if (!['https:', 'http:'].includes(parsed.protocol)) throw new Error('API Base URL 必须使用 HTTP 或 HTTPS');
-    return raw;
-}
-
 // 从用户填的地址里剥掉"功能段"，只留 base：很多人会把整条端点粘进来
 // （…/v4/chat/completions、…/v1/responses、…/v1/messages），而拼接方各自只该管"在 base 后面加什么"。
 // 版本段一律不猜、不改写：base 里写 /v4 就按 /v4 拼，网关用什么版本由用户和服务商决定。
@@ -189,6 +209,8 @@ function chatProviderToSettings(prov, model) {
     const keys = (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') ? s.chatProviderKeys : {};
     return {
         ...s,
+        // providerId 供对话网关按 keyRef 取凭据（Web 端请求体不再带 Key）。
+        providerId: String(prov.id || ''),
         apiFormat: CHAT_API_FORMATS[prov.apiFormat] ? prov.apiFormat : (s.apiFormat || 'openai-compatible'),
         baseUrl: String(prov.baseUrl || '').trim() || s.baseUrl,
         model: String(model || '').trim() || String(prov.model || '').trim() || s.model,
@@ -246,7 +268,8 @@ function setProviderSecret(id, key) {
     if (!s.chatProviderKeys || typeof s.chatProviderKeys !== 'object') s.chatProviderKeys = {};
     const value = String(key || '').trim();
     if (value) s.chatProviderKeys[id] = value;
-    else delete s.chatProviderKeys[id];
+    // 清空时置空而不是 delete：空值要留在快照里发给服务端，服务端才会把已删的 Key 从磁盘表清掉。
+    else s.chatProviderKeys[id] = '';
 }
 
 // 当前会话实际生效的模型名（顶栏胶囊显示用）：无覆盖或对失效返回 ''，由调用方回落默认模型名。
@@ -278,70 +301,7 @@ function fallbackChatChainSettings() {
     return out;
 }
 
-// 是不是 DeepSeek 官方端点：判据是地址而不是某个开关 —— 地址填官方域名（含其兼容网关）时成立，填别家中转时不成立。
-function isDeepSeekOfficial(baseUrl) {
-    try {
-        return /(^|\.)deepseek\.com$/i.test(new URL(String(baseUrl || '')).hostname);
-    } catch { return false; }
-}
-
-
 // 思考模式（各家参数差异很大，全部收在这里）：关掉思考开关时必须显式发 disabled，否则模型照样思考（还在等、还在扣 token，界面上什么都看不到）；同时保留「换模型名」一条路，供只认模型名的老中转站使用。
 
 // 思考强度档位（对外只有这四档，映射到各家自己的取值）：off 不思考（默认，请求里显式发 disabled）、low 快速思考、high 均衡、max 深度思考。对外只给四档而不是把各家取值原样暴露：用户要表达的是「想多深」，off 就等于关思考。
 const THINKING_EFFORTS = Object.freeze(['off', 'low', 'high', 'max']);
-
-// 把一个"思考强度"档位映射成某个服务商能接受的取值：effort 为内部档位 off / low / high / max，vendor 为 deepseek | anthropic | openai | generic；返回 null = 不发这个字段（off 或该服务商不认这一档）。
-function mapThinkingEffort(effort, vendor) {
-    const level = String(effort || '').trim().toLowerCase();
-    // off（以及任何非法值/已废弃的档位 medium）→ 不发强度字段；"关掉思考"由调用方用 enabled 表达。
-    if (level === 'off' || !THINKING_EFFORTS.includes(level)) return null;
-    // OpenAI 的 reasoning_effort 只有 minimal/low/medium/high，没有 max —— 「极高」在它那边降到 high。
-    if (vendor === 'openai' && level === 'max') return 'high';
-    // deepseek（low/high/max）、anthropic（reasoning.effort: none/low/high/max）、generic（交给服务商自己判）都原样透传。
-    return level;
-}
-
-// 判断一个端点/模型该按哪家的思考参数来发，判据是"地址优先、模型名兜底"：地址认得出（DeepSeek / Anthropic / OpenAI 官方）按那家发；认不出看模型名里的 claude / gpt / o1；都认不出 → 'generic'，只发最通用的 reasoning_effort。
-function detectThinkingVendor(settings) {
-    const baseUrl = String(settings?.baseUrl || '');
-    const model = String(settings?.model || '').toLowerCase();
-    if (isDeepSeekOfficial(baseUrl)) return 'deepseek';
-    try {
-        const host = new URL(baseUrl).hostname.toLowerCase();
-        if (/(^|\.)anthropic\.com$/.test(host)) return 'anthropic';
-        if (/(^|\.)openai\.com$/.test(host)) return 'openai';
-    } catch { /* 地址不合法就靠模型名判断 */ }
-    if (/claude|anthropic/.test(model)) return 'anthropic';
-    if (/gpt-5|gpt-4\.1|o1|o3|o4|codex/.test(model)) return 'openai';
-    if (/deepseek|reasoner/.test(model)) return 'deepseek';
-    return 'generic';
-}
-
-// 造出「思考相关」的请求字段。三种格式共用，避免同一份判据抄三遍（抄三遍就会有一处忘记更新，而那种 bug 表现为"某个格式关不掉思考"）；enabled 是思考开关，effort 是强度档位，format 是 openai-compatible / anthropic / openai-responses。
-function buildThinkingParams(enabled, effort, format, settings) {
-    const vendor = detectThinkingVendor(settings);
-    const level = mapThinkingEffort(effort, vendor);
-    const on = Boolean(enabled);
-
-    if (format === 'anthropic') {
-        // Anthropic 原生格式：思考开关走 reasoning.effort（none = 关闭）。`thinking` 在 Anthropic 里是另一种东西（{type:'enabled', budget_tokens:N}，Claude 的 extended thinking），同名不同义，混用会让官方端点报参数错。
-        const out = { reasoning: { effort: on ? (level || 'high') : 'none' } };
-        if (on && level) out.output_config = { effort: level };
-        return out;
-    }
-
-    if (format === 'openai-responses') {
-        // Responses 格式只认 reasoning.effort 且没有"关闭"取值（官方只有 minimal/low/medium/high），关闭时不发字段 —— 由调用方换非思考模型。
-        if (!on) return {};
-        return { reasoning: { effort: level || 'medium' } };
-    }
-
-    // openai-compatible：thinking.type 开关 + reasoning_effort 强度。关闭时也显式发 disabled（DeepSeek 默认开启思考，不发就关不掉；包着 DeepSeek 的中转站也靠它传开关）；严格网关不认这个字段会回 400，那由 chat-providers.js 的兼容层剥掉重试。
-    const out = { thinking: { type: on ? 'enabled' : 'disabled' } };
-    if (on && level) out.reasoning_effort = level;
-    return out;
-}
-
-
-

@@ -171,9 +171,8 @@
     </script>
     <link rel="stylesheet" href="/vendor/katex/katex.min.css">
     <script src="/vendor/katex/katex.min.js"></script>
-    <!-- 加载顺序（defer 脚本按书写顺序执行）：store.js 必须最先（提供 window.Store —— data/ 是唯一权威存储，Web 与 APK 都走 /api/store，业务层一行平台判断都不写）；chat-providers.js 在主脚本之前（主脚本会挂 window.ChatDeps 供它取依赖）；katex / readme-view 缺失时 renderMessageText 静默回落纯文本；字体样式表必须非阻塞（media="print" + onload 切回 all），否则整页打不开。 -->
+    <!-- 加载顺序（defer 脚本按书写顺序执行）：store.js 必须最先（提供 window.Store —— data/ 是唯一权威存储，Web 与 APK 都走 /api/store，业务层一行平台判断都不写）；katex / readme-view 缺失时 renderMessageText 静默回落纯文本；字体样式表必须非阻塞（media="print" + onload 切回 all），否则整页打不开。 -->
     <script defer src="/js/store.js"></script>
-    <script defer src="/js/chat-providers.js"></script>
     <script defer src="/js/data-sync.js"></script>
     <script defer src="/js/frontend-log.js"></script>
     <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/outfit@5.2.8/index.css">
@@ -1856,6 +1855,24 @@
         </div>
     </div>
 
+    <!-- 后端掉线失败页：整页覆盖应用，检测到掉线后由 server-health.js 切换过来，
+         让用户不再停留在一个所有操作都会失败的原页面上。静态资源本身也来自后端，
+         所以失败页只能是同一文档内的整页视图（后端已死时任何新 URL 都取不到页面）。 -->
+    <div id="serverOfflinePage" class="fixed inset-0 items-center justify-center p-4 modal-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="serverOfflineTitle">
+        <div class="modal-panel w-full max-w-md overflow-hidden animate-modal-pop">
+            <div class="px-6 py-6 flex flex-col items-center text-center">
+                <div class="server-offline-badge" aria-hidden="true">!</div>
+                <h2 id="serverOfflineTitle" class="text-lg font-bold text-ink mt-3">后端服务器异常</h2>
+                <p id="serverOfflineDesc" class="text-sm text-soft mt-2 leading-relaxed">本机服务已断开，正在自动重试…</p>
+                <p class="server-offline-hint">进行中的操作可能失败；本页改动会暂存，服务恢复后自动同步。</p>
+                <div class="flex items-center gap-2 mt-5">
+                    <button id="serverOfflineDetailBtn" type="button" class="btn-secondary text-xs">查看详细</button>
+                    <button id="serverOfflineReloadBtn" type="button" class="btn-primary text-xs">重新加载</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div id="customModal" class="fixed inset-0 z-[60] hidden items-center justify-center p-4 modal-overlay">
         <div class="modal-panel w-full max-w-md overflow-hidden animate-modal-pop">
             <div class="px-6 py-5">
@@ -1881,9 +1898,10 @@
         </div>
     </div>
 
-    <!-- 应用主脚本按功能分区拆成多个外置脚本，共享同一全局词法环境（顶层 function / const / let 互相可见），拆分不改调用点；⚠️ 顺序即依赖：必须按下面书写的顺序加载（加新模块插进合适位置、别追加到末尾）—— chat-stream.js 在 core.js 之后，agent-ops.js 在 agent-tags.js 之前，mcp.js 在 agent.js 之后且 init.js 之前，mods-*.js 全部在 mods.js 之前、host-slots.js 紧随 mods.js 之后（两者都在 init.js 之前），theme.js / diagnostics.js 在 mods.js 之前，theme.js / redesign-extras.js 必须在 init.js 之前（init 的启动重放要调到它们暴露的命名空间）。
+    <!-- 应用主脚本按功能分区拆成多个外置脚本，共享同一全局词法环境（顶层 function / const / let 互相可见），拆分不改调用点；⚠️ 顺序即依赖：必须按下面书写的顺序加载（加新模块插进合适位置、别追加到末尾）—— agent-ops.js 在 agent-tags.js 之前，mcp.js 在 agent.js 之后且 init.js 之前，mods-*.js 全部在 mods.js 之前、host-slots.js 紧随 mods.js 之后（两者都在 init.js 之前），theme.js / diagnostics.js 在 mods.js 之前，theme.js / redesign-extras.js 必须在 init.js 之前（init 的启动重放要调到它们暴露的命名空间）。
      样式表顺序（全部在 head 内）：base.css 最先；themes.css 零 !important，规则挂在 html.rd / html.rd[data-theme-template=…] 之下，靠属性选择器的特异性取胜（比 base 层的同名规则高半级）；mobile-shell.css 排在 settings.css 之前（settings.css 是设置页的收口层，必须最后加载）；⚠️ 本注释里不要写脚本开标签字面量 —— 会骗过「内联脚本语法检查」的扫描。 -->
     <script defer src="/js/core-native.js"></script>
+<script defer src="/js/request-json.js"></script>
 <script defer src="/js/core-search.js"></script>
 <script defer src="/js/core-chat.js"></script>
 <script defer src="/js/core-config.js"></script>
@@ -1891,7 +1909,7 @@
 <script defer src="/js/core-relay.js"></script>
 <script defer src="/js/core.js"></script>
     <script defer src="/js/core-native-mod.js"></script>
-    <script defer src="/js/chat-stream.js"></script>
+    <script defer src="/js/server-health.js"></script>
     <script defer src="/js/agent-ops.js"></script>
     <script defer src="/js/agent-mod-tools.js"></script>
     <script defer src="/js/agent-tags.js"></script>
@@ -1952,7 +1970,6 @@
 <script defer src="/js/settings.js"></script>
     <script defer src="/js/mcp.js"></script>
     <script defer src="/js/market-utils.js"></script>
-    <script defer src="/js/download.js"></script>
     <script defer src="/js/mod-market.js"></script>
     <script defer src="/js/theme.js"></script>
     <script defer src="/js/diagnostics.js"></script>

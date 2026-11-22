@@ -83,6 +83,12 @@ export function listFrontendFiles() {
     return out;
 }
 
+/** 源码断言看的是代码结构，不是行尾：Windows 检出（core.autocrlf）把 \n 换成 \r\n 后，
+ *  「…,\n  下一行」这类跨行断言会假失败。所有读取入口统一折成 \n。 */
+function normalizeNewlines(text) {
+    return typeof text === 'string' ? text.replace(/\r\n/g, '\n') : '';
+}
+
 /** 把全部前端源码拼成一份文本；每个文件前加分隔注释标明相对路径，报错行号可回溯到具体文件 */
 export function readFrontend() {
     const files = listFrontendFiles();
@@ -91,7 +97,7 @@ export function readFrontend() {
             const rel = path.relative(ROOT, f).replace(/\\/g, '/');
             let text = '';
             try { text = readFileSync(f, 'utf8'); } catch { text = ''; }
-            return `/* ==== 文件: ${rel} ==== */\n${text}`;
+            return `/* ==== 文件: ${rel} ==== */\n${normalizeNewlines(text)}`;
         })
         .join('\n');
 }
@@ -101,10 +107,10 @@ export function readHtmlAndStyles() {
     const read = (rel) => {
         try { return readFileSync(path.join(WEB, rel), 'utf8'); } catch { return ''; }
     };
-    return read('index.html') + '\n' + read('css/base.css') + '\n' + read('css/settings.css');
+    return normalizeNewlines(read('index.html') + '\n' + read('css/base.css') + '\n' + read('css/settings.css'));
 }
 
 export function readWebFile(rel) {
     const p = path.join(WEB, rel);
-    try { return readFileSync(p, 'utf8'); } catch { return ''; }
+    try { return normalizeNewlines(readFileSync(p, 'utf8')); } catch { return ''; }
 }

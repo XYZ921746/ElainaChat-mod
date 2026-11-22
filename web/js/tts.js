@@ -44,8 +44,16 @@ function activeTtsProvider() {
 // 把提供商对象 + 它的 Key 映射成老平铺字段的 settings 视图：四个生成函数仍按平铺字段读配置，只换数据源，
 // 生成逻辑本身不动 —— 这样「测试连接」传草稿提供商、「正式播放」传生效提供商走同一条路。
 // base 保留播放参数（ttsSpeed / ttsVolume / ttsLang）；克隆样本仍是全局设置（内置样本助手写在那里）。
+
+/* 生成函数的凭据字段：草稿（测试按钮）里 providerId 已写入，正式播放回落到当前生效提供商。
+   Web 端不带 inline key（服务端按 keyRef 读密钥表）；APK 与 forceInline 场景仍带。 */
+function ttsKeyPayload(settings, inlineKey) {
+    const fromSettings = settings && settings.providerId ? String(settings.providerId) : '';
+    const active = fromSettings || (typeof activeTtsProvider === 'function' ? String((activeTtsProvider() || {}).id || '') : '');
+    return providerKeyPayload(active ? 'provider:' + active : '', inlineKey, Boolean(settings && settings.forceInlineKey));
+}
 function ttsProviderSettings(provider, base = state.settings) {
-    const cfg = { ...base };
+    const cfg = Object.assign({}, base, { providerId: provider ? String(provider.id || '') : '' });
     if (!provider) return cfg;
     const key = typeof getProviderSecret === 'function' ? getProviderSecret(provider.id) : '';
     if (provider.apiFormat === 'mimo') {
@@ -240,9 +248,6 @@ async function playCachedPcm(record, onStart, onEnd, session) {
 async function generateMimoTtsAudio(text, settings = state.settings) {
     const mimoApiKey = String(settings.mimoTtsApiKey || '').trim();
     if (!mimoApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 MiMo 填好 API Key');
-    // 版本段由用户/服务商决定（可能是 /v4）：已有就原样用，缺才补 /v1（与对话运行时同一条规则）。
-    const strippedTtsBase = stripChatFunctionSuffix(settings.mimoTtsBaseUrl || 'https://api.xiaomimimo.com');
-    const baseUrl = /\/v\d+$/i.test(strippedTtsBase) ? strippedTtsBase : strippedTtsBase + '/v1';
     const model = String(settings.mimoTtsModel || 'mimo-v2.5-tts').trim() || 'mimo-v2.5-tts';
     // voiceclone 但还没有样本时，先补上软件自带的伊蕾娜日语样本；settings 可能是详情页的**草稿视图**（见 testTtsProviderDraft），补完要同步过去，否则本次请求读到的仍是空样本。
     if (model === 'mimo-v2.5-tts-voiceclone' && !String(settings.mimoTtsCloneSample || '').trim()) {
@@ -250,38 +255,26 @@ async function generateMimoTtsAudio(text, settings = state.settings) {
         settings.mimoTtsCloneSample = state.settings.mimoTtsCloneSample;
         settings.mimoTtsCloneSampleName = state.settings.mimoTtsCloneSampleName;
     }
-    const assistantMessage = { role: 'assistant', content: text };
-    const audio = { format: 'wav' };
-    let messages;
-    if (model === 'mimo-v2.5-tts-voicedesign') {
-        // 音色设计：user 消息里的音色描述**必填**，且该模型不支持 voice 字段
-        const prompt = String(settings.mimoTtsVoiceDesignPrompt || '').trim();
-        if (!prompt) throw new ClientApiError('APP_KEY_MISSING', '请先在这家 MiMo 的详情里填写音色描述（voicedesign 模型必填）');
-        messages = [{ role: 'user', content: prompt }, assistantMessage];
-    } else if (model === 'mimo-v2.5-tts-voiceclone') {
-        // 音色复刻：参考音频样本（base64 data URL）**必填**，放在 audio.voice 里；不支持预置音色
-        const sample = String(settings.mimoTtsCloneSample || '').trim();
-        if (!sample) throw new ClientApiError('APP_KEY_MISSING', '请先在这家 MiMo 的详情里上传音色复刻的参考音频样本');
-        audio.voice = /^data:audio\//i.test(sample) ? sample : `data:audio/wav;base64,${sample}`;
-        messages = [{ role: 'user', content: '' }, assistantMessage];
-    } else {
-        // 预置音色模型：voice 为预置 Voice ID
-        audio.voice = String(settings.mimoTtsVoice || 'mimo_default').trim() || 'mimo_default';
-        messages = [assistantMessage];
+    // 必填项在本端先拦：文案与代理无关，早拦只省一次往返。
+    if (model === 'mimo-v2.5-tts-voicedesign' && !String(settings.mimoTtsVoiceDesignPrompt || '').trim()) {
+        throw new ClientApiError('APP_KEY_MISSING', '请先在这家 MiMo 的详情里填写音色描述（voicedesign 模型必填）');
     }
-    const result = await postJsonFromDevice(baseUrl + '/chat/completions', {
+    if (model === 'mimo-v2.5-tts-voiceclone' && !String(settings.mimoTtsCloneSample || '').trim()) {
+        throw new ClientApiError('APP_KEY_MISSING', '请先在这家 MiMo 的详情里上传音色复刻的参考音频样本');
+    }
+    const result = await postProviderProxyAudio({
+        format: 'mimo',
+        ...ttsKeyPayload(settings, mimoApiKey),
+        text,
         model,
-        messages,
-        audio
-    }, {
-        'api-key': mimoApiKey,
-        'Content-Type': 'application/json'
-    });
-    if (!result.ok) await throwProviderResponseError(result, '小米 MiMo 语音生成失败');
-    const audioBase64 = String(result.payload?.choices?.[0]?.message?.audio?.data || '').trim();
-    if (!audioBase64) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '小米 MiMo 语音返回了空音频');
-    // base64(wav) → ArrayBuffer，播放器按 wav 解码（与千问返回的 { bytes, format } 形状一致）
-    return { bytes: base64ToArrayBuffer(audioBase64), format: 'wav' };
+        voice: String(settings.mimoTtsVoice || 'mimo_default').trim() || 'mimo_default',
+        baseUrl: String(settings.mimoTtsBaseUrl || 'https://api.xiaomimimo.com'),
+        designPrompt: String(settings.mimoTtsVoiceDesignPrompt || ''),
+        cloneSample: String(settings.mimoTtsCloneSample || '')
+    }, 120000);
+    if (!result.ok) throw providerProxyError(result, '小米 MiMo 语音生成失败');
+    if (!result.bytes || !result.bytes.byteLength) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '小米 MiMo 语音返回了空音频');
+    return { bytes: result.bytes, format: 'wav' };
 }
 
 async function speakTextMimo(text, onStart, options = {}, cfg = null) {
@@ -327,31 +320,19 @@ async function speakTextMimo(text, onStart, options = {}, cfg = null) {
 async function generateOpenaiTtsAudio(text, settings = state.settings) {
     const apiKey = String(settings.openaiTtsApiKey || '').trim();
     if (!apiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 TTS 填好 API Key');
-    const baseUrl = String(settings.openaiTtsBaseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
-    const response = await fetchWithTimeout(baseUrl + '/audio/speech', {
-        method: 'POST',
-        headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-            model: String(settings.openaiTtsModel || 'tts-1').trim(),
-            input: text,
-            voice: String(settings.openaiTtsVoice || 'alloy').trim() || 'alloy',
-            response_format: 'mp3'
-        })
+    const result = await postProviderProxyAudio({
+        format: 'openai-tts',
+        ...ttsKeyPayload(settings, apiKey),
+        text,
+        model: String(settings.openaiTtsModel || 'tts-1').trim(),
+        voice: String(settings.openaiTtsVoice || 'alloy').trim() || 'alloy',
+        baseUrl: String(settings.openaiTtsBaseUrl || 'https://api.openai.com/v1').trim()
     }, 120000);
-    if (!response.ok) {
-        let detail = '';
-        try { detail = String((await response.json())?.error?.message || ''); } catch { /* 错误体不是 JSON */ }
-        throw new ClientApiError('UPSTREAM_UNAVAILABLE',
-            `通用 OpenAI TTS 失败（HTTP ${response.status}）` + (detail ? `：${detail}` : ''));
-    }
-    const bytes = await response.arrayBuffer();
-    if (!bytes || bytes.byteLength < 200) {
+    if (!result.ok) throw providerProxyError(result, '通用 OpenAI TTS 失败');
+    if (!result.bytes || result.bytes.byteLength < 200) {
         throw new ClientApiError('UPSTREAM_UNAVAILABLE', '通用 OpenAI TTS 返回了空音频');
     }
-    return { bytes, format: 'mp3' };
+    return { bytes: result.bytes, format: 'mp3' };
 }
 
 async function speakTextOpenaiTts(text, onStart, options = {}, cfg = null) {
@@ -421,32 +402,18 @@ async function speakTextMinimax(text, onStart, options = {}, cfg = null) {
     if (!voiceId) throw new ClientApiError('BAD_REQUEST', '请先在这家 MiniMax 的详情里填自己的克隆音色 ID');
     try {
         session.abortController = new AbortController();
-        const result = await postJsonFromDevice(MINIMAX_TTS_HTTP, {
-            model: minimaxCfg.minimaxModel || 'speech-2.8-hd',
+        const result = await postProviderProxyAudio({
+            format: 'minimax',
+            ...ttsKeyPayload(minimaxCfg, minimaxApiKey),
             text,
-            stream: false,
-            language_boost: 'auto',
-            voice_setting: {
-                voice_id: voiceId,
-                speed: minimaxCfg.ttsSpeed || 1.0,
-                vol: minimaxCfg.ttsVolume ?? 1,
-                pitch: 0
-            },
-            audio_setting: {
-                sample_rate: 24000,
-                bitrate: 128000,
-                format: 'mp3',
-                channel: 1
-            }
-        }, { Authorization: `Bearer ${minimaxApiKey}` });
-        if (!result.ok) await throwProviderResponseError(result, 'MiniMax 语音生成失败');
-        const providerCode = Number(result.payload?.base_resp?.status_code || 0);
-        if (providerCode !== 0) await throwProviderResponseError(result, result.payload?.base_resp?.status_msg || 'MiniMax 语音生成失败');
-        const audioHex = String(result.payload?.data?.audio || '').trim();
-        if (!audioHex || audioHex.length % 2 !== 0) throw new ClientApiError('UPSTREAM_UNAVAILABLE', 'MiniMax TTS 返回了空音频');
-        const bytes = new Uint8Array(audioHex.length / 2);
-        for (let index = 0; index < bytes.length; index++) bytes[index] = parseInt(audioHex.slice(index * 2, index * 2 + 2), 16);
-        const mp3 = bytes.buffer;
+            model: minimaxCfg.minimaxModel || 'speech-2.8-hd',
+            voice: voiceId,
+            speed: minimaxCfg.ttsSpeed || 1.0,
+            volume: minimaxCfg.ttsVolume ?? 1
+        }, 120000);
+        if (!result.ok) throw providerProxyError(result, 'MiniMax 语音生成失败');
+        if (!result.bytes || !result.bytes.byteLength) throw new ClientApiError('UPSTREAM_UNAVAILABLE', 'MiniMax TTS 返回了空音频');
+        const mp3 = result.bytes;
         ensureVoiceSessionActive(session);
         if (cacheKey) {
             await saveCachedTtsAudio(cacheKey, mp3, 24000, 'mp3');
@@ -467,29 +434,17 @@ async function generateDashscopeTtsAudio(text, settings = state.settings) {
     const voiceId = String(settings.dashscopeTtsVoice || '').trim();
     if (!dashscopeApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家千问填好 API Key');
     if (!voiceId) throw new ClientApiError('BAD_REQUEST', '请先在这家千问的详情里填好音色');
-    const languageMap = {
-        chinese: 'Chinese',
-        japanese: 'Japanese',
-        english: 'English'
-    };
-    const languageType = languageMap[settings.ttsLang] || 'Auto';
-    const result = await postJsonFromDevice(DASHSCOPE_SYNC_URL, {
+    const result = await postProviderProxyAudio({
+        format: 'dashscope',
+        ...ttsKeyPayload(settings, dashscopeApiKey),
+        text,
         model: String(settings.dashscopeTtsModel || 'qwen3-tts-flash').trim(),
-        input: {
-            text,
-            voice: voiceId,
-            language_type: languageType
-        }
-    }, {
-        Authorization: `Bearer ${dashscopeApiKey}`
-    });
-    if (!result.ok) await throwProviderResponseError(result, '阿里千问语音生成失败');
-    const audioUrl = String(result.payload?.output?.audio?.url || '').trim();
-    if (!audioUrl) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '阿里千问语音返回了空音频地址');
-    const audio = await getBinaryFromDevice(audioUrl);
-    if (!audio?.bytes?.byteLength) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '阿里千问音频文件为空');
-    const format = /mp3|mpeg/i.test(audio.contentType) ? 'mp3' : 'wav';
-    return { bytes: audio.bytes, format };
+        voice: voiceId,
+        lang: String(settings.ttsLang || '')
+    }, 120000);
+    if (!result.ok) throw providerProxyError(result, '阿里千问语音生成失败');
+    if (!result.bytes || !result.bytes.byteLength) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '阿里千问音频文件为空');
+    return { bytes: result.bytes, format: result.format || 'wav' };
 }
 
 async function speakTextDashscope(text, onStart, options = {}, cfg = null) {

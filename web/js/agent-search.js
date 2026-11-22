@@ -101,14 +101,20 @@ async function searchOnProvider(id, query, maxResults, depth) {
     const capped = Math.max(1, Math.min(def.maxResultsLimit, maxResults));
     let result;
     try {
-        result = await postJsonFromDevice(
-            endpoint,
-            def.buildBody(query, { maxResults: capped, depth }),
-            def.buildHeaders(key),
-            { timeoutMs: 30000 }
-        );
+        result = await postProviderProxy('search', {
+            provider: id,
+            ...providerKeyPayload('setting:searchApiKey_' + id, key),
+            query,
+            maxResults: capped,
+            depth,
+            endpoint: id === 'custom' ? endpoint : '',
+            auth: state.settings.searchCustomAuth,
+            authHeader: state.settings.searchCustomAuthHeader,
+            bodyTemplate: state.settings.searchCustomBody,
+            resultsPath: state.settings.searchCustomResultsPath
+        }, 30000);
     } catch (err) {
-        // 连不上（国内网络常见）：这句要能让用户知道"下一步是换一家"，而不是去查 Key。
+        // 连不上（本机代理或服务商）：这句要能让用户知道"下一步是换一家"，而不是去查 Key。
         return {
             ok: false,
             status: 0,
@@ -116,16 +122,19 @@ async function searchOnProvider(id, query, maxResults, depth) {
             text: def.label + ' 连不上：' + String((err && err.message) || err),
         };
     }
-    // 有的家把业务错误放在 code 里、HTTP 200 也可能是失败；其余按状态码判。
-    const bizCode = String(result.payload?.code || '').trim();
-    const bizFailed = /^[45]\d\d$/.test(bizCode);
-    if (!result.ok || bizFailed) {
-        const detail = String(
-            result.payload?.detail?.error || result.payload?.detail || result.payload?.error
-            || result.payload?.message || result.rawText || ''
-        ).slice(0, 300);
-        const status = result.status || Number(bizCode) || 0;
-        const info = describeSearchFailure(status, detail, def);
+    if (!result.ok) {
+        const status = Number(result.status) || 0;
+        // 没有上游状态码 = 本机代理没连上或参数被代理拒绝：与「连不上」同一档，
+        // 别把它显示成「搜索失败（HTTP 0）」这种看不懂的文案。
+        if (!status) {
+            return {
+                ok: false,
+                status: 0,
+                switchable: true,
+                text: def.label + ' 连不上：' + String(result.message || ('HTTP ' + result.httpStatus)),
+            };
+        }
+        const info = describeSearchFailure(status, String(result.message || '').slice(0, 300), def);
         return {
             ok: false,
             status,
@@ -133,7 +142,12 @@ async function searchOnProvider(id, query, maxResults, depth) {
             text: def.label + ' 搜索失败（HTTP ' + status + '）' + (info.hint ? '（' + info.hint + '）' : '') + info.tail,
         };
     }
-    return { ok: true, text: formatSearchResult(query, def.parse(result.payload || {}), def.label), status: 0, switchable: false };
+    return {
+        ok: true,
+        status: 0,
+        switchable: false,
+        text: formatSearchResult(query, { answer: result.payload.answer, items: result.payload.items }, def.label),
+    };
 }
 
 /** 另一家有 Key 的服务商（用于"这家用不了就换那家"）。没有则返回 '' */

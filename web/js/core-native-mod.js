@@ -282,7 +282,9 @@ if (IS_NATIVE_APP) {
     // /api/auth/ 必须在表里：页面在 https://localhost，相对路径会打到 WebView 自己的静态服务上，
     // 拿回来的是 index.html（表现为 JSON 解析报 Unexpected token '<'）。手机上访问密码同时是
     // 局域网共享的凭据，这条转发断了，「设置访问密码」整块就是死的。
-    const NODE_FIXED_PREFIXES = ['/api/logs/', '/api/client-log', '/api/mods/status', '/api/memory/', '/api/auth/'];
+    // /api/provider/ 是服务商代理（搜索 / 语音合成 / 语音识别）：音频响应是二进制，
+    // 必须由内嵌 Go 服务出，页面这边没有等价实现。
+    const NODE_FIXED_PREFIXES = ['/api/logs/', '/api/client-log', '/api/mods/status', '/api/memory/', '/api/auth/', '/api/provider/', '/api/announcements', '/api/secrets'];
     // 转发超时：普通请求 30s，上传放宽到 5 分钟（200MB 上限按慢网络也要走得完）；调用方自带 AbortSignal 时透传。
     const NODE_TIMEOUT_MS = 30000;
     const NODE_UPLOAD_TIMEOUT_MS = 300000;
@@ -536,6 +538,19 @@ if (IS_NATIVE_APP) {
 
     // 就绪的第一件事：把攒着的前端日志冲出去（启动最初几秒的报错恰是最需要的）
     window.__nodeReadyPromise.then(() => { if (beaconKick) beaconKick(); });
+
+    // 掉线横幅的探针在服务恢复后会广播 backend-revived：nodeDown 是本会话永久的，
+    // 不在这里复位的话，横幅消失了但数据请求仍不走内嵌服务、插件路由也还是空清单。
+    // 探针走 __nodeBase 绝对地址，不经过被停用的转发，能先于转发层发现恢复。
+    window.addEventListener('elaina:backend-revived', () => {
+        if (!window.__nodeBase) return;
+        nodeDown = false;
+        nodeFailCount = 0;
+        void waitForNodeRoutes(window.__nodeBase).then((routes) => {
+            window.__nodeRoutePrefixes = routes.modRoutes;
+            window.__nodeModStatic = routes.modStatic;
+        });
+    });
 }
 if (IS_NATIVE_APP) {
     // 顺序不能反：先建目录并拿到 base URL（nativeModelRootReady），再种内置模型；暴露成 Promise，好让模型列表在种完之前等一下。

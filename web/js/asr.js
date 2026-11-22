@@ -145,36 +145,6 @@ function isBadCloudFinalText(text) {
     return false;
 }
 
-async function fetchWithTimeout(url, options, timeoutMs, signal = null) {
-    const controller = new AbortController();
-    // 超时必须与外部主动中止区分开：两者都经 controller.abort() 变成 AbortError，而下游把 AbortError
-    // 一律按"用户点了停止"安静收尾，超时会被吞掉。内部计时器到点且外部未中止时改抛 REQUEST_TIMEOUT。
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-    // 两个中止来源都要接上：内部超时用 controller，外部（用户点停止 / 流式回退）用调用方传的 signal。
-    // 只认 options.signal 不够 —— 它会被下面的 { ...options, signal: controller.signal } 覆盖掉。
-    const externalSignal = signal || options?.signal;
-    const abortFromExternal = () => controller.abort();
-    if (externalSignal) {
-        if (externalSignal.aborted) controller.abort();
-        else externalSignal.addEventListener('abort', abortFromExternal, { once: true });
-    }
-    try {
-        return await fetch(url, { ...options, signal: controller.signal });
-    } catch (error) {
-        if (timedOut && !(externalSignal && externalSignal.aborted)) {
-            const seconds = Math.round(Number(timeoutMs) / 1000);
-            throw new ClientApiError('REQUEST_TIMEOUT',
-                '等待 ' + seconds + ' 秒没有收到模型数据，连接已按超时断开（timeout）。',
-                { retryable: true });
-        }
-        throw error;
-    } finally {
-        clearTimeout(timer);
-        if (externalSignal) externalSignal.removeEventListener('abort', abortFromExternal);
-    }
-}
-
 async function transcribeRecordedAudioWithCloud() {
     const provider = activeAsrProvider();
     if (!provider) return '';
@@ -182,52 +152,9 @@ async function transcribeRecordedAudioWithCloud() {
     return transcribeRecordedAudioWithAliyun();
 }
 
-// 组装阿里百炼 ASR 的请求体，形状随模型家族而变，两种形状互不兼容，用错服务端直接回 400：
-// qwen3-asr-flash 用 content:{ audio } + parameters.asr_options；
-// qwen-audio-3.x-asr-flash 用 type:'input_audio' + input_audio.data，且 parameters.format 必填（漏了回 400）。
-function buildAliyunAsrRequestBody(model, wavBase64) {
-    const data = `data:audio/wav;base64,${wavBase64}`;
-    const m = String(model || '').toLowerCase();
-    // qwen-audio-3.x-asr-flash / fun-asr-flash：input_audio 形状 + 必填 format
-    if (/^(qwen-audio-|fun-asr)/.test(m)) {
-        return {
-            model,
-            input: {
-                messages: [{
-                    role: 'user',
-                    content: [{ type: 'input_audio', input_audio: { data } }]
-                }]
-            },
-            parameters: { format: 'wav', sample_rate: String(ASR_TARGET_SAMPLE_RATE) }
-        };
-    }
-    // 默认：qwen3-asr-flash 的形状
-    return {
-        model,
-        input: {
-            messages: [{ role: 'user', content: [{ audio: data }] }]
-        },
-        parameters: { asr_options: { language: 'zh', enable_itn: true } }
-    };
-}
-
-// 判断阿里百炼 ASR 的返回是不是"音频里没有人声"：3.x 系列在无语音时回 HTTP 400 +
-// ASR_RESPONSE_HAVE_NO_WORDS，而「测试」按钮发的正是 0.5 秒静音 —— 不认它会把"Key 有效"误报成失败。
-// 真实录音里没人声时同理，该按空结果处理而不是抛错。
-function isAsrNoWordsError(result) {
-    if (!result || !result.payload) return false;
-    const p = result.payload;
-    const probe = [
-        p.code,
-        p.message,
-        p.base_resp && p.base_resp.status_msg,
-        p.error && (p.error.message || p.error),
-        p.error,
-    ].filter(Boolean).map(String).join(' ');
-    if (/NO_WORDS/i.test(probe) || /no[ _-]?words/i.test(probe)) return true;
-    // 兜底：错误体字段名不固定，整体序列化再找一次（错误体很小，代价可忽略）
-    try { return /NO_WORDS/i.test(JSON.stringify(p)); } catch { return false; }
-}
+// 识别请求的两种形状（qwen3 的 content:{audio} 与 qwen-audio/fun-asr 的 input_audio）
+// 都在服务端拼（/api/provider/asr，Go internal/relay/asr.go）：这里只送录音 base64 与模型名。
+// 「音频里没有人声」也由服务端归成空文本返回，页面不用再区分 400 + NO_WORDS。
 
 async function transcribeRecordedAudioWithAliyun() {
     const audio = getRecordedAsrAudio();
@@ -260,24 +187,26 @@ async function transcribeRecordedAudioWithAliyun() {
     console.log(`[ASR] 阿里云识别开始: 音频 ${(audio.length / ASR_TARGET_SAMPLE_RATE).toFixed(1)}s, wav ${Math.round(wavBase64.length / 1024)}KB, 模型 ${asrModel}`);
     let result;
     try {
-        result = await postJsonFromDevice(asrUrl, buildAliyunAsrRequestBody(asrModel, wavBase64), {
-            Authorization: `Bearer ${asrApiKey}`,
-            'X-DashScope-DataInspection': 'enable'
-        }, { timeoutMs: ASR_CLOUD_FINAL_TIMEOUT_MS });
+        result = await postProviderProxy('asr', {
+            format: 'aliyun',
+            ...providerKeyPayload('provider:' + provider.id, asrApiKey),
+            audio: wavBase64,
+            baseUrl: asrUrl,
+            model: asrModel
+        }, ASR_CLOUD_FINAL_TIMEOUT_MS);
     } catch (error) {
-        console.error('[ASR] 阿里云请求异常（网络/超时/CORS）:', error);
+        console.error('[ASR] 阿里云请求异常（网络/超时）:', error);
         throw error;
     }
     if (!result.ok) {
-        // 音频里没有人声：3.x 回 400 ASR_RESPONSE_HAVE_NO_WORDS，这不是失败，按空结果返回，别当错误抛给用户。
-        if (isAsrNoWordsError(result)) {
+        // 兜底：服务端已把 NO_WORDS 归成空文本；这里再认一次，防代理版本不匹配时把"Key 有效"误报成失败。
+        if (/NO_WORDS|no[ _-]?words/i.test(String(result.message || ''))) {
             console.info('[ASR] 阿里百炼：音频里没有人声（模型如实报告无词）');
             return '';
         }
-        await throwProviderResponseError(result, '阿里百炼语音识别失败');
+        throw providerProxyError(result, '阿里百炼语音识别失败');
     }
-    const content = result.payload?.choices?.[0]?.message?.content ?? result.payload?.output?.text;
-    const text = Array.isArray(content) ? content.map(part => part?.text || '').join(' ') : String(content || '');
+    const text = String(result.payload?.text || '');
     console.info(`[ASR] 阿里百炼完成: ${Math.round(performance.now() - startedAt)}ms, 识别文本="${text.slice(0, 50)}"`);
     return text.trim();
 }
@@ -299,41 +228,26 @@ async function transcribeRecordedAudioWithMimo() {
     if (!provider) throw new ClientApiError('APP_KEY_MISSING', '还没有语音转文字服务：先在 设置 → 模型 → 语音转文字 里添加');
     const mimoApiKey = String(getProviderSecret(provider.id) || '').trim();
     if (!mimoApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 语音转文字 里给这家 MiMo 填好 API Key');
-    // 地址里的版本段由用户/服务商决定（可能是 /v4）：已有版本段就原样用，只有缺版本段时才补 /v1
-    // （与对话运行时同一条规则）。用户把整条端点粘进来时先剥掉，避免拼成 …/chat/completions/chat/completions。
-    const strippedBase = stripChatFunctionSuffix(provider.baseUrl || 'https://api.xiaomimimo.com');
-    const baseUrl = /\/v\d+$/i.test(strippedBase) ? strippedBase : strippedBase + '/v1';
+    // 版本段与端点拼接在服务端做（与对话运行时同一条规则），这里只把用户填的地址原样送过去。
     const model = String(provider.model || 'mimo-v2.5-asr').trim();
     const startedAt = performance.now();
     const wavBase64 = float32ToWavBase64(audio, ASR_TARGET_SAMPLE_RATE);
     console.log(`[ASR] 小米 MiMo 识别开始: 音频 ${(audio.length / ASR_TARGET_SAMPLE_RATE).toFixed(1)}s, wav ${Math.round(wavBase64.length / 1024)}KB, 模型 ${model}`);
     let result;
     try {
-        result = await postJsonFromDevice(baseUrl + '/chat/completions', {
-            model,
-            messages: [{
-                role: 'user',
-                content: [{
-                    type: 'input_audio',
-                    input_audio: {
-                        data: `data:audio/wav;base64,${wavBase64}`,
-                        format: 'wav'
-                    }
-                }]
-            }],
-            asr_options: { language: 'zh' },
-            stream: false
-        }, {
-            'api-key': mimoApiKey,
-            'Content-Type': 'application/json'
-        }, { timeoutMs: ASR_CLOUD_FINAL_TIMEOUT_MS });
+        result = await postProviderProxy('asr', {
+            format: 'mimo',
+            ...providerKeyPayload('provider:' + provider.id, mimoApiKey),
+            audio: wavBase64,
+            baseUrl: String(provider.baseUrl || 'https://api.xiaomimimo.com'),
+            model
+        }, ASR_CLOUD_FINAL_TIMEOUT_MS);
     } catch (error) {
-        console.error('[ASR] 小米 MiMo 请求异常（网络/超时/CORS）:', error);
+        console.error('[ASR] 小米 MiMo 请求异常（网络/超时）:', error);
         throw error;
     }
-    if (!result.ok) await throwProviderResponseError(result, '小米 MiMo 语音识别失败');
-    const content = result.payload?.choices?.[0]?.message?.content ?? result.payload?.output?.text;
-    const text = Array.isArray(content) ? content.map(part => part?.text || '').join(' ') : String(content || '');
+    if (!result.ok) throw providerProxyError(result, '小米 MiMo 语音识别失败');
+    const text = String(result.payload?.text || '');
     console.info(`[ASR] 小米 MiMo 完成: ${Math.round(performance.now() - startedAt)}ms, 识别文本="${text.slice(0, 50)}"`);
     return text.trim();
 }

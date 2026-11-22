@@ -318,6 +318,11 @@ func (s *Store) MigrateIfNeeded() ([]string, error) {
 	if _, err := s.MigrateEmbeddedLegacySecrets(); err != nil {
 		s.logf("warn", "[store] 设置包内嵌 Key 转存密钥表失败（保留原字段）：%v", err)
 	}
+	// 设置包的纯归一紧随密钥转存：它可能从老单键 tavilyApiKey 产出密钥表字段，
+	// 由同一条转存路径收尾。失败只告警 —— 页面加载时还会再跑一遍同一套归一。
+	if _, err := s.NormalizeSettingsInStore(); err != nil {
+		s.logf("warn", "[store] 设置包归一失败（页面加载时会再归一）：%v", err)
+	}
 	legacy, _ := s.readStoreFile()
 	moved := []string{}
 

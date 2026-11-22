@@ -161,6 +161,12 @@ final class RootBridge {
                 if (holderProcess != null && !holderProcess.isAlive()) break;
                 Thread.sleep(100);
             }
+            // 启动超时必须回收刚拉起的 holder 进程：只抛异常不回收的话，
+            // uid 0 进程会一直轮询到下次启动的 killStaleHolders 才被清掉。
+            if (holderProcess != null) {
+                try { holderProcess.destroy(); } catch (Throwable ignored) { }
+                holderProcess = null;
+            }
             throw new IllegalStateException("root 副屏进程没有起来（超时）。"
                 + "可能的原因：root 管理器拒绝了 su、系统限制了 app_process，或本应用被冻结。"
                 + "可以改用「模块」方式。");
@@ -202,6 +208,7 @@ final class RootBridge {
         String command = "CLASSPATH=" + quote(classPath)
             + " app_process /system/bin " + RootHolderMain.class.getName()
             + " --token=" + quote(holderToken)
+            + " --owner-pid=" + android.os.Process.myPid()
             + " --dir=" + quote(bridgeDir.getAbsolutePath());
         holderProcess = new ProcessBuilder("su", "-c", command).start();
     }
@@ -260,6 +267,10 @@ final class RootBridge {
             String name = String.format("%013d-%06d", System.currentTimeMillis(), id);
             File cmd = new File(dir, "cmd-" + name + ".json");
             File res = new File(dir, "res-" + name + ".json");
+            // 每条命令带上 holder 的 token：holder 逐条校验，token 不对不执行。
+            // 目录隐私是第一道防线（scoped storage 下普通应用写不进 Android/data/<pkg>/），
+            // 这里是第二道 —— 拿到写权限的进程也伪造不了「我们自己」的命令。
+            request.put("token", holderToken);
             write(cmd, request.toString());
             long deadline = System.currentTimeMillis() + Math.max(1000, timeout);
             try {

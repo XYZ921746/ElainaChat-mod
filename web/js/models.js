@@ -22,64 +22,59 @@ function parseModelList(payload) {
         .sort((a, b) => a.localeCompare(b));
 }
 
-async function fetchModelList(baseUrl, apiKey, apiFormat) {
+/* 端点规则必须留在前端：它得与对话地址同源（…/messages → …/models），而对话协议目前还在前端。
+/* 端点规则必须留在前端：它得与对话地址同源（…/messages → …/models）。
+   请求构造、认证头降级、响应解析与**失败原因判定**都在服务端（/api/provider/models）——
+   APK 也就不用再各自实现一遍。措辞留在这里：服务端只回 code + 证据字段（url / snippet /
+   hintedUrl / upstream），改文案不必动后端，也不必从字符串里反解析"该试哪个地址"。 */
+async function fetchModelList(baseUrl, apiKey, apiFormat, { providerId = '', forceInline = false } = {}) {
     const endpoint = modelsEndpointFor(baseUrl, apiFormat);
-    const key = String(apiKey || '').trim();
-    // Anthropic 用 x-api-key、第三方中转的 /v1/models 常只认 Bearer，失败后退一步再试；limit=1000 是 Anthropic 的上限（默认只回 20 条）。
-    const attempts = apiFormat === 'anthropic'
-        ? [
-            { url: endpoint + '?limit=1000', headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' } },
-            { url: endpoint, headers: { Authorization: 'Bearer ' + key } }
-        ]
-        : [{ url: endpoint, headers: { Authorization: 'Bearer ' + key } }];
-    let failure = null;
-    for (const attempt of attempts) {
-        let result;
-        try {
-            // 必须走设备层而非裸 fetch：APK 的 WebView 里裸 fetch 会撞 CORS，而服务商并不都发 CORS 头。
-            result = await getJsonFromDevice(attempt.url, attempt.headers, 20000);
-        } catch (error) {
-            if (!failure) failure = error;
-            break;
-        }
-        const models = result.ok ? parseModelList(result.payload) : [];
-        if (models.length) {
-            return models;
-        }
-        if (!failure) {
-            const fromPayload = result.payload?.error?.message || result.payload?.message || '';
-            // 200 却拿回 HTML 是"地址少了版本段"最典型的症状：说成"该服务不支持 /models"会把用户引向错误方向 —— 要改的是地址。
-            const looksHtml = /^\s*<(!doctype|html|head|body)/i.test(String(result.rawText || ''));
-            const baseNoModels = endpoint.replace(/\/models$/, '');
-            if (!result.ok) {
-                // 空 Key + 401/403 是最常见的“看起来像连不上”的失败：直接点明先填 Key，
-                // 别把服务商的英文原文丢给用户。本地 Ollama 这类无需 Key 的服务通常不会回 401。
-                if ((result.status === 401 || result.status === 403) && !key) {
-                    failure = new Error('没有填写 API Key：这家服务商要求鉴权。'
-                        + '\n· 请在「API Key」里填入这家提供商的 Key（本地 Ollama / LM Studio 等无需 Key 的服务可留空）。'
-                        + (fromPayload ? '\n· 服务商原话：' + fromPayload : ''));
-                } else {
-                    failure = new Error(fromPayload || ('HTTP ' + result.status));
-                }
-            } else if (looksHtml) {
-                failure = new Error('接口返回的是网页（HTML），不是 API 响应'
-                    + '\n· 实际请求：' + attempt.url
-                    + '\n· 多半是 Base URL 少了版本段，试试：' + baseNoModels + '/v1'
-                    + '\n  （OpenAI 兼容的 Base URL 惯例上就带 /v1，例如 https://api.deepseek.com/v1）');
-            } else if (result.payload === null) {
-                failure = new Error('接口返回的不是有效 JSON'
-                    + '\n· 实际请求：' + attempt.url
-                    + '\n· 原文开头：' + String(result.rawText || '(空)').slice(0, 120));
-            } else {
-                failure = new Error('接口返回的 JSON 里没有模型列表（data 为空）'
-                    + '\n· 实际请求：' + attempt.url
-                    + '\n· 如果这个服务确实有模型，可能是它的 /models 路径不同，或该账号下没有可用模型。');
-            }
-        }
-        // 只有"这条路明显走不通"才换下一条。5xx / 超时换一条也一样失败。
-        if (![401, 403, 404].includes(Number(result.status))) break;
+    const result = await postProviderProxy('models', {
+        endpoint,
+        apiFormat: String(apiFormat || ''),
+        ...providerKeyPayload(providerId ? 'provider:' + providerId : '', apiKey, forceInline)
+    }, 20000);
+    if (!result.ok) {
+        throw new ClientApiError(
+            inferApiErrorCode(Number(result.status) || 0, result.payload, String(result.message || '')),
+            modelListFailureText(result.payload, String(result.message || '获取模型列表失败')),
+            { status: Number(result.status) || 0 }
+        );
     }
-    throw failure || new Error('获取模型列表失败');
+    const models = Array.isArray(result.payload?.models) ? result.payload.models : [];
+    if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
+    return models;
+}
+
+/** 把服务端的失败码与证据拼成给用户看的排错文案（码 → 怎么办；证据 → 具体该试什么）。 */
+function modelListFailureText(payload, fallback) {
+    const code = String(payload?.code || '');
+    const upstream = String(payload?.upstream || '').trim();
+    const url = String(payload?.url || '').trim();
+    const hinted = String(payload?.hintedUrl || '').trim();
+    const snippet = String(payload?.snippet || '').trim();
+    const withUpstream = (text) => (upstream ? text + '\n· 服务商原话：' + upstream : text);
+    switch (code) {
+        case 'MODELS_KEY_MISSING':
+            return withUpstream('没有填写 API Key：这家服务商要求鉴权。'
+                + '\n· 请在「API Key」里填入这家提供商的 Key（本地 Ollama / LM Studio 等无需 Key 的服务可留空）。');
+        case 'MODELS_HTML_RESPONSE':
+            return '接口返回的是网页（HTML），不是 API 响应'
+                + (url ? '\n· 实际请求：' + url : '')
+                + (hinted ? '\n· 多半是 Base URL 少了版本段，试试：' + hinted : '')
+                + '\n  （OpenAI 兼容的 Base URL 惯例上就带 /v1，例如 https://api.deepseek.com/v1）';
+        case 'MODELS_NOT_JSON':
+            return '接口返回的不是有效 JSON'
+                + (url ? '\n· 实际请求：' + url : '')
+                + (snippet ? '\n· 原文开头：' + snippet : '');
+        case 'MODELS_EMPTY_LIST':
+            return '接口返回的 JSON 里没有模型列表（data 为空）'
+                + (url ? '\n· 实际请求：' + url : '')
+                + '\n· 如果这个服务确实有模型，可能是它的 /models 路径不同，或该账号下没有可用模型。';
+        default:
+            // 上游自己给了原因（码留空）或服务端没判出来：原样显示，不编。
+            return withUpstream(fallback);
+    }
 }
 // 不能只看 /models 列表（OpenAI 兼容的通常只回 id、没有模态字段，名字规则又会被中转别名骗）：两种判据 —— ① 名字规则（只作提示）② 探针请求（发一张 1×1 小图，结论缓存到设置）。
 

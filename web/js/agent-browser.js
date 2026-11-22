@@ -5,6 +5,21 @@
 // 请求落在服务端：浏览器进程在服务端那台机器上，且调试端口能读全部 cookie，
 // 只可对本机开放（见 server/internal/httpapi/browser.go 的 browserDenyReason），放前端等于交给任何能打开页面的人。
 
+/** 服务端的拒绝码 → 本页措辞。用户当前就在这个界面，页面比服务端更清楚该指向哪个开关。 */
+function browserFailureText(payload) {
+    const fallback = String(payload?.message || payload?.text || '浏览器操作失败');
+    switch (String(payload?.code || '')) {
+        case 'BROWSER_LOCAL_ONLY':
+            return '只有本机能用 AI 浏览器：调试端口能读到这台机器上所有登录态，所以不对局域网开放。';
+        case 'AGENT_DISABLED':
+            return AGENT_DISABLED_NOTE;
+        case 'BROWSER_DISABLED':
+            return '浏览器功能没有打开。需要的话请在「设置 → 能力 → 浏览器」里打开「允许 AI 用浏览器」。';
+        default:
+            return fallback;
+    }
+}
+
 /** 动作名 → 过程行标题（用户看的是"做了什么"，不是"调了什么工具"） */
 const BROWSER_ACTION_LABEL = {
     open: '打开浏览器',
@@ -88,7 +103,7 @@ async function runAgentBrowserOperation(args, traceItem) {
             return { ok: false, text: m };
         }
         if (!payload.ok) {
-            const m = String(payload.message || payload.text || '浏览器操作失败');
+            const m = browserFailureText(payload);
             updateTurnTool(traceItem, { state: 'error', result: m });
             // 标签通道：让角色自己开口解释（工具通道由模型读 role:'tool' 自行处理）；会话模式失败观察进会话
             const routed = (typeof agentSessionRouteResult === 'function')

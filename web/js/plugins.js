@@ -19,6 +19,26 @@ function applyModsPlatformHint() {
 let modsPrereqOpen = false;
 let modsHintErrorText = '';
 
+/** 安装失败的措辞按服务端给的码选（D24）：服务端的 error 文案是给"能看懂"的场景兜底的。 */
+function installFailureText(result) {
+    switch (String(result && result.code || '')) {
+        case 'PLUGIN_ALREADY_INSTALLED':
+            return '这个插件已经装过了。要换版本请先卸载再装 —— 直接覆盖安装会把它的设置一起带走。';
+        default:
+            return String((result && result.error) || '安装失败');
+    }
+}
+
+/** 服务端半边装载失败的措辞按码选；认不出码就用服务端原文（manifest 细节错误只有它说得清）。 */
+function serverFailureText(failed) {
+    switch (String(failed && failed.code || '')) {
+        case 'PLUGIN_NOT_ENABLED':
+            return '插件没启用，服务端接口不会生效：到上面的开关打开它，然后重启应用。';
+        default:
+            return String((failed && failed.error) || '装载失败');
+    }
+}
+
 // 更新检查结果同样只存内存：本次会话自动查一次（走市场商店源，含自定义源），不进 DATA_KEYS —— 它不是跨设备同步的设置项，D13 的三处同步不适用。
 let modsUpdateList = [];      // [{ plugin: 索引条目, current: 当前版本 }]
 let modsUpdateChecked = false;
@@ -250,10 +270,14 @@ function rippleCard(sourceEl) {
     anim.oncancel = remove;
 }
 
-/** 服务端清单 + 前端加载器状态合并；顺带把安装失败的 zip 原因写到提示行。 */
+/** 服务端清单 + 前端加载器状态合并；顺带把安装失败与服务端半边装载失败的原因写到提示行。
+    服务端插件的失败此前只落在日志里 —— 用户启用了插件、接口却 404，界面上一句话都没有，
+    正是 D20「说清楚：哪个插件、为什么、下一步做什么」要求避免的形态。 */
 async function loadModsEntries(hint) {
     let fromServer = [];
     let bad = [];
+    let serverFailed = [];
+    let needRestart = [];
     try {
         const res = await fetch('/api/plugins', { cache: 'no-store' });
         if (res.ok) {
@@ -261,12 +285,23 @@ async function loadModsEntries(hint) {
             fromServer = Array.isArray(data && data.plugins) ? data.plugins : [];
             // 安装失败的 zip 要让用户看见原因，否则"我放进去了但没反应"无从排查
             bad = (data && data.installResults || []).filter((r) => !r.ok);
+            // 服务端半边的装载结果（manifest.server 声明了但没装起来 / 声明变了要重启）
+            const routes = data && data.serverRoutes;
+            if (routes) {
+                serverFailed = Array.isArray(routes.failed) ? routes.failed : [];
+                needRestart = Array.isArray(routes.needsRestart) ? routes.needsRestart : [];
+            }
         }
     } catch (e) { /* APK 端没有这个接口，走前端那份 */ }
 
+    const problems = []
+        .concat(bad.map((b) => (b.zip || '安装包') + '（' + installFailureText(b) + '）'))
+        .concat(serverFailed.map((f) => f.id + ' 服务端半边未装载（' + serverFailureText(f) + '）'))
+        .concat(needRestart.map((n) => n.id + '（' + n.why + '）'));
+
     // 只清理上一轮自己写下的错误提示：上传 / 开关刚写下的新提示不能被刷新抹掉。
-    if (hint && bad.length) {
-        const msg = '有 ' + bad.length + ' 个 zip 安装失败：' + bad.map((b) => b.zip + '（' + b.error + '）').join('；');
+    if (hint && problems.length) {
+        const msg = '有 ' + problems.length + ' 个插件没装好：' + problems.join('；');
         hint.textContent = msg;
         hint.className = 'text-[11px] text-danger';
         modsHintErrorText = msg;

@@ -34,50 +34,30 @@
         el.className = 'text-[11px] leading-relaxed mb-3 ' + (cls || 'text-dim');
     }
 
-    /** 镜像源：cdn.jsdelivr.net 在部分网络被重置，gcore/testingcf 能落到包，索引清单也必须与包一致。 */
-    var MIRROR_INDEX_URLS = [
-        'https://cdn.jsdelivr.net/gh/XYZ921746/web@main/store/index.json',
-        'https://gcore.jsdelivr.net/gh/XYZ921746/web@main/store/index.json',
-        'https://testingcf.jsdelivr.net/gh/XYZ921746/web@main/store/index.json',
-    ];
-    /** 商店源候选：自定义 → Pages → 镜像，逐个尝试，全失败才报错。 */
-    function marketIndexUrls() {
-        var out = [];
-        var push = function (u) { u = String(u || '').trim(); if (u && out.indexOf(u) < 0) out.push(u); };
+    /** 拉索引：服务端做多源兜底 + 缓存（/api/market/index），页面只发自定义源。
+        浏览器直连 GitHub Pages / jsDelivr 在国内常被墙，页面侧逐个试只会让用户多等几轮超时；
+        服务端能带 UA、缓存、失败时沿用上次成功清单，所以拉取不在页面做。
+        自定义源走查询串（不进服务端共享缓存）：用户改完地址应当立刻生效。 */
+    async function fetchMarketIndex() {
         var custom = '';
         try { custom = String(Store.getItem(URL_KEY) || '').trim(); } catch (e) { /* 忽略 */ }
-        if (custom) push(custom);
-        push(DEFAULT_INDEX_URL);
-        for (var i = 0; i < MIRROR_INDEX_URLS.length; i++) push(MIRROR_INDEX_URLS[i]);
-        return out;
-    }
-
-    /** 拉索引：多源逐个试，全失败抛最后一个异常；no-cache 保留 ETag 复用又能每次回源验证。 */
-    async function fetchMarketIndex() {
-        var lastErr = null;
-        var urls = marketIndexUrls();
-        for (var i = 0; i < urls.length; i++) {
-            var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
-            var timer = ctrl ? setTimeout(function () {
-                try { ctrl.abort(); } catch (e) { /* 忽略 */ }
-            }, MARKET_INDEX_TIMEOUT_MS) : 0;
-            try {
-                var res = await fetch(urls[i], { cache: 'no-cache', signal: ctrl ? ctrl.signal : undefined });
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                var data = await res.json();
-                var plugins = (data && Array.isArray(data.plugins)) ? data.plugins : [];
-                if (!plugins.length) throw new Error('索引里没有插件');
-                lastIndex = data;
-                return { data: data, plugins: plugins };
-            } catch (e) {
-                lastErr = (e && e.name === 'AbortError')
-                    ? new Error('商店源响应超时（' + Math.round(MARKET_INDEX_TIMEOUT_MS / 1000) + 's）')
-                    : e;
-            } finally {
-                if (timer) clearTimeout(timer);
-            }
+        var url = '/api/market/index' + (custom ? '?source=' + encodeURIComponent(custom) : '');
+        var res;
+        try {
+            res = await fetchWithTimeout(url, { cache: 'no-store' }, MARKET_INDEX_TIMEOUT_MS);
+        } catch (e) {
+            throw new Error('商店服务不可用（' + ((e && e.message) || e) + '）');
         }
-        throw lastErr || new Error('没有可用的商店源');
+        if (!res.ok) throw new Error('商店服务返回 HTTP ' + res.status);
+        var payload = await res.json().catch(function () { return null; });
+        if (!payload || payload.ok !== true) {
+            throw new Error(String((payload && payload.message) || '没有可用的商店源'));
+        }
+        var data = payload.raw;
+        var plugins = (data && Array.isArray(data.plugins)) ? data.plugins : [];
+        if (!plugins.length) throw new Error('索引里没有插件');
+        lastIndex = data;
+        return { data: data, plugins: plugins };
     }
 
     /** 本机已装：磁盘清单 + ElainaMods 运行时状态（未启用 / 缺依赖）合并成 id → 状态。 */
@@ -521,24 +501,19 @@
                 setHint(prefix + '正在下载 ' + (cur.name || cur.id) + ' …', 'text-dim');
                 var pkgBytes = Number(cur.sizeBytes) || 0;
                 dlTaskPatch(dlId, { phase: 'download', note: prefix + (cur.name || cur.id), got: 0, tot: pkgBytes });
-                var blob = await downloadZip(cur.downloadUrl, pkgBytes, function (got, tot) {
-                    if (btn && isMain) {
-                        var shown;
-                        if (tot) shown = Math.floor(got / tot * 100) + '%';
-                        else shown = fmtSize(got) || (Math.round(got / 1024) + ' KB');
-                        btn.textContent = '下载 ' + shown;
-                    }
-                    dlTaskPatch(dlId, { got: got, tot: tot || pkgBytes });
-                }, tsk && tsk.ctrl ? tsk.ctrl.signal : undefined);
+                // 下载与安装都在服务端完成：包不再两次穿过页面（浏览器分片下载 → Blob → 上传）。
                 if (btn && isMain) btn.textContent = '安装中…';
                 dlTaskPatch(dlId, { phase: 'install', note: prefix + (cur.name || cur.id) });
                 setHint(prefix + '正在安装 ' + (cur.name || cur.id) + ' …', 'text-dim');
-
-                var res = await fetch('/api/plugins/install?name=' + encodeURIComponent(pkgName), {
+                var res = await fetch('/api/plugins/fetch-install', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/zip' },
-                    body: blob,
-                    signal: tsk && tsk.ctrl ? tsk.ctrl.signal : undefined,   // 停止要能掐断上传
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        url: cur.downloadUrl,
+                        name: pkgName,
+                        sizeBytes: pkgBytes
+                    }),
+                    signal: tsk && tsk.ctrl ? tsk.ctrl.signal : undefined,
                 });
                 var data = await res.json().catch(function () { return null; });
                 if (!res.ok || !data || !data.ok) {
@@ -579,7 +554,8 @@
         }
     }
 
-    /** 更新检查：拉一遍商店索引（自定义源优先，多源回退），与本机已装版本逐条比对；索引拉不动就抛给调用方处理。 */
+    /** 更新检查：拉一遍商店索引（自定义源优先，多源回退），与本机已装版本逐条比对；索引拉不动就抛给调用方处理。
+        判定是本地纯计算（几个版本号比较），不走服务端：每个列表页发一次请求换不来收益，还多一个失败点。 */
     async function checkModUpdates(installedList) {
         await fetchMarketIndex();
         return sortUpdateFirstDeps(updateCandidatesOf(installedList, lastIndex.plugins));

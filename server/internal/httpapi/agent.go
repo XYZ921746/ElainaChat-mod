@@ -12,11 +12,16 @@ import (
 	"elainachat/server/internal/pccmd"
 )
 
+// agentDisabledMessage 是给**模型**看的能力说明：它随工具结果回灌进对话上下文，
+// 模型据此判断"这条路走不通、该换方式或告诉用户去开开关"。所以它留在服务端 ——
+// 它不是给用户的一句提示，而是对话内容的一部分。
+// 面向用户的提示由页面按 `agentDisabled` 标志自己拼（见 web/js/agent-files.js），
+// 那边才是"用户在哪一屏、该怎么点"的权威。
 const agentDisabledMessage = "AI 的电脑操作已在设置里关闭（「AI 权限 → 关闭」）。需要时请在「设置 → 能力 → AI 权限」里改回某一档。"
 
 func (s *Server) agentDisabled(w http.ResponseWriter) {
 	writeJSON(w, http.StatusForbidden, map[string]any{
-		"ok": false, "agentDisabled": true, "message": agentDisabledMessage,
+		"ok": false, "agentDisabled": true, "code": "AGENT_DISABLED", "message": agentDisabledMessage,
 	}, nil)
 }
 
@@ -129,8 +134,10 @@ func (s *Server) handleAgentDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if access == "auto" {
+		// 这条 message 也会进对话上下文（模型要知道"删不掉"），所以保留文案；
+		// code 让页面能按语义选自己的措辞，不必解析中文。
 		writeJSON(w, http.StatusForbidden, map[string]any{
-			"ok": false, "deleteForbidden": true,
+			"ok": false, "deleteForbidden": true, "code": "AGENT_DELETE_FORBIDDEN",
 			"message": "当前是「自动通过（禁止删除）」模式，AI 不能删除文件。需要删除的话，请在「设置 → 能力 → AI 权限」里切到「完全访问」，或自己手动删除。",
 		}, nil)
 		return

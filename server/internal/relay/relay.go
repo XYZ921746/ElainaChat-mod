@@ -56,9 +56,50 @@ var stripHeaders = regexp.MustCompile(`(?i)^(host|content-length|cookie|origin|r
 type Handler struct {
 	log      *logx.Logger
 	trustAll bool
+	// secretResolver 把 keyRef（provider:<id> / setting:<name>）解析成密钥。
+	// Web 端密钥只存在服务端密钥表，请求体不再携带；APK 与测试按钮仍可传 inline key。
+	secretResolver func(ref string) string
 }
 
 func New(log *logx.Logger) *Handler { return &Handler{log: log} }
+
+// SetSecretResolver 注入密钥表解析器（由 main 装配，relay 包不依赖 store）。
+func (h *Handler) SetSecretResolver(resolver func(ref string) string) { h.secretResolver = resolver }
+
+// resolveKey 取本次请求的上游凭据：显式传入的 key 优先（APK / 草稿测试），
+// 否则按 keyRef 从服务端密钥表读。两者都没有时返回空串，由调用方回「缺少 Key」。
+func (h *Handler) resolveKey(inlineKey, keyRef string) string {
+	key, _ := h.resolveKeyState(inlineKey, keyRef)
+	return key
+}
+
+// resolveKeyState 额外告诉调用方「Key 是从哪来的」：keyRef 明确给了但密钥表里没有，
+// 说明页面刚填、还没落盘（Store 有防抖队列）——这时回一个专门标记，让页面带 inline key 重试，
+// 而不是把「刚填的 Key 还没同步」报成「缺少 Key」。
+func (h *Handler) resolveKeyState(inlineKey, keyRef string) (string, bool) {
+	if key := strings.TrimSpace(inlineKey); key != "" {
+		return key, true
+	}
+	ref := strings.TrimSpace(keyRef)
+	if h.secretResolver == nil || ref == "" {
+		return "", true
+	}
+	if key := strings.TrimSpace(h.secretResolver(ref)); key != "" {
+		return key, true
+	}
+	return "", false
+}
+
+// writeKeyUnresolved 是「keyRef 解析不到」的专用回包：页面据此带 inline key 重试一次。
+func writeKeyUnresolved(w http.ResponseWriter) {
+	// 409 在日志里与其它 4xx 同貌：注记后一眼能看出是「Key 还没同步」这种时序问题，
+	// 而不是配置真的缺了 —— 页面拿到这个码会带 inline key 重试，多数一闪而过。
+	noteResponse(w, "keyUnresolved")
+	writeProviderJSON(w, http.StatusConflict, map[string]any{
+		"ok": false, "status": 0, "keyUnresolved": true,
+		"message": "API Key 还没同步到服务端",
+	})
+}
 
 // SetTrustAllClients 标记主服务是否监听在所有网卡（0.0.0.0 / ::）。
 // 用户显式把应用开到局域网或公网后，连上来的设备就是应用的使用者；中转不再按来源
@@ -90,41 +131,10 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target, err := url.Parse(strings.TrimSpace(p.URL))
-	if err != nil || target.Host == "" {
-		h.log.Warnf("Relay", "目标地址无效：%s", clip(p.URL, 200))
-		writeError(w, http.StatusBadRequest, "中转目标地址无效")
+	target, allowInternal, status, message := h.resolveTarget(r.Context(), p.URL, r.RemoteAddr)
+	if status != 0 {
+		writeError(w, status, message)
 		return
-	}
-	if target.Scheme != "http" && target.Scheme != "https" {
-		h.log.Warnf("Relay", "不支持的协议 %s//%s，只允许 http/https", target.Scheme, target.Host)
-		writeError(w, http.StatusBadRequest, "中转只支持 http/https")
-		return
-	}
-	if denyHosts[strings.ToLower(target.Hostname())] {
-		h.log.Warnf("Relay", "拒绝访问云元数据地址 %s（防本机凭据泄露）", target.Host)
-		writeError(w, http.StatusForbidden, "该地址不允许通过中转访问")
-		return
-	}
-
-	allowInternal := h.trustAll || security.IsLANAddr(r.RemoteAddr)
-	// 本机与局域网设备放行 —— Ollama 这类就住在 127.0.0.1，局域网网关也常开在 192.168.x.x。
-	if !allowInternal && security.IsLoopbackHostname(target.Hostname()) {
-		h.log.Warnf("Relay", "拒绝公网来源访问本机地址 %s（防 SSRF）", target.Host)
-		writeError(w, http.StatusForbidden, "本机地址只能由本机或局域网设备发起中转")
-		return
-	}
-	if !allowInternal {
-		if ips, err := net.DefaultResolver.LookupIPAddr(r.Context(), target.Hostname()); err == nil {
-			for _, ip := range ips {
-				if security.IsInternalAddress(ip.IP.String()) {
-					h.log.Warnf("Relay", "拒绝公网来源访问内网地址 %s -> %s（防 SSRF）", target.Host, ip.IP)
-					writeError(w, http.StatusForbidden, "本机与内网地址只能由本机或局域网设备发起中转")
-					return
-				}
-			}
-		}
-		// DNS 失败不在这里拒绝：真连不上时拨号阶段自己会报错。
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(p.Method))
@@ -187,6 +197,50 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	respText := streamBody(w, upstream.Body, timeout)
 	elapsed := time.Since(started)
 	h.traceExchange(method, target, reqText, upstream.StatusCode, elapsed, respText)
+}
+
+// resolveTarget 解析并校验上游目标。relay 与 provider 代理共用同一套 SSRF 口径：
+// 协议白名单、云元数据地址拒绝、公网来源不许打本机/内网（本机与局域网来源放行，
+// 手机连电脑端时要用本机 Ollama / 局域网网关）。status 为 0 表示通过。
+func (h *Handler) resolveTarget(ctx context.Context, rawURL, remoteAddr string) (*url.URL, bool, int, string) {
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Host == "" {
+		h.log.Warnf("Relay", "目标地址无效：%s", clip(rawURL, 200))
+		return nil, false, http.StatusBadRequest, "目标地址无效"
+	}
+	if target.Scheme != "http" && target.Scheme != "https" {
+		h.log.Warnf("Relay", "不支持的协议 %s//%s，只允许 http/https", target.Scheme, target.Host)
+		return nil, false, http.StatusBadRequest, "只支持 http/https"
+	}
+	if denyHosts[strings.ToLower(target.Hostname())] {
+		h.log.Warnf("Relay", "拒绝访问云元数据地址 %s（防本机凭据泄露）", target.Host)
+		return nil, false, http.StatusForbidden, "该地址不允许访问"
+	}
+	allowInternal := h.trustAll || security.IsLANAddr(remoteAddr)
+	// 本机与局域网设备放行 —— Ollama 这类就住在 127.0.0.1，局域网网关也常开在 192.168.x.x。
+	if !allowInternal && security.IsLoopbackHostname(target.Hostname()) {
+		h.log.Warnf("Relay", "拒绝公网来源访问本机地址 %s（防 SSRF）", target.Host)
+		return nil, false, http.StatusForbidden, "本机地址只能由本机或局域网设备访问"
+	}
+	if !allowInternal {
+		if ips, err := net.DefaultResolver.LookupIPAddr(ctx, target.Hostname()); err == nil {
+			for _, ip := range ips {
+				if security.IsInternalAddress(ip.IP.String()) {
+					h.log.Warnf("Relay", "拒绝公网来源访问内网地址 %s -> %s（防 SSRF）", target.Host, ip.IP)
+					return nil, false, http.StatusForbidden, "本机与内网地址只能由本机或局域网设备访问"
+				}
+			}
+		}
+		// DNS 失败不在这里拒绝：真连不上时拨号阶段自己会报错。
+	}
+	return target, allowInternal, 0, ""
+}
+
+// ValidateTarget 供非代理端点复用同一套 SSRF 口径（market 自定义源这类"客户端给地址、
+// 服务端去 GET"的入口）：通过返回 (0, "")，被拒返回 HTTP 状态与原因。
+func (h *Handler) ValidateTarget(ctx context.Context, rawURL, remoteAddr string) (int, string) {
+	_, _, status, message := h.resolveTarget(ctx, rawURL, remoteAddr)
+	return status, message
 }
 
 // do 返回 requestSent：请求（含请求体）是否已经完整写给上游。调用方据此判断能否安全重试 ——

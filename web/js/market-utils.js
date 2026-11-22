@@ -29,7 +29,8 @@
 
     /* 插件版本按 semver（manifest.version）比方向。只比"不等"的话，本地比商店新也会挂更新角标，
        一键更新就是用商店里的版本覆盖掉更晚的本地版本，而覆盖安装会先删目录、被覆盖的内容不可恢复。
-       两边任一解析不了（发布者写了非 semver）就退回"不等即可更新"，否则改个版本写法就永远看不到更新。 */
+       两边任一解析不了（发布者写了非 semver）就退回"不等即可更新"，否则改个版本写法就永远看不到更新。
+       这段是本地纯计算（几毫秒），不走服务端：每个插件列表页都发一次请求换不来任何收益。 */
     function comparePluginVersions(a, b) {
         var parse = function (v) {
             var m = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(String(v || '').trim());
@@ -75,7 +76,6 @@
         return 'installed';
     }
 
-
     /** 已装插件与商店索引逐条比对：只有商店版本更高才算可更新（与卡片 statusOf 同一条判定，任一边缺版本号就不敢动）。 */
     function updateCandidatesOf(installedList, indexPlugins) {
         var installed = new Map();
@@ -94,7 +94,6 @@
         }
         return out;
     }
-
 
     /** 批量更新按依赖先行排序：X 依赖 Y 且同批都更时 Y 先装，重扫时才不会拿新 X 配旧依赖。 */
     function sortUpdateFirstDeps(items) {
@@ -120,6 +119,7 @@
         }
         return out;
     }
+
 
 
     function isPrerequisiteOnly(p, all) {

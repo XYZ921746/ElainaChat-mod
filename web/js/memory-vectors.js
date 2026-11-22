@@ -10,6 +10,8 @@ const MEMORY_VECTOR_STORE_KEY = 'elaina_memory_vectors';
 const MEMORY_VECTOR_API_BASE = '/api/memory/index';
 const MEMORY_VECTOR_REMOTE_CHUNK = 256;
 const MEMORY_VECTOR_REMOTE_TIMEOUT_MS = 15000;
+// 重建要嵌入上千条语料，比普通读写宽得多（服务端侧硬顶 10 分钟）。
+const MEMORY_VECTOR_REBUILD_TIMEOUT_MS = 600000;
 const MEMORY_VECTOR_REMOTE_PROBE_TIMEOUT_MS = 3000;
 const MEMORY_VECTOR_BATCH = 32;
 const MEMORY_VECTOR_TOP_K = 24;
@@ -219,28 +221,18 @@ function memoryVectorReadStoreIndex() {
 }
 
 /* 同源 JSON 请求：没有本机服务时 /api/memory/* 会 404；APK 的 fetch 拦截只在 __nodeBase 就绪后
-   才会把 /api/memory/ 转给 Go 服务。两种情况都按“不可用”回退，不把异常抛给调用方。 */
+   才会把 /api/memory/ 转给 Go 服务。两种情况都按“不可用”回退，不把异常抛给调用方。
+   超时与中止统一走 request-json.js —— 调用方拿到的仍是抛异常的语义（这里保持原契约）。 */
 async function memoryVectorRemoteFetch(path, options = {}, timeoutMs = MEMORY_VECTOR_REMOTE_TIMEOUT_MS) {
-    const controller = (typeof AbortController === 'function') ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => {
-        try { controller.abort(); } catch (e) { /* 忽略 */ }
-    }, timeoutMs) : null;
     const init = Object.assign({ method: 'GET' }, options);
-    if (controller) init.signal = controller.signal;
     if (init.body && !init.headers) init.headers = { 'Content-Type': 'application/json' };
-    try {
-        const response = await fetch(MEMORY_VECTOR_API_BASE + path, init);
-        let payload = null;
-        try { payload = await response.json(); } catch (e) { payload = null; }
-        if (!response.ok || !payload || payload.ok === false) {
-            const error = new Error((payload && payload.message) || ('HTTP ' + response.status));
-            error.status = response.status;
-            throw error;
-        }
-        return payload;
-    } finally {
-        if (timer) clearTimeout(timer);
+    const result = await requestJson(MEMORY_VECTOR_API_BASE + path, Object.assign({}, init, { timeoutMs }));
+    if (!result.ok) {
+        const error = new Error(result.message || ('HTTP ' + result.status));
+        error.status = result.status;
+        throw error;
     }
+    return result.payload;
 }
 
 async function memoryVectorProbeRemote(fingerprint) {
@@ -520,6 +512,43 @@ function memoryVectorRerankFingerprint() {
 
 /* 增量重建：只嵌入新增/文本变了的条目，并剪掉语料里已不存在的 id。
    远端可用时向量增量写 SQLite；远端失败/不可用时整份回写 Store（旧行为）。 */
+/* 远端重建：语料构建、增量 diff、分批嵌入与写入都在服务端（/api/memory/index/rebuild）。
+   页面只发一次指令（指纹 + 会话 + 嵌入配置），拿回统计。返回 null 表示远端不可用，
+   调用方走本地 Store 路径（无本机服务的浏览器场景）。 */
+async function memoryVectorRebuildRemote(fingerprint) {
+    if (memoryVectorRemoteState !== 'available' || !fingerprint) return null;
+    const target = (typeof resolveModelProvider === 'function') ? resolveModelProvider('embedding') : null;
+    if (!target) return null;
+    // 会话与记忆都由服务端自己读（store 是权威），页面只发指纹 + 嵌入配置 ——
+    // 大对话几百条消息，每次重建都上传一遍没有意义。
+    const payload = {
+        fingerprint,
+        speaker: (state.characterCard && state.characterCard.name) || '伊蕾娜',
+        embed: {
+            baseUrl: String(target.baseUrl || ''),
+            model: String(target.model || ''),
+            ...(typeof providerKeyPayload === 'function'
+                ? providerKeyPayload(target.provider ? 'provider:' + target.provider.id : '', target.apiKey || '')
+                : { key: '' })
+        }
+    };
+    // 兜底关键词向量在页面侧算（chat-keyword），服务端不认识对话模型兜底：
+    // 这条路径下仍由页面本地建索引（Store 路径），不走远端重建。
+    if (target.isChat) return null;
+    try {
+        const result = await memoryVectorRemoteFetch('/rebuild', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        }, MEMORY_VECTOR_REBUILD_TIMEOUT_MS);
+        if (!result || result.ok !== true || !result.result) return null;
+        return result.result;
+    } catch (error) {
+        console.warn('[记忆] 服务端索引重建失败，回退本地路径', error);
+        return null;
+    }
+}
+
 async function ensureMemoryVectorIndex() {
     const fingerprint = memoryVectorEmbeddingFingerprint();
     if (!fingerprint) return null;
@@ -532,6 +561,22 @@ async function ensureMemoryVectorIndex() {
     }
     memoryVectorEnsurePromise = (async () => {
         clearMemoryVectorBuild();
+        // 编排的唯一权威是服务端 rebuild（语料构建、diff、分批嵌入、写桶都在那边）。
+        // 远端不可用时才走下面那条 Store 路径 —— 它是离线兜底，不是第二套编排：
+        // 所有远端写入口（ensureMemoryVectorBuild / QueueUpsert / QueueDelete / FlushRemote）
+        // 都以 memoryVectorRemoteState === 'available' 为前置，任何一次远端失败都会把它
+        // 置成 'unavailable'，所以两条路不会同时写。
+        const rebuilt = await memoryVectorRebuildRemote(fingerprint);
+        if (rebuilt) {
+            const index = await loadMemoryVectorIndex();
+            const corpus = memoryVectorBuildCorpus();
+            memoryVectorIndex = index;
+            memoryVectorCorpus = corpus;
+            memoryVectorQueryCache = [];
+            memoryVectorLastPrefetch = null;
+            return { index, corpus };
+        }
+        // 本地路径（无本机服务 / 对话模型兜底）：沿用原有的 Store 索引构建。
         let index = await loadMemoryVectorIndex();
         if (index.fingerprint !== fingerprint) {
             // 先用新配置试嵌一条：key 失效 / 服务异常在这里暴露。旧向量还没被动过，
@@ -688,6 +733,32 @@ async function ensureMemoryVectorIndex() {
     return memoryVectorEnsurePromise;
 }
 
+/* 远端算分：桶留在库里，只发查询向量与 topK —— 召回不再把整桶拉回页面。
+   返回 null 表示服务端还没这个接口或这次不可用，调用方退回桶内本地算分；
+   两条路用同一套量化与余弦公式，结果同口径。 */
+async function memoryVectorScoreRemote(queryVector, dims, topK) {
+    const fingerprint = memoryVectorEmbeddingFingerprint();
+    if (memoryVectorRemoteState !== 'available' || !fingerprint) return null;
+    try {
+        const payload = await memoryVectorRemoteFetch('/search', {
+            method: 'POST',
+            body: JSON.stringify({
+                fingerprint,
+                dims,
+                query: memoryVectorBytesToBase64(queryVector),
+                topK
+            })
+        });
+        if (!payload || !Array.isArray(payload.hits)) return null;
+        return payload.hits
+            .map((hit) => ({ id: String((hit && hit.id) || ''), score: Number(hit && hit.score) || 0 }))
+            .filter((hit) => hit.id);
+    } catch (error) {
+        console.warn('[记忆] 服务端向量算分不可用，回退本地算分', error);
+        return null;
+    }
+}
+
 /* 向量召回 →（可选）重排序。返回 null 表示没配嵌入，调用方应保持 keywords 路径。 */
 async function recallMemoriesByVector(queryText, { topK = MEMORY_VECTOR_TOP_K } = {}) {
     const query = String(queryText || '').trim();
@@ -712,20 +783,30 @@ async function recallMemoriesByVector(queryText, { topK = MEMORY_VECTOR_TOP_K } 
             return null;
         }
         const queryVector = memoryVectorQuantize(queryResult.embeddings[0]);
-        const hits = [];
-        Object.keys(prepared.index.items).forEach((id) => {
-            const item = prepared.corpus.get(id);
-            if (!item) return;
-            const stored = prepared.index.items[id];
-            if (!stored || typeof stored.v !== 'string') return;
-            hits.push({
-                id,
-                item,
-                score: memoryVectorCosineInt8(queryVector, memoryVectorBase64ToBytes(stored.v))
+        const candidateK = Math.max(topK, MEMORY_VECTOR_RERANK_K);
+        const remoteHits = await memoryVectorScoreRemote(queryVector, queryDims, candidateK);
+        let hits = [];
+        if (remoteHits) {
+            remoteHits.forEach((entry) => {
+                const item = prepared.corpus.get(entry.id);
+                if (!item) return;
+                hits.push({ id: entry.id, item, score: entry.score });
             });
-        });
-        hits.sort((left, right) => right.score - left.score);
-        let ranked = hits.slice(0, Math.max(topK, MEMORY_VECTOR_RERANK_K));
+        } else {
+            Object.keys(prepared.index.items).forEach((id) => {
+                const item = prepared.corpus.get(id);
+                if (!item) return;
+                const stored = prepared.index.items[id];
+                if (!stored || typeof stored.v !== 'string') return;
+                hits.push({
+                    id,
+                    item,
+                    score: memoryVectorCosineInt8(queryVector, memoryVectorBase64ToBytes(stored.v))
+                });
+            });
+            hits.sort((left, right) => right.score - left.score);
+        }
+        let ranked = hits.slice(0, candidateK);
         if (memoryVectorRerankFingerprint() && ranked.length > 1) {
             try {
                 const result = await callRerankAPI(query, ranked.map((hit) => hit.item.text), {
@@ -837,26 +918,15 @@ let memoryItemsQueryCache = [];
 /* 与 memoryVectorRemoteFetch 同构；单独一份是因为两条索引的可用性各自探测：
    没配嵌入模型时向量索引整段不跑，但结构化索引仍要工作。 */
 async function memoryItemsFetch(path, options = {}, timeoutMs = MEMORY_ITEMS_TIMEOUT_MS) {
-    const controller = (typeof AbortController === 'function') ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => {
-        try { controller.abort(); } catch (e) { /* 忽略 */ }
-    }, timeoutMs) : null;
     const init = Object.assign({ method: 'GET' }, options);
-    if (controller) init.signal = controller.signal;
     if (init.body && !init.headers) init.headers = { 'Content-Type': 'application/json' };
-    try {
-        const response = await fetch(MEMORY_ITEMS_API_BASE + path, init);
-        let payload = null;
-        try { payload = await response.json(); } catch (e) { payload = null; }
-        if (!response.ok || !payload || payload.ok === false) {
-            const error = new Error((payload && payload.message) || ('HTTP ' + response.status));
-            error.status = response.status;
-            throw error;
-        }
-        return payload;
-    } finally {
-        if (timer) clearTimeout(timer);
+    const result = await requestJson(MEMORY_ITEMS_API_BASE + path, Object.assign({}, init, { timeoutMs }));
+    if (!result.ok) {
+        const error = new Error(result.message || ('HTTP ' + result.status));
+        error.status = result.status;
+        throw error;
     }
+    return result.payload;
 }
 
 async function memoryItemsProbe() {

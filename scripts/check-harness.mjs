@@ -13,6 +13,17 @@ import { inflateRawSync } from 'node:zlib';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+/** 删临时目录：Windows 上服务端进程刚停时，日志文件与临时监听 socket 可能还被占着，
+    rmSync 会抛 EPERM —— 即使带 force:true 也一样（force 只忽略「不存在」，不忽略「被占用」）。
+    清理失败只意味着这个目录留在 %TEMP%，把整个用例判失败是假红：断言早就跑完了。
+    所以这里吞掉异常，只报告事实。 */
+export function cleanupDir(dir) {
+    if (!dir) return;
+    try {
+        rmSync(dir, { recursive: true, force: true });
+    } catch { /* 被占用的临时目录留给系统清理 */ }
+}
+
 /** 让出事件循环 ms 毫秒 —— 等子进程吐出启动日志、等页面渲染完 */
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -129,7 +140,7 @@ export function buildGoServer() {
  */
 // 端口分配器：单次运行内单调递增、用过的绝不复用。freePort 的「绑定 0 → 关闭 → 复用」
 // 在并发之间有竞态窗口（A 关闭后 B 挑中同一端口并先绑定），表现为大面积与产品无关的假红
-// （第 38 周期收尾记录过）。run-checks 会给每个子进程注入不相交的 ELAINA_CHECK_PORT_BASE
+// （第 38 周期收尾记录过，见 `开发文档-变更史归档.md`）。run-checks 会给每个子进程注入不相交的 ELAINA_CHECK_PORT_BASE
 // （按并发 worker 切片），子进程内部再单调递增 —— 跨进程撞车从构造上不可能发生；
 // 单独跑模块时退回 pid 散列基点（单进程内同样不会自撞）。
 const harnessPortBase = (() => {

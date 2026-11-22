@@ -9,16 +9,16 @@ import (
 	"elainachat/server/internal/store"
 )
 
-// browserDenyReason：调试端口能读到这台机器上所有登录态，所以只认本机；
-// 档位 off 时整块关闭。返回空串表示放行。
-func (s *Server) browserDenyReason(r *http.Request, access string) string {
+// browserDenyReason：调试端口能读到这台机器上所有登录态，所以只认本机；档位 off 时整块关闭。
+// 返回 (码, 文案)：码给页面选措辞，文案同时会进模型上下文（模型要知道这条路走不通）。
+func (s *Server) browserDenyReason(r *http.Request, access string) (string, string) {
 	if !isLocal(r) {
-		return "只有本机能用 AI 浏览器（调试端口能读到这台机器上所有登录态）"
+		return "BROWSER_LOCAL_ONLY", "只有本机能用 AI 浏览器（调试端口能读到这台机器上所有登录态）"
 	}
 	if access == "off" {
-		return "AI 的电脑操作已在设置里关闭（「AI 权限 → 关闭」）"
+		return "AGENT_DISABLED", "AI 的电脑操作已在设置里关闭（「AI 权限 → 关闭」）"
 	}
-	return ""
+	return "", ""
 }
 
 // browserEnabledByUser 服务端必须自己读设置（前端可被绕过），读不到一律当关闭。
@@ -46,13 +46,18 @@ func (s *Server) handleAgentBrowser(w http.ResponseWriter, r *http.Request) {
 		accessParam, _ = body["permission"].(string)
 	}
 	access := s.mcpAccess(accessParam)
-	if deny := s.browserDenyReason(r, access); deny != "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "message": deny}, nil)
+	if code, deny := s.browserDenyReason(r, access); deny != "" {
+		payload := map[string]any{"ok": false, "message": deny}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, http.StatusForbidden, payload, nil)
 		return
 	}
 	if !s.browserEnabledByUser() {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":      false,
+			"code":    "BROWSER_DISABLED",
 			"message": "浏览器功能没有打开。请在「设置 → 能力 → 浏览器」里打开「允许 AI 用浏览器」。",
 		}, nil)
 		return
@@ -68,8 +73,12 @@ func (s *Server) handleAgentBrowser(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAgentBrowserStatus(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	access := s.mcpAccess(firstNonEmpty(q.Get("access"), q.Get("permission")))
-	if deny := s.browserDenyReason(r, access); deny != "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "message": deny}, nil)
+	if code, deny := s.browserDenyReason(r, access); deny != "" {
+		payload := map[string]any{"ok": false, "message": deny}
+		if code != "" {
+			payload["code"] = code
+		}
+		writeJSON(w, http.StatusForbidden, payload, nil)
 		return
 	}
 	exe := browser.FindExecutable()
@@ -90,6 +99,7 @@ func (s *Server) handleAgentActivity(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":            false,
 			"agentDisabled": true,
+			"code":          "AGENT_DISABLED",
 			"message": "AI 的电脑操作已在设置里关闭（「AI 权限 → 关闭」）。" +
 				"需要时请在「设置 → 能力 → AI 权限」里改回某一档。",
 		}, nil)

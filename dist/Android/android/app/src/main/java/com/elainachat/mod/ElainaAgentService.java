@@ -71,7 +71,10 @@ public class ElainaAgentService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_STICKY;
+        // 不能用 START_STICKY：进程被杀后系统重建服务时，插件的「结束会话」调用方已经不存在，
+        // 重建出来的服务会带着前台通知 + WakeLock 空转（锁最长 30 分钟才超时）。
+        // 保活属于活着的会话 —— 会话死了，保活也该死。
+        return START_NOT_STICKY;
     }
 
     @Override

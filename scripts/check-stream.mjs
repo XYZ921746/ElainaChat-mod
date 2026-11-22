@@ -6,10 +6,8 @@
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import { readFrontend, readHtmlAndStyles } from './frontend-sources.mjs';
 import { runChecks, ROOT, wait, freePort } from './check-harness.mjs';
-import { extractFunction, extractTopLevelFunctions, extractVariable, makeVmSandbox, runClassicScripts } from './check-source.mjs';
 
 // 1. 流式输出 + 思考模式适配 + 回合过程（思维链 / 工具调用）展示
 
@@ -24,13 +22,12 @@ async function caseStreamAndCot(c) {
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'ui.js'), 'utf8');
     const voice = readFileSync(path.join(ROOT, 'web', 'js', 'asr.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'composer.js'), 'utf8')
-        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'voice.js'), 'utf8');
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'voice.js'), 'utf8')
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'request-json.js'), 'utf8');
     const settings = readFileSync(path.join(ROOT, 'web', 'js', 'save.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'settings.js'), 'utf8');
     const init = readFileSync(path.join(ROOT, 'web', 'js', 'bindings.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'init.js'), 'utf8');
-    const streamSrc = readFileSync(path.join(ROOT, 'web', 'js', 'chat-stream.js'), 'utf8');
-    const providers = readFileSync(path.join(ROOT, 'web', 'js', 'chat-providers.js'), 'utf8');
     // 下面几条断言看的是"折叠规则在不在 @media 之外"，样式住在 base.css
     const indexHtml = readHtmlAndStyles();
     const dataSrc = readFileSync(path.join(ROOT, 'web', 'js', 'roleplay.js'), 'utf8')
@@ -50,268 +47,126 @@ async function caseStreamAndCot(c) {
     const dataCode = stripComments(dataSrc);
 
     console.log('=== 1. 脚本接线与加载顺序 ===');
-    c.ok(/<script[^>]*src="\/js\/chat-stream\.js"[^>]*><\/script>/.test(indexHtml), 'index.html 引入 chat-stream.js');
+    // 流式协议解析已上移 Go（chat_stream.go），页面不再加载 chat-stream.js。
+    c.ok(!/\/js\/chat-stream\.js/.test(indexHtml), 'index.html 不再加载 chat-stream.js');
+    c.ok(!/window\.ChatStream\s*=/.test(core), '页面不再挂 window.ChatStream（SSE 解析在服务端）');
+    // ChatDeps 是给 chat-providers.js 用的注入表，那个文件已删除；改为钉住「对话只走网关」。
+    c.ok(/postProviderChat\(proxyBody/.test(core), 'core 的对话出口是服务端网关');
+    c.ok(!/window\.ChatDeps\s*=/.test(core), '不再保留 ChatDeps 注入表（协议层已删除）');
+
+    console.log('\n=== 2. 思考参数（协议与映射都在 Go）===');
+    // 页面不再持有思考参数映射：三协议字段构造只有 chat.go 一份实现，
+    // 真正的行为用例在 chat_test.go（TestChatOpenAIRequestShapeAndThinking 等）。
+    // 这里只断言「前端确实没有第二份实现」与「Go 侧三种格式都接线」。
+    c.ok(!/function buildThinkingParams|function mapThinkingEffort|function detectThinkingVendor/.test(core),
+        '页面不再持有思考参数映射（避免与 chat.go 双份分叉）');
+    c.ok(/const THINKING_EFFORTS = Object\.freeze\(\['off', 'low', 'high', 'max'\]\)/.test(core),
+        '四档词汇仍在前端（设置页与输入框共用的 UI 词汇）');
+
+    console.log('\n— 网关接线（协议在 Go）—');
     {
-        const coreIdx = indexHtml.indexOf('/js/core.js');
-        const streamIdx = indexHtml.indexOf('/js/chat-stream.js');
-        c.ok(coreIdx > 0 && streamIdx > coreIdx, 'chat-stream.js 排在 core.js 之后');
-        c.ok(streamIdx < indexHtml.indexOf('/js/data.js'), 'chat-stream.js 排在 data.js 之前');
-    }
-    c.ok(/window\.ChatStream\s*=/.test(streamSrc), 'chat-stream.js 挂到 window.ChatStream（非模块脚本，跨文件必须走 window）');
-    c.ok(/requestChatJson/.test(core) && /requestChatJson,/.test(core), 'core 把 requestChatJson 挂进 window.ChatDeps');
-    c.ok(/buildThinkingParams,/.test(core), 'core 把 buildThinkingParams 挂进 window.ChatDeps');
-
-    console.log('\n=== 2. 思考参数（各家真实字段）===');
-    // 装整个 core.js 的顶层函数环境实跑：helper 自动在场，且不执行 core.js 的顶层副作用。
-    const extractFn = (name, src = core) => extractFunction(src, name);
-    const thinkingSandbox = makeVmSandbox({ URL });
-    vm.runInContext(
-        extractVariable(core, 'THINKING_EFFORTS') + '\n' + extractTopLevelFunctions(core),
-        thinkingSandbox,
-        { filename: 'core.js#thinking-env' },
-    );
-    const buildThinkingParams = thinkingSandbox.buildThinkingParams;
-
-    const ds = (enabled, effort) => buildThinkingParams(enabled, effort, 'openai-compatible',
-        { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash' });
-
-    c.ok(JSON.stringify(ds(false)) === JSON.stringify({ thinking: { type: 'disabled' } }),
-        '★ DeepSeek 关思考 → 显式 thinking.type=disabled（服务端默认是开的）', JSON.stringify(ds(false)));
-    c.ok(JSON.stringify(ds(true)) === JSON.stringify({ thinking: { type: 'enabled' } }),
-        'DeepSeek 开思考 → thinking.type=enabled', JSON.stringify(ds(true)));
-    c.ok(ds(true, 'low').reasoning_effort === 'low', 'DeepSeek 低强度 → reasoning_effort=low');
-    c.ok(ds(true, 'high').reasoning_effort === 'high', 'DeepSeek 高强度 → reasoning_effort=high');
-    c.ok(!('reasoning_effort' in ds(true, 'medium')),
-        '已废弃的老档位 medium 不再被识别（不会静默变成 high）');
-    // DeepSeek 只认 low/high/max：老档位 medium 不能硬塞成 high，否则用户以为选了中间档
-    c.ok(!('reasoning_effort' in ds(true, 'medium')), '★ medium 不被静默改成 high');
-
-    const an = (enabled, effort) => buildThinkingParams(enabled, effort, 'anthropic',
-        { baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-4-5' });
-    c.ok(JSON.stringify(an(false)) === JSON.stringify({ reasoning: { effort: 'none' } }),
-        'Anthropic 关思考 → reasoning.effort=none', JSON.stringify(an(false)));
-    c.ok(!('thinking' in an(true)),
-        '★ Anthropic 不发 thinking 字段（那是 Claude 官方 extended thinking，同名不同义，发错会 400）');
-    c.ok(an(true, 'low').output_config?.effort === 'low', 'Anthropic 显式档位时补 output_config.effort');
-
-    const rp = (enabled, effort) => buildThinkingParams(enabled, effort, 'openai-responses',
-        { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' });
-    c.ok(!('reasoning' in rp(false)), 'Responses 关思考 → 不发 reasoning（它没有 none 取值）');
-    c.ok(rp(true, 'high').reasoning?.effort === 'high', 'Responses 开思考 → reasoning.effort');
-
-    for (const [fmt, name] of [['openai-compatible', 'OpenAI 兼容'], ['anthropic', 'Anthropic'], ['openai-responses', 'Responses']]) {
-        const p = buildThinkingParams(false, 'high', fmt, { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' });
-        const flat = JSON.stringify(p);
-        c.ok(!/reasoning_effort|output_config/.test(flat), `关思考时 ${name} 不带强度字段`, flat);
+        const goChat = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'chat.go'), 'utf8');
+        for (const [fn, fmt] of [['buildOpenAIChat', 'openai-compatible'], ['buildAnthropicChat', 'anthropic'], ['buildResponsesChat', 'openai-responses']]) {
+            const body = goChat.slice(goChat.indexOf('func ' + fn + '('));
+            const seg = body.slice(0, body.indexOf('\n}\n'));
+            c.ok(new RegExp('buildThinkingParams\\(req\\.Thinking, req\\.ThinkingEffort, "' + fmt + '"').test(seg),
+                fn + ' 传入思考参数（格式 ' + fmt + '）');
+        }
+        // 老模型名映射在服务端：thinking 开着也不换成 reasoner，用户明确选的 pro 不被降级。
+        c.ok(/case "deepseek-chat", "deepseek-reasoner", "deepseek-coder":\s*\n\s*return "deepseek-flash"/.test(goChat),
+            '★ 老模型名映射到 deepseek-flash');
+        c.ok(!/deepseek-v4-pro/.test(goChat),
+            '★ 用户明确选的模型名不进入映射表（不被降级）');
+        c.ok(/func isDeepSeekOfficial/.test(goChat), '只对官方端点做映射');
+        c.ok(/func buildThinkingParams/.test(goChat) && /func mapThinkingEffort/.test(goChat)
+            && /func detectThinkingVendor/.test(goChat), '思考参数映射三件套都在 Go');
+        // 关闭思考必须显式 disabled：服务商默认是开的，不发就关不掉。
+        c.ok(/map\[bool\]string\{true: "enabled", false: "disabled"\}/.test(goChat),
+            '★ 关思考显式发 disabled（不发等于关不掉）');
+        c.ok(/output_config/.test(goChat), 'Anthropic 显式档位补 output_config.effort');
+        c.ok(/case "openai-responses":\s*\n\s*if !enabled \{\s*\n\s*return map\[string\]any\{\}/.test(goChat),
+            '★ Responses 关思考不发 reasoning（它没有 none 取值）');
     }
 
-    console.log('\n— provider 接线 —');
-    for (const [fn, fmt] of [['callOpenAICompatibleChat', 'openai-compatible'], ['callAnthropicChat', 'anthropic'], ['callOpenAIResponsesChat', 'openai-responses']]) {
-        const body = providers.slice(providers.indexOf('async function ' + fn));
-        const seg = body.slice(0, body.indexOf('\n    }'));
-        c.ok(new RegExp(`buildThinkingParams\\(opts\\.thinking, opts\\.thinkingEffort, '${fmt}'`).test(seg),
-            `${fn} 传入思考参数（格式 ${fmt}）`);
-    }
+
+    console.log('\n=== 3. 流式增量解析（三种协议在 Go）===');
     {
-        // 整脚本装载 chat-providers.js，用**公开的 forFormat + 假网络出口**断言“最终发出去的 model”，
-        //   而不是抠 legacyDeepSeekModel 单测。这样测的是线上真正跑的那条路。
-        const cpSandbox = makeVmSandbox({ ChatDeps: null });
-        runClassicScripts([path.join(ROOT, 'web', 'js', 'chat-providers.js')], cpSandbox);
-        const CP = cpSandbox.ChatProviders;
-        let sentBody = null;
-        cpSandbox.ChatDeps = {
-            ClientApiError: class ClientApiError extends Error {
-                constructor(code, message, extra) { super(message); this.code = code; Object.assign(this, extra || {}); }
-            },
-            getChatBaseUrl: (s) => String(s.baseUrl || '').replace(/\/$/, ''),
-            // 真实实现住在 core-chat.js：这里按同一语义镜像，保证"粘完整端点"的地址在假环境里也走同一条规则。
-            stripChatFunctionSuffix: (url) => String(url || '').trim().replace(/\/+$/, '')
-                .replace(/\/(?:chat\/completions|completions|responses|messages)$/i, ''),
-            isDeepSeekOfficial: (u) => /deepseek\.com/.test(u || ''),
-            requestChatJson: async (endpoint, body) => {
-                sentBody = body;
-                return { ok: true, status: 200, payload: { choices: [{ message: { content: 'OK' } }] } };
-            },
-            buildThinkingParams: () => ({}),
-            normalizeChatReply: (content) => ({ content }),
-            throwProviderResponseError: async () => { throw new Error('不该走到这里'); },
-        };
-        const sentModel = async (model, thinking) => {
-            sentBody = null;
-            await CP.forFormat('openai-compatible')(
-                [{ role: 'user', content: 'x' }],
-                { thinking, thinkingEffort: 'off', maxTokens: 10 },
-                { apiKey: 'k', model, baseUrl: 'https://api.deepseek.com/v1' },
-            );
-            return sentBody && sentBody.model;
-        };
-        const chatModel = await sentModel('deepseek-chat', true);
-        c.ok(chatModel !== 'deepseek-reasoner',
-            '★ thinking 开着时不再把 deepseek-chat 换成 deepseek-reasoner', chatModel);
-        c.ok(await sentModel('deepseek-reasoner', true) === 'deepseek-flash',
-            '老用户存着 deepseek-reasoner → 映射到当前模型 deepseek-flash');
-        c.ok(await sentModel('deepseek-v4-pro', true) === 'deepseek-v4-pro',
-            '★ 用户明确选的 deepseek-v4-pro 不被降级（那是花他的钱还改他的选择）');
-        c.ok(await sentModel('deepseek-flash', false) === 'deepseek-flash',
-            '当前模型名原样透传');
-        c.ok(await sentModel('gpt-4.1-mini', true) === 'gpt-4.1-mini',
-            '非 DeepSeek 模型名完全不受影响');
+        const goStream = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'chat_stream.go'), 'utf8');
+        c.ok(/func extractChatFrames/.test(goStream), '增量解析入口在服务端');
+        c.ok(/case "content_block_delta"/.test(goStream) && /thinking_delta/.test(goStream) && /text_delta/.test(goStream),
+            'anthropic：thinking_delta 与 text_delta 分流');
+        c.ok(/response\.reasoning_summary_text\.delta/.test(goStream) && /response\.output_text\.delta/.test(goStream),
+            'openai-responses：摘要与正文分流');
+        c.ok(/delta\["tool_calls"\]/.test(goStream), 'openai-compatible：tool_calls 增量');
+        c.ok(/func \(a \*chatAccumulator\) accumulate/.test(goStream)
+            && /rec\["arguments"\] = anyText\(rec\["arguments"\]\) \+ args/.test(goStream),
+            '★ 跨块参数逐片累积（不能逐片解析）');
+        c.ok(/func \(a \*chatAccumulator\) result/.test(goStream), '累积结果合成最终 payload');
+        c.ok(/chatStreamFrame\{Type: "done", FinishReason: result\.FinishReason, Final: &result\}/.test(goStream),
+            '末帧带 final（页面据此收尾）');
+        c.ok(/newIdleReader/.test(goStream), '★ 空闲超时看门狗');
     }
 
-    console.log('\n=== 3. 流式增量解析（三种协议实跑）===');
-    const sandbox = { window: {}, TextDecoder, console };
-    sandbox.globalThis = sandbox;
-    vm.createContext(sandbox);
-    vm.runInContext(streamSrc, sandbox);
-    const CS = sandbox.window.ChatStream;
-    c.ok(Boolean(CS), 'chat-stream.js 能在假环境加载并导出 ChatStream');
 
-    function sseResponse(text) {
-        const bytes = new TextEncoder().encode(text);
-        let sent = false;
-        return {
-            headers: { get: () => 'text/event-stream' },
-            body: {
-                getReader: () => ({
-                    async read() {
-                        if (sent) return { done: true, value: undefined };
-                        sent = true;
-                        return { done: false, value: bytes };
-                    },
-                    releaseLock() {},
-                }),
-            },
-        };
+    console.log('\n=== 4. 流式接线与回退（判断在 Go）===');
+    {
+        const goStream = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'chat_stream.go'), 'utf8');
+        // 上游不是 SSE（错误体 / 网关忽略 stream）时整段读完按非流式解析；
+        // SSE 判定收在「成功且 event-stream」这一个条件里，其余都走普通响应分支。
+        c.ok(/isSuccessStatus\(upstream\.StatusCode\) && strings\.Contains\(contentType, "text\/event-stream"\)/.test(goStream),
+            '★ 不是 SSE 就按普通响应处理（上游 400/401 的错误体都是普通 JSON）');
+        c.ok(/writeChatFrame\(w, chatStreamFrame\{Type: "done", FinishReason: result\.FinishReason, Final: &result\}\)/.test(goStream),
+            '★ 非 SSE 时只回一帧 done+final（等价于原来的"静默退回非流式"）');
+        c.ok(/errors\.Is\(err, context\.Canceled\) && r\.Context\(\)\.Err\(\) != nil/.test(goStream),
+            '★ 客户端主动断开（停止按钮）不算失败，直接结束');
+        c.ok(/writeChatUpstreamFailure\(w, upstream\.StatusCode/.test(goStream),
+            '上游错误走统一错误信封（保留状态码与业务码）');
+        // 严格网关 400 点名参数：流式与非流式同口径剥掉重试（页面默认 stream:true，不剥则每次都失败）。
+        c.ok(/rejectedChatParam\(payload, raw\)/.test(goStream)
+            && /removeChatParam\(body, param, baseURL, model\)/.test(goStream)
+            && /attempted\[param\] = true/.test(goStream),
+            '★ 流式 400 点名参数 → 剥掉重试（与非流式同口径，拒收记忆同步记录）');
+        // 断流不是正常完成：Scan 以错误退出时必须报 error 帧，不能包上 done 伪装完整回复。
+        c.ok(/scanner\.Err\(\)/.test(goStream)
+            && /idleBody\.timedOut\(\)/.test(goStream)
+            && /Type: "error", Status: http\.StatusBadGateway/.test(goStream),
+            '★ 断流报 error 帧（看门狗断开/网络中断都不伪装成 done）');
+
+        const goChat = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'chat.go'), 'utf8');
+        c.ok(/timeout := chatTimeoutFor\(req\.Thinking\)/.test(goChat),
+            '★ 非流式超时按是否开思考给（开思考 300s，不是固定 120s）');
+        c.ok(/if req\.TimeoutMs > 0 \{/.test(goChat) && /timeout = clampTimeout\(req\.TimeoutMs\)/.test(goChat),
+            '★ 页面可显式指定上游超时（视觉转述这类长尾请求），钳在 10 分钟内');
+        c.ok(/writeProviderFailure\(w, http\.StatusBadGateway, http\.StatusBadRequest, codeUpstreamUnavailable/.test(goChat),
+            '★ 400 剥参重试耗尽回失败信封（不能是 200 空 body）');
+
+        // 主链路不走 /api/relay 后 trace 埋点要跟着搬：provider 管道与流式路径都接 traceExchange，
+        // 流式结束时用累积结果合成 upstream 形状摘要（trace 解析器只认那个形状）。
+        const goProviders = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'providers.go'), 'utf8');
+        c.ok(/h\.traceExchange\(method, target, reqText, upstream\.StatusCode/.test(goProviders)
+            && /h\.traceRequest\(method, target, reqText\)/.test(goProviders),
+            '★ provider 管道接 trace（非流式往返与连不上都有记录）');
+        c.ok(/chatStreamTraceText\(acc\)/.test(goStream)
+            && /h\.traceExchange\(http\.MethodPost, target, reqText, http\.StatusOK/.test(goStream)
+            && /traceBuf\.Len\(\) < TraceAccumMax/.test(goStream),
+            '★ 流式接 trace：边读边攒截断副本，结束时合成摘要（断流也留半截记录）');
+
+        const chatSrc = readFileSync(path.join(ROOT, 'web', 'js', 'chat.js'), 'utf8');
+        c.ok(/timeoutMs: VISION_DESCRIBE_TIMEOUT_MS/.test(chatSrc),
+            '★ 视觉转述同时把超时传给服务端（页面等 200s、服务端只给 120s 就白等）');
     }
 
-    if (CS) {
-        {
-            const sse = 'data: {"choices":[{"delta":{"reasoning_content":"想想"}}]}\n\n'
-                + 'data: {"choices":[{"delta":{"content":"你"}}]}\n\n'
-                + 'data: {"choices":[{"delta":{"content":"好"}}]}\n\n'
-                + 'data: [DONE]\n\n';
-            const r = await CS.consumeStream(sseResponse(sse), 'openai-compatible');
-            c.ok(r.text === '你好', 'openai-compatible：正文增量拼回完整正文', r.text);
-            c.ok(r.reasoning === '想想', 'openai-compatible：reasoning_content 单独归到 reasoning');
-            c.ok(r.payload?.choices?.[0]?.message?.content === '你好',
-                '★ 合成结果与非流式响应**同构**（provider 的解析代码一行都不用改）');
-        }
-        {
-            const sse = 'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"嗯"}}\n\n'
-                + 'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"晴天"}}\n\n';
-            const r = await CS.consumeStream(sseResponse(sse), 'anthropic');
-            c.ok(r.text === '晴天' && r.reasoning === '嗯', 'anthropic：thinking_delta 与 text_delta 分流正确');
-            c.ok(r.payload?.content?.some((b) => b.type === 'thinking'), 'anthropic：合成 thinking block');
-        }
-        {
-            const sse = 'data: {"type":"response.reasoning_summary_text.delta","delta":"摘要"}\n\n'
-                + 'data: {"type":"response.output_text.delta","delta":"答复"}\n\n';
-            const r = await CS.consumeStream(sseResponse(sse), 'openai-responses');
-            c.ok(r.text === '答复' && r.reasoning === '摘要', 'openai-responses：摘要与正文分流正确');
-        }
-        {
-            const ev = (delta, finish) => 'data: ' + JSON.stringify({
-                choices: [finish ? { delta, finish_reason: finish } : { delta }],
-            }) + '\n\n';
-            const sse = ev({ content: '我去写。' })
-                + ev({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'save_file', arguments: '' } }] })
-                + ev({ tool_calls: [{ index: 0, function: { arguments: '{"path": "D:\\\\a.txt", ' } }] })
-                + ev({ tool_calls: [{ index: 0, function: { arguments: '"content": "hi"}' } }] })
-                + ev({}, 'tool_calls');
-            const r = await CS.consumeStream(sseResponse(sse), 'openai-compatible');
-            const msg = r.payload?.choices?.[0]?.message || {};
-            c.ok(r.text === '我去写。', '工具调用不影响正文增量（正文照常回回调）');
-            c.ok(r.finishReason === 'tool_calls', '停止原因被带下来（finish_reason=tool_calls）', r.finishReason);
-            c.ok(Array.isArray(msg.tool_calls) && msg.tool_calls.length === 1,
-                '合成结果里带 tool_calls（与非流式响应同构）', JSON.stringify(msg.tool_calls));
-            const call = msg.tool_calls?.[0] || {};
-            c.ok(call.function?.name === 'save_file', '工具名从首片累积得到', call.function?.name);
-            let args = null;
-            try { args = JSON.parse(call.function?.arguments || '{}'); } catch { args = null; }
-            c.ok(Boolean(args) && args.path === 'D:\\a.txt' && args.content === 'hi',
-                '★ 跨块参数被拼成合法 JSON（arguments 逐片累积，不能逐片解析）', call.function?.arguments);
-            c.ok(r.toolCalls?.length === 1 && r.toolCalls[0].function?.name === 'save_file',
-                'consumeStream 另外单独返回解析好的调用（收尾那步要用）');
-        }
-        {
-            const ev = (delta) => 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n';
-            const sse = ev({ tool_calls: [{ index: 0, id: 'a', function: { name: 'list_files', arguments: '{}' } }] })
-                + ev({ tool_calls: [{ index: 1, id: 'b', function: { name: 'read_file', arguments: '{"path":' } }] })
-                + ev({ tool_calls: [{ index: 0, function: { arguments: '' } }] })
-                + ev({ tool_calls: [{ index: 1, function: { arguments: '"D:\\\\b.txt"}' } }] });
-            const r = await CS.consumeStream(sseResponse(sse), 'openai-compatible');
-            const calls = r.payload?.choices?.[0]?.message?.tool_calls || [];
-            c.ok(calls.length === 2 && calls[0].function.name === 'list_files' && calls[1].function.name === 'read_file',
-                '多路调用按 index 各归各路（交错片段不串味）', JSON.stringify(calls.map((x) => x.function.name)));
-            let p2 = null;
-            try { p2 = JSON.parse(calls[1]?.function?.arguments || '{}'); } catch { p2 = null; }
-            c.ok(Boolean(p2) && p2.path === 'D:\\b.txt', '第二路参数片段同样拼完整', calls[1]?.function?.arguments);
-        }
-        {
-            const ev = (payload) => 'data: ' + JSON.stringify(payload) + '\n\n';
-            const sse = ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_1', name: 'save_file' } })
-                + ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"content":' } })
-                + ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '"hi"}' } })
-                + ev({ type: 'message_delta', delta: { stop_reason: 'tool_use' } });
-            const r = await CS.consumeStream(sseResponse(sse), 'anthropic');
-            const block = (r.payload?.content || []).find((b) => b.type === 'tool_use');
-            c.ok(Boolean(block) && block.name === 'save_file', 'anthropic：合成 tool_use block', JSON.stringify(block));
-            c.ok(Boolean(block && block.input && block.input.content === 'hi'), 'anthropic：参数片段拼成 input 对象', JSON.stringify(block?.input));
-            c.ok(r.toolCalls?.length === 1 && r.toolCalls[0].id === 'toolu_1',
-                'anthropic：调用同样被单独返回（两条协议共用同一份累积与拼装）');
-        }
-        {
-            const full = 'data: {"choices":[{"delta":{"content":"中文"}}]}\n\n';
-            const bytes = new TextEncoder().encode(full);
-            const cut = bytes.indexOf(0xe4) + 1;
-            let step = 0;
-            const resp = {
-                headers: { get: () => 'text/event-stream' },
-                body: {
-                    getReader: () => ({
-                        async read() {
-                            step++;
-                            if (step === 1) return { done: false, value: bytes.slice(0, cut) };
-                            if (step === 2) return { done: false, value: bytes.slice(cut) };
-                            return { done: true, value: undefined };
-                        },
-                        releaseLock() {},
-                    }),
-                },
-            };
-            const r = await CS.consumeStream(resp, 'openai-compatible');
-            c.ok(r.text === '中文', '★ UTF-8 跨块截断不产生乱码（TextDecoder 必须带 {stream:true}）', r.text);
-        }
-        c.ok(CS.withStreamFlag({ model: 'm' }, 'openai-compatible', true).stream === true,
-            'withStreamFlag 打开时加 stream: true');
-        c.ok(!('stream' in CS.withStreamFlag({ model: 'm' }, 'openai-compatible', false)),
-            'withStreamFlag 关闭时**不发** stream 字段（部分服务商对 stream:false 处理不同）');
-    }
+    // 三协议的请求由 Go 网关发；页面只在 postProviderChat 里透传 onDelta / signal。
+    const relaySrc = readFileSync(path.join(ROOT, 'web', 'js', 'core-relay.js'), 'utf8');
+    const requestLayerSrc = readFileSync(path.join(ROOT, 'web', 'js', 'request-json.js'), 'utf8');
+    c.ok(/postProviderChat\(proxyBody, resolvedOpts\.timeoutMs, resolvedOpts\.onDelta, resolvedOpts\.signal\)/.test(core),
+        '★ callChatAPI 把 onDelta / signal 一路透传到网关');
+    c.ok(/createRequestAbort\(timeoutMs, signal\)/.test(relaySrc), '网关请求响应外部 abort（停止按钮）');
+    c.ok(core.includes(String.raw`text\/event-stream`) || /text\/event-stream/.test(core), '页面按 SSE 帧读网关流式响应');
 
-    console.log('\n=== 4. 流式接线与回退 ===');
-    c.ok(/async function requestChatJson\(/.test(core), 'core 提供 requestChatJson 统一出口');
-    c.ok(/sawDelta/.test(core), '★ 记录"有没有真的吐出过内容"');
-    c.ok(/if \(sawDelta\) throw error;/.test(core),
-        '★ 已吐内容后不回退重试（否则内容闪一下 / 出现两遍）');
-    c.ok(/if \(error\?\.name === 'AbortError'\) throw error;/.test(core),
-        '★ 用户主动停止不算失败，不回退（否则停止按钮会立刻再发一次）');
-    c.ok(/getNativeByokHttpPlugin\(\)\?\.post/.test(core),
-        '★ APK 原生层没有流通道 → 直接走非流式（静默降级）');
-    c.ok(/text\\\/event-stream/i.test(core) || /text\/event-stream/.test(core),
-        '★ 不是 SSE 就按普通响应处理（上游 400/401 的错误体都是普通 JSON）');
-    c.ok(/relayError/.test(core), '保留中转错误归一化（relayError）');
-
-    for (const fn of ['callOpenAICompatibleChat', 'callAnthropicChat', 'callOpenAIResponsesChat']) {
-        const seg = providers.slice(providers.indexOf('async function ' + fn));
-        const body = seg.slice(0, seg.indexOf('\n    }'));
-        c.ok(/await requestChatJson\(/.test(body), `${fn} 走 requestChatJson（统一决定流式/非流式）`);
-        c.ok(/onDelta: opts\.onDelta/.test(body), `${fn} 把 onDelta 透传下去`);
-        c.ok(/signal: opts\.signal/.test(body), `${fn} 把 signal 透传下去（停止按钮）`);
-    }
-
-    c.ok(/async function postJsonFromDevice\(url, body, headers = \{\}, \{ timeoutMs = 120000, signal = null \} = \{\}\)/.test(core),
-        'postJsonFromDevice 的 timeoutMs / signal 收在 options 对象里，未丢参数');
-    c.ok(/async function fetchWithTimeout\(url, options, timeoutMs, signal = null\)/.test(voice),
+    c.ok(/async function postProviderChat\(body, timeoutMs, onDelta, signal\)/.test(core),
+        '网关出口的 timeoutMs / onDelta / signal 都收在形参里，未丢参数');
+    c.ok(/async function fetchWithTimeout\(url, options = \{\}, timeoutMs = \d+, externalSignal = null\)/.test(requestLayerSrc),
         'fetchWithTimeout 显式收外部 signal（不再被 options.signal 覆盖掉）');
 
     console.log('\n=== 5. 回合过程（思考行 + 工具调用行 + 总览）===');
@@ -582,9 +437,9 @@ async function caseStreamAndCot(c) {
         {
             c.ok(/opts\.replyInfo\.reasoning = ''/.test(core),
                 '★★ replyInfo 有 reasoning 兜底字段（非流式响应的思考往这里放）');
-            const providersSrc = readFileSync(path.join(ROOT, 'web', 'js', 'chat-providers.js'), 'utf8');
-            const filled = (providersSrc.match(/reportReplyInfo\(opts, \{[^}]*reasoning[^}]*\}\)/g) || []).length;
-            c.ok(filled >= 3, '★★ 三个 provider 都把思考回填进 replyInfo（找到 ' + filled + ' 处）');
+            // 思考回填现在发生在 callChatAPI 的统一解析处（payload.reasoning → replyInfo.reasoning）。
+            c.ok(/reportChatReplyInfo\(opts, \{[\s\S]{0,200}reasoning[\s\S]{0,60}\}\)/.test(core),
+                '★★ 思考回填进 replyInfo（统一解析处，三种协议共用）');
             c.ok(/let streamedReasoningSeen = false/.test(voice),
                 'voice.js 记录"流里有没有收到过思考"');
             c.ok(/if \(!streamedReasoningSeen\) \{[\s\S]{0,220}?appendTurnReasoning\(fallbackReasoning/.test(voice),
@@ -603,22 +458,24 @@ async function caseStreamAndCot(c) {
     //    主聊天路径对可重试错误自动再试一次并把状态写在思考气泡上。
     console.log('\n=== 6e. 超时/重试的可见性（不许静默）===');
     {
-        const ftw = voice.slice(voice.indexOf('async function fetchWithTimeout'), voice.indexOf('async function', voice.indexOf('async function fetchWithTimeout') + 10));
-        c.ok(/let timedOut = false/.test(ftw) && /timedOut = true/.test(ftw),
+        // fetchWithTimeout 只在 request-json.js 有一份（此前抄在 asr.js，却被 core-relay/core 用）。
+        const requestLayer = readFileSync(path.join(ROOT, 'web', 'js', 'request-json.js'), 'utf8');
+        c.ok(/let timedOut = false/.test(requestLayer) && /timedOut = true/.test(requestLayer),
             '★ fetchWithTimeout 记录"是内部计时器触发"（与外部 signal 中止区分）');
-        c.ok(/new ClientApiError\('REQUEST_TIMEOUT'/.test(ftw),
+        c.ok(/new ClientApiError\('REQUEST_TIMEOUT'/.test(requestLayer),
             '★★ 超时抛 REQUEST_TIMEOUT（不再伪装成 AbortError 被当作用户停止静默吞掉）');
-        c.ok(/error\?\.code === 'REQUEST_TIMEOUT'\) throw error/.test(core),
-            '★★ requestChatJson 对超时不再"退回非流式"（退回只会让用户把同一个等待再经历一遍）');
-        c.ok(/function readChunkWithIdleTimeout/.test(streamSrc),
-            '★ 流式读取有按块间空闲计时的包装（fetch 超时管不到拿到 headers 之后）');
-        c.ok(/await readChunkWithIdleTimeout\(reader, idleTimeoutMs\)/.test(streamSrc),
-            '★ readSse 的每个读取都经空闲超时包装（每块数据自动续期）');
-        c.ok(/async function consumeStream\(response, format, onDelta, idleTimeoutMs = 0\)/.test(streamSrc)
-            && /\}, idleTimeoutMs\);/.test(streamSrc),
-            '★ consumeStream 把空闲上限透传给 readSse');
-        c.ok(/consumeStream\(response, format, onDelta, timeoutMs\)/.test(core),
-            '★ streamJsonFromDevice 把客户端超时预算传进读流阶段');
+        c.ok(!/async function fetchWithTimeout/.test(readFileSync(path.join(ROOT, 'web', 'js', 'asr.js'), 'utf8')),
+            'asr.js 不再重复定义 fetchWithTimeout（唯一实现在请求层）');
+        // 流式读取的空闲计时现在在 Go：newIdleReader 包住上游 body，每读到一块就续期。
+        {
+            const goStream = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'chat_stream.go'), 'utf8');
+            c.ok(/type idleReader struct/.test(goStream) && /func \(r \*idleReader\) Read/.test(goStream),
+                '★ 流式读取有按块间空闲计时的包装（读流超时管不到拿到响应头之后）');
+            c.ok(/r\.last\.Store\(time\.Now\(\)\.UnixNano\(\)\)/.test(goStream),
+                '★ 每读到一块就续期（空闲才断开）');
+            c.ok(/newIdleReader\(upstream\.Body, timeout\)/.test(goStream),
+                '★ 客户端超时预算传进读流阶段');
+        }
         c.ok(/RETRYABLE_CHAT_CODES/.test(voice),
             '★ 有"哪些失败值得再试一次"的白名单（超时/网络/限流/上游 5xx）');
         const retryLoop = voice.slice(voice.indexOf('const attemptPlan'), voice.indexOf('const parsedReply'));

@@ -208,6 +208,8 @@ function bindModalInputKeys(elements, { input, multiline, useEditor, readValue, 
 
 function openCustomModal(opts, done) {
     const { title = '提示', message = '', input = false, defaultValue = '', placeholder = '', confirmText = '确定', cancelText = '取消', showCancel = true,
+        // 纯文本正文：日志、原始报错里会出现 [tag]、反引号、星号，走 Markdown 会被改写；textContent 保留原样。
+        plain = false,
         // 多行输入：粘贴 JSON / 命令序列时必需；rows 是期望行数，实际高度由 CSS 的 max-height 兜底。
         multiline = false, rows = 8,
         editor = false, language = 'json', presets = null,
@@ -218,10 +220,14 @@ function openCustomModal(opts, done) {
         // 可选第三键：altText 非空就显示、点了 resolve 成 altValue。手机操作「运行方式」是三选一，而取消键还会被"点遮罩 / 关弹窗"触发 —— 把"后台"绑到取消上，用户手指一滑点到遮罩就等于默默用了后台。
         altText = '', altValue = 'alt' } = opts;
     elements.customModalTitle.textContent = title;
-    // 弹窗文案按轻量 Markdown 渲染（**强调**、`代码`、链接）：inline() 先整体转义再拼标签，安全边界与 textContent 相同，换行交给 whitespace-pre-wrap。
-    elements.customModalMessage.innerHTML = (window.ElainaReadme && window.ElainaReadme.inline)
-        ? window.ElainaReadme.inline(message)
-        : escapeHtml(message);
+    if (plain) {
+        elements.customModalMessage.textContent = message;
+    } else {
+        // 弹窗文案按轻量 Markdown 渲染（**强调**、`代码`、链接）：inline() 先整体转义再拼标签，安全边界与 textContent 相同，换行交给 whitespace-pre-wrap。
+        elements.customModalMessage.innerHTML = (window.ElainaReadme && window.ElainaReadme.inline)
+            ? window.ElainaReadme.inline(message)
+            : escapeHtml(message);
+    }
     elements.customModalMessage.classList.toggle('hidden', !message);
     const useEditor = Boolean(input && editor);
     elements.customModalEditor?.classList.toggle('hidden', !useEditor);

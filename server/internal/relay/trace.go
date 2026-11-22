@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// 追踪埋在中转这一层：/api/relay 是所有对外 AI 请求的唯一出口，
-// 埋在这里就覆盖对话、模型列表、语音、视觉，前端一行都不用改。
+// 追踪埋在两处：/api/relay 的 Handle（通用出口，mod 直发的请求），以及 provider 管道
+// （fetchProvider 覆盖 chat/search/tts/asr/embed/rerank/models 的非流式请求，
+// handleChatStream 覆盖流式对话）—— 合起来才是"所有对外 AI 请求"，埋单处必有盲区。
 // 主日志只留一行摘要，完整内容进追踪日志 —— 排查时必须能还原「问了什么、答了什么、上游为什么拒」。
 
 type chatMessage struct {

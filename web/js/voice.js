@@ -127,7 +127,7 @@ async function handleUserInput(message, conversation) {
                 resetStreamingReplyPreview();
             }
         }
-        // 思考对账：只有流里一条都没收到时才用响应体补 —— requestChatJson 在流式未吐出内容就失败时会静默退回非流式，那条路上思考只在响应体里；流式成功时增量已进时间线，再补会重复。
+        // 思考对账：只有流里一条都没收到时才用响应体补 —— 网关在上游不支持流式时只回一帧 final，那条路上思考只在 final 里；流式成功时增量已进时间线，再补会重复。
         if (!streamedReasoningSeen) {
             const fallbackReasoning = String(replyInfo.reasoning || '').trim();
             if (fallbackReasoning) appendTurnReasoning(fallbackReasoning, null);

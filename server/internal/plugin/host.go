@@ -43,10 +43,12 @@ type staticRec struct {
 // LoadResult 是一个插件的装载结论。失败、未启用、成功要分开报：
 // 用户看到接口 404 时，需要知道是「没开」还是「坏了」。
 type LoadResult struct {
-	ID        string   `json:"id"`
-	OK        bool     `json:"ok"`
-	Enabled   bool     `json:"enabled"`
-	Error     string   `json:"error,omitempty"`
+	ID      string `json:"id"`
+	OK      bool   `json:"ok"`
+	Enabled bool   `json:"enabled"`
+	Error   string `json:"error,omitempty"`
+	// Code 是失败原因的语义码（页面据此选措辞；manifest 校验等细节错误不带码，靠 Error 原文）。
+	Code      string   `json:"code,omitempty"`
 	Entry     string   `json:"entry,omitempty"`
 	Routes    []string `json:"routes,omitempty"`
 	Uploads   []string `json:"uploads,omitempty"`
@@ -109,7 +111,7 @@ func (h *Host) LoadAll(modules []Module, isEnabled func(Module) bool) Status {
 		}
 		if isEnabled != nil && !isEnabled(module) {
 			h.loaded[module.ID] = &LoadResult{
-				ID: module.ID, OK: false, Enabled: false,
+				ID: module.ID, OK: false, Enabled: false, Code: "PLUGIN_NOT_ENABLED",
 				Error: "插件未启用（到「设置 → 插件」打开开关，然后重启服务）",
 			}
 			h.logf("info", "[%s] 服务端半边未装载：插件未启用", module.ID)
@@ -667,7 +669,12 @@ func (h *Host) StatusFor(installed []Module) StatusView {
 			continue
 		}
 		if !cur.OK {
-			view.Failed = append(view.Failed, map[string]any{"id": module.ID, "error": cur.Error})
+			failed := map[string]any{"id": module.ID, "error": cur.Error}
+			// 码随失败一起下发：页面按码选措辞（D24），认不出码才直接显示 error。
+			if cur.Code != "" {
+				failed["code"] = cur.Code
+			}
+			view.Failed = append(view.Failed, failed)
 			continue
 		}
 		if cur.Signature != decl.Signature {

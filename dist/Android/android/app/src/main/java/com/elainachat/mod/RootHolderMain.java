@@ -45,10 +45,15 @@ public final class RootHolderMain {
     public static void main(String[] args) {
         String token = "";
         String dirPath = "";
+        int ownerPid = 0;
         for (String arg : args) {
             if (arg == null) continue;
             if (arg.startsWith("--token=")) token = arg.substring("--token=".length());
             if (arg.startsWith("--dir=")) dirPath = arg.substring("--dir=".length());
+            if (arg.startsWith("--owner-pid=")) {
+                try { ownerPid = Integer.parseInt(arg.substring("--owner-pid=".length())); }
+                catch (NumberFormatException ignored) { ownerPid = 0; }
+            }
         }
         if (token.isEmpty() || dirPath.isEmpty()) {
             Log.e(TAG, "缺少 --token / --dir，拒绝启动");
@@ -69,7 +74,7 @@ public final class RootHolderMain {
             // ready 文件让应用知道 holder 起来了；token 写进去，应用据此确认不是别人的 holder。
             writeString(new File(dir, "ready"), token);
             Log.i(TAG, "holder 就绪，dir=" + dirPath + " uid=" + android.os.Process.myUid());
-            loop(dir, holder);
+            loop(dir, holder, token, ownerPid);
         } catch (Throwable error) {
             Log.e(TAG, "holder 启动失败：" + ShellProcess.describe(error));
             System.exit(1);
@@ -85,8 +90,9 @@ public final class RootHolderMain {
         }
     }
 
-    private static void loop(File dir, DisplayHolder holder) throws Exception {
+    private static void loop(File dir, DisplayHolder holder, String token, int ownerPid) throws Exception {
         long lastBeat = 0L;
+        long lastOwnerCheck = 0L;
         while (true) {
             // 心跳：应用侧据 ready + heartbeat 的更新时间判断 holder 是否还在干活。
             // 只靠 pid 不够 —— 被冻结的进程 pid 还在，但已经不再轮询了。
@@ -97,6 +103,18 @@ public final class RootHolderMain {
                     writeString(new File(dir, HEARTBEAT), String.valueOf(now));
                 } catch (Throwable ignored) {
                     // 写不了心跳不影响执行，只是应用侧会认为 holder 已死
+                }
+                // owner 存活检测：应用进程被系统杀掉（非 onDestroy）时没人给我们发 destroy，
+                // 不检测的话 uid 0 的 holder 会带着副屏常驻到下次启动的 killStaleHolders。
+                // /proc/<pid> 消失即进程已死；pid 复用是罕见误判，代价只是 holder 多活一会儿。
+                if (ownerPid > 0 && now - lastOwnerCheck >= HEARTBEAT_MS) {
+                    lastOwnerCheck = now;
+                    if (!new File("/proc/" + ownerPid).exists()) {
+                        Log.w(TAG, "owner 进程 " + ownerPid + " 已消失，holder 自行退出");
+                        try { holder.destroy(); } catch (Throwable ignored) { }
+                        System.exit(0);
+                        return;
+                    }
                 }
             }
             File[] files = dir.listFiles((d, name) -> name.startsWith(CMD_PREFIX) && name.endsWith(SUFFIX));
@@ -109,7 +127,14 @@ public final class RootHolderMain {
                     JSONObject result = new JSONObject();
                     try {
                         JSONObject request = new JSONObject(readString(cmd));
-                        result = handle(holder, request);
+                        // 逐条校验 token：通信目录只靠「别的应用写不进 Android/data/<pkg>/」防护，
+                        // 持有 token 的进程（我们自己）发的命令才执行，防止伪造命令借 root 语义动作。
+                        if (!token.equals(request.optString("token", ""))) {
+                            result.put("ok", false);
+                            result.put("error", "命令 token 不匹配（拒绝执行）");
+                        } else {
+                            result = handle(holder, request);
+                        }
                     } catch (Throwable error) {
                         result.put("ok", false);
                         result.put("error", ShellProcess.describe(error));

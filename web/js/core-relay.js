@@ -49,140 +49,6 @@ async function relayRequest(url, { method = 'POST', headers = {}, body, timeoutM
     return { ok: response.ok, status: response.status, rawText, payload };
 }
 
-async function postJsonFromDevice(url, body, headers = {}, { timeoutMs = 120000, signal = null } = {}) {
-    // signal 中止立刻抛 AbortError：原生层没有取消通道，界面停而 HTTP 在后台走完或超时。
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    const abortPromise = signal
-        ? new Promise((_, reject) => {
-            if (signal.aborted) reject(new DOMException('Aborted', 'AbortError'));
-            else signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
-        })
-        : null;
-    const run = (async () => {
-    const nativePlugin = getNativeByokHttpPlugin();
-    if (nativePlugin?.post) {
-        const result = await nativePlugin.post({
-            url,
-            headers,
-            body: JSON.stringify(body),
-            timeoutMs
-        });
-        const rawText = String(result?.body || '');
-        let payload = null;
-        if (rawText) {
-            try { payload = JSON.parse(rawText); } catch {}
-        }
-        return { ok: Boolean(result?.ok), status: Number(result?.status || 0), rawText, payload };
-    }
-
-    if (await detectLocalRelay()) {
-        return await relayRequest(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify(body),
-            timeoutMs
-        });
-    }
-
-    const response = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify(body)
-    }, timeoutMs);
-    const rawText = await response.text();
-    let payload = null;
-    if (rawText) {
-        try { payload = JSON.parse(rawText); } catch {}
-    }
-    return { ok: response.ok, status: response.status, rawText, payload };
-    })();
-    return abortPromise ? Promise.race([run, abortPromise]) : run;
-}
-
-// 流式请求对话接口：结果与非流式同构（多一个 onDelta），三种情况静默退回非流式 —— 原生层无流通道 / 上游不支持 stream / 中转站缓冲 SSE。
-async function streamJsonFromDevice(url, body, headers = {}, options = {}) {
-    const { format = 'openai-compatible', timeoutMs = 120000, signal = null, onDelta = null } = options;
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-
-    if (getNativeByokHttpPlugin()?.post) {
-        return await postJsonFromDevice(url, body, headers, { timeoutMs, signal });
-    }
-
-    const streamBody = window.ChatStream.withStreamFlag(body, format, true);
-    const useRelay = await detectLocalRelay();
-    let response;
-    if (useRelay) {
-        response = await fetchWithTimeout('/api/relay', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                url, method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...headers },
-                body: JSON.stringify(streamBody),
-                timeoutMs
-            })
-        }, timeoutMs + 10000, signal);
-    } else {
-        response = await fetchWithTimeout(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify(streamBody)
-        }, timeoutMs, signal);
-    }
-
-    const contentType = String(response.headers.get('content-type') || '');
-    // 不是 SSE 就按普通响应处理：上游错误体（400/401/429…）是普通 JSON，当流读会读不到 data 行、得到空回复。
-    if (!response.ok || !/text\/event-stream/i.test(contentType)) {
-        const rawText = await response.text();
-        let payload = null;
-        if (rawText) {
-            try { payload = JSON.parse(rawText); } catch {}
-        }
-        if (payload && payload.relayError) {
-            throw new ClientApiError('UPSTREAM_UNAVAILABLE', String(payload.message || '本地中转请求失败'));
-        }
-        if (payload?.needLogin === true) {
-            throw new ClientApiError('LOCAL_SERVER_UNAUTHORIZED',
-                String(payload?.message || '本机服务的登录状态已失效，需要重新输入访问密码'));
-        }
-        return { ok: response.ok, status: response.status, rawText, payload };
-    }
-
-    // 空闲超时贯穿读流阶段：fetchWithTimeout 拿到 headers 就结束计时，覆盖不到逐块读取的间隙。
-    const { payload } = await window.ChatStream.consumeStream(response, format, onDelta, timeoutMs);
-    return { ok: true, status: response.status, rawText: JSON.stringify(payload), payload };
-}
-
-// 对话请求统一出口：优先流式、失败退回非流式；判断收在一处，三种 provider 各判一次就会走样。options 含 { signal, onDelta }，stream: false 强制非流式。
-async function requestChatJson(endpoint, body, headers, { format = 'openai-compatible', ...opts } = {}) {
-    const wantStream = opts.stream !== false && typeof window.ChatStream !== 'undefined';
-    if (!wantStream) {
-        return await postJsonFromDevice(endpoint, body, headers, { timeoutMs: opts.timeoutMs, signal: opts.signal });
-    }
-
-    // sawDelta 决定能否安全回退非流式：已吐出半个字再回退，会被"从头再来"的完整回复顶掉。
-    let sawDelta = false;
-    const wrappedOnDelta = typeof opts.onDelta === 'function'
-        ? (chunk) => { sawDelta = true; opts.onDelta(chunk); }
-        : null;
-
-    try {
-        return await streamJsonFromDevice(endpoint, body, headers, {
-            format,
-            timeoutMs: opts.timeoutMs,
-            signal: opts.signal,
-            onDelta: wrappedOnDelta,
-        });
-    } catch (error) {
-        // 用户点「停止」不算失败：重试会让停止按钮立刻又发一次请求
-        if (error?.name === 'AbortError') throw error;
-        // 超时不回退非流式：回退是给"网关立刻拒绝流式"的补救，超时再等一遍只是让用户重历等待。
-        if (error?.code === 'REQUEST_TIMEOUT') throw error;
-        if (sawDelta) throw error;
-        console.warn(`[Chat] ${format} 流式不可用，退回非流式：${error?.message || error}`);
-        return await postJsonFromDevice(endpoint, body, headers, { timeoutMs: opts.timeoutMs, signal: opts.signal });
-    }
-}
 
 // GET JSON 必须走设备层：APK 里 WebView 的 fetch 撞 CORS，而服务商并不都发 CORS 头。
 async function getJsonFromDevice(url, headers = {}, timeoutMs = 20000) {
@@ -218,45 +84,6 @@ function base64ToArrayBuffer(base64) {
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
     return bytes.buffer;
-}
-
-async function getBinaryFromDevice(url, timeoutMs = 120000) {
-    const rawUrl = String(url || '').trim();
-    const nativePlugin = getNativeByokHttpPlugin();
-    const safeUrl = nativePlugin?.get ? rawUrl.replace(/^http:\/\//i, 'https://') : rawUrl;
-    if (nativePlugin?.get) {
-        const result = await nativePlugin.get({ url: safeUrl, timeoutMs });
-        const rawBase64 = String(result?.body || '');
-        if (!result?.ok) {
-            throw new ClientApiError(
-                inferApiErrorCode(Number(result?.status || 0), null, 'audio download failed'),
-                '音频文件下载失败',
-                { status: Number(result?.status || 0) }
-            );
-        }
-        if (!rawBase64) throw new ClientApiError('UPSTREAM_UNAVAILABLE', '音频文件下载结果为空');
-        return {
-            ok: true,
-            status: Number(result?.status || 200),
-            bytes: base64ToArrayBuffer(rawBase64),
-            contentType: String(result?.contentType || '')
-        };
-    }
-    const response = await fetchWithTimeout(safeUrl, { method: 'GET' }, timeoutMs);
-    const bytes = await response.arrayBuffer();
-    if (!response.ok) {
-        throw new ClientApiError(
-            inferApiErrorCode(response.status, null, 'audio download failed'),
-            `音频文件下载失败（HTTP ${response.status}）`,
-            { status: response.status }
-        );
-    }
-    return {
-        ok: true,
-        status: response.status,
-        bytes,
-        contentType: response.headers.get('content-type') || ''
-    };
 }
 
 // 从各种"OpenAI 兼容"实现里挖错误文案：OpenAI 在 error.message、DashScope 在 base_resp.status_msg、FastAPI 网关套 detail.error.message，漏掉最后一种就只剩兜底文案。
@@ -298,3 +125,186 @@ async function throwProviderResponseError(result, fallbackMessage) {
 }
 
 
+
+/* 服务商代理：搜索 / 语音合成 / 语音识别的请求构造与响应解析在 Go 端（/api/provider/*），
+   页面只发配置与凭据。同源请求省掉 CORS 预检；显式带 AbortSignal 还能绕开 APK 拦截器
+   对普通请求的 30s 硬顶（语音生成的超时本来就是 120s）。
+   asBytes 读二进制音频并归一出 mp3 / wav；失败时统一回 {ok:false, status, message}，
+   status 是上游状态码（0 = 没连上），前端按它做 Key 失效 / 限流等分类。 */
+async function providerProxyRequest(kind, body, timeoutMs, asBytes) {
+    const result = await providerProxyOnce(kind, body, timeoutMs, asBytes);
+    // 服务端按 keyRef 查不到 Key（页面刚填、Store 防抖还没落盘）：带上调用方给的 inline key 重试一次。
+    // 只在「明确给了 keyRef 却被判未解析」时发生，旧前端（只带 inline key）走不到这里。
+    const unresolved = result && !result.ok && result.httpStatus === 409
+        && result.payload && result.payload.keyUnresolved === true;
+    if (!unresolved) return result;
+    const inlineKey = String(body && body.inlineKey || '').trim();
+    if (!inlineKey) return result;
+    return providerProxyOnce(kind, Object.assign({}, body, { key: inlineKey }), timeoutMs, asBytes);
+}
+
+/* 代理请求的凭据字段：Web 端只发 keyRef，由服务端从密钥表读取，请求体里不再出现 Key；
+   APK 的密钥在 Android Keystore（服务端读不到），__nodeBase 存在时仍带 inline key；
+   设置页测试按钮的草稿 Key 还没落盘，forceInline 让它直接走请求体（服务端优先用 inline）。
+   inlineKey 只放进本地重试用的字段，实际请求体里是否发送由 sendInline 决定。 */
+function providerKeyPayload(keyRef, inlineKey, forceInline = false) {
+    // APK 的 Keystore 在启动后已同步到服务端（/api/secrets），所以两端都只发 keyRef。
+    // 只有「还没落盘的草稿 Key」（设置页测试按钮）需要 inline —— 服务端查不到时回 409，本地再带 key 重试一次。
+    return {
+        keyRef: String(keyRef || ''),
+        key: forceInline ? String(inlineKey || '') : '',
+        inlineKey: String(inlineKey || '')
+    };
+}
+
+async function providerProxyOnce(kind, body, timeoutMs, asBytes) {
+    // 超时与中止的合成统一走 request-json.js：这里保留自己的响应处理（音频要 arrayBuffer，
+    // 不是 JSON），但不再重复那套 AbortController + setTimeout + 区分超时/中止的逻辑。
+    const abort = createRequestAbort(timeoutMs, null);
+    // inlineKey 只用于本地重试决策，绝不进请求体：Web 端的 Key 只该留在密钥表里。
+    const { inlineKey, ...wireBody } = body || {};
+    const init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(wireBody),
+        signal: abort.signal
+    };
+    try {
+        const response = await fetch('/api/provider/' + kind, init);
+        if (asBytes) {
+            if (response.ok) {
+                const contentType = String(response.headers.get('content-type') || '');
+                return {
+                    ok: true,
+                    status: response.status,
+                    httpStatus: response.status,
+                    bytes: await response.arrayBuffer(),
+                    format: /mp3|mpeg/i.test(contentType) ? 'mp3' : 'wav'
+                };
+            }
+            let payload = null;
+            try { payload = await response.json(); } catch (e) { payload = null; }
+            return {
+                ok: false,
+                status: Number(payload?.status) || 0,
+                httpStatus: response.status,
+                // payload 必须带出去：错误码（code）是服务端对失败原因的判定，
+                // 丢在这里等于让页面按文案反猜，而音频链路恰恰是"缺 Key / 缺音色"最多的一条。
+                payload,
+                message: String(payload?.message || ('本机代理返回 HTTP ' + response.status))
+            };
+        }
+        let payload = null;
+        try { payload = await response.json(); } catch (e) { payload = null; }
+        if (!payload || typeof payload !== 'object') {
+            return {
+                ok: false, status: 0, httpStatus: response.status,
+                message: '本机代理返回了无法解析的响应（HTTP ' + response.status + '）'
+            };
+        }
+        return {
+            ok: payload.ok === true,
+            status: Number(payload.status) || 0,
+            httpStatus: response.status,
+            payload
+        };
+    } finally {
+        abort.cleanup();
+    }
+}
+
+async function postProviderProxy(kind, body, timeoutMs = 30000) {
+    return providerProxyRequest(kind, body, timeoutMs, false);
+}
+
+async function postProviderProxyAudio(body, timeoutMs = 120000) {
+    return providerProxyRequest('tts', body, timeoutMs, true);
+}
+
+/* 代理失败 → ClientApiError：与 relay 路径同一套错误码与 429 提示，调用方只负责抛。
+   把服务端给的 payload 一并传下去：code 是它对失败原因的判定（缺 Key / 缺配置 / 上游空结果），
+   不传就只能按 message 文本反猜，猜错的代价是把"没填 Key"报成"请求内容有误"。 */
+function providerProxyError(result, fallbackMessage) {
+    const status = Number(result?.status) || 0;
+    let message = String(result?.message || fallbackMessage || '').trim();
+    if (!message) message = String(fallbackMessage || '');
+    if (status === 429 && !/稍后|重试|频率|限流/.test(message)) {
+        message += '（上游限流：请等 1～2 分钟再试；若同一个 Key 同时在跑语音识别和语音输出，两者共享同一份调用配额）';
+    }
+    return new ClientApiError(inferApiErrorCode(status, result?.payload || null, message), message, { status });
+}
+
+/* 对话网关：三协议请求构造与响应解析在 Go（/api/provider/chat）。页面只发语义请求。
+   stream=true 时服务端回统一 SSE 帧 {type: delta|toolcall|done|error}，这里按帧累积并回调 onDelta，
+   末帧 final 带整段结果（上游不支持流式时也只有这一帧）。返回与非流式同构的 {ok,status,payload}，
+   所以页面侧的解析只需要读 payload.text / reasoning / toolCalls。 */
+async function postProviderChat(body, timeoutMs, onDelta, signal) {
+    const { inlineKey, ...wireBody } = body || {};
+    // 外部中止（用户点停止）与内部超时都合成到同一个 signal，逻辑在 request-json.js。
+    const abort = createRequestAbort(timeoutMs, signal);
+    const init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(wireBody),
+        signal: abort.signal
+    };
+    try {
+        const response = await fetch('/api/provider/chat', init);
+        const contentType = String(response.headers.get('content-type') || '');
+        if (!response.ok || !/text\/event-stream/i.test(contentType)) {
+            let payload = null;
+            try { payload = await response.json(); } catch (e) { payload = null; }
+            if (payload && payload.keyUnresolved === true) {
+                const retryKey = String(body && body.inlineKey || '').trim();
+                if (retryKey) return await postProviderChat(Object.assign({}, body, { key: retryKey }), timeoutMs, onDelta, signal);
+            }
+            if (!payload || typeof payload !== 'object') {
+                return { ok: false, status: 0, rawText: '', payload: null };
+            }
+            return { ok: payload.ok === true, status: Number(payload.status) || 0, rawText: JSON.stringify(payload), payload };
+        }
+        if (!response.body || typeof response.body.getReader !== 'function') {
+            throw new Error('响应没有可读流（该环境不支持流式）');
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let finalResult = null;
+        let streamError = null;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let index;
+            while ((index = buffer.indexOf('\n')) >= 0) {
+                let line = buffer.slice(0, index);
+                buffer = buffer.slice(index + 1);
+                if (line.endsWith('\r')) line = line.slice(0, -1);
+                if (!line.startsWith('data:')) continue;
+                let frame = null;
+                try { frame = JSON.parse(line.slice(5).trim()); } catch (e) { frame = null; }
+                if (!frame) continue;
+                if (frame.type === 'text' || frame.type === 'reasoning') {
+                    if (typeof onDelta === 'function') onDelta({ kind: frame.kind || frame.type, text: String(frame.text || '') });
+                } else if (frame.type === 'error') {
+                    streamError = frame;
+                } else if (frame.type === 'done' && frame.final) {
+                    finalResult = frame.final;
+                }
+            }
+        }
+        if (streamError) {
+            return {
+                ok: false,
+                status: Number(streamError.status) || 0,
+                rawText: String(streamError.message || ''),
+                payload: { message: streamError.message, code: streamError.code, base_resp: { status_code: streamError.baseRespCode } }
+            };
+        }
+        if (!finalResult) throw new Error('流式响应没有给出最终结果');
+        // 组装成与非流式同构的 payload（text / reasoning / toolCalls / finishReason），交给 callChatAPI 统一解析。
+        return { ok: true, status: 200, rawText: JSON.stringify(finalResult), payload: finalResult };
+    } finally {
+        abort.cleanup();
+    }
+}

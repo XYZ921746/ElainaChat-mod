@@ -89,7 +89,7 @@ schema 版本由 `PRAGMA user_version` 管理（当前 v4；向量表为 `(finge
 另有 `vector_buckets` 记录桶维度 / ready / build_id）。
 记忆库打不开（损坏 / 权限）时服务照常启动，本会话记忆面返回 501，页面改动只留在页面内存。
 
-旧数据转换与归档（详见 `开发文档.md` 第 43 周期）：
+旧数据转换与归档（详见 `开发文档-变更史归档.md` 第 43 周期）：
 - 旧设置包里内嵌的 Key（`apiKey` / 各家语音 Key / `chatProviderKeys`）：启动与手机旧数据导入后
   就地转进 `elainachat_open_api_secrets`（已有值优先，转存成功才删设置包字段）；APK 原生通道
   启动时再把密钥表里 Keystore 还没有的名字回填进 Keystore

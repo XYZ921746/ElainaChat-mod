@@ -311,6 +311,9 @@
                 }).catch(function () {
                     // 服务端没开：补丁暂存到本地，恢复后重放；只留内存的话刷新即丢。
                     stagePatch(patch);
+                    // 保存失败是「后端可能已掉」的现场证据：广播一条轻量信号让存活探针立即核实，
+                    // 比等下一个定时周期快得多；这里不弹提示，掉线横幅由探针统一呈现。
+                    try { window.dispatchEvent(new CustomEvent('elaina:backend-suspect')); } catch (e) { /* 忽略 */ }
                 });
             },
         };
@@ -702,7 +705,9 @@
                 applyRemotePatch(msg.data);
             };
             eventSource.onerror = function () {
-                // EventSource 会自己重连，这里只记一行
+                // EventSource 会自己重连；但断流本身就是「后端可能已掉」的最快信号，
+                // 广播出去让存活探针立刻核实（重连成功时探针也会自然判定为恢复）。
+                try { window.dispatchEvent(new CustomEvent('elaina:backend-suspect')); } catch (e) { /* 忽略 */ }
             };
         } catch (e) {
             console.warn('[Store] 实时同步连接失败（不影响本地读写）', e);

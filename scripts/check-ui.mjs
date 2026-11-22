@@ -123,6 +123,12 @@ async function caseLive2dNativeList(c) {
         console.log('  --   跳过：live2d-models 插件没有 models/ 目录（模型需单独安装，这是正常状态）');
         return;
     }
+    // 本用例比对的是内置模型集（deepseek / 伊蕾娜·默认）在两套实现下的结果；
+    // 本地只装了用户上传的模型时（models/ 存在但不是内置集），跳过而不是拿空集撞硬编码期望。
+    if (!existsSync(path.join(MODELS_ROOT, 'deepseek'))) {
+        console.log('  --   跳过：本地 models/ 不是内置模型集（模型需从市场安装，这是正常状态）');
+        return;
+    }
 
     const serveSrc = readFileSync(path.join(MODS, modDir, 'server.mjs'), 'utf8');
     const ctxStub = {
@@ -130,6 +136,13 @@ async function caseLive2dNativeList(c) {
             res.writeHead(status, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(obj));
         },
+        // 插件走宿主 ctx.fs 访问文件系统（当前插件契约）；旧版插件走注入的 readdir/stat。
+        // 两条都提供：本地装的插件版本不该决定这个用例跑不跑得动（mods/ 不入库、版本各自漂移）。
+        fs: {
+            readdir: (p) => readdir(p, { withFileTypes: true }),
+            stat: (p) => stat(p),
+            readFile: (p) => readFileSync(p, 'utf8')
+        }
     };
     const server = new Function('readdir', 'stat', 'path', 'MODELS_DIR', 'ctx', `
         ${extractFnFrom(serveSrc, 'collectModelFiles', 'live2d-models/server.mjs')}
@@ -653,11 +666,11 @@ async function caseTheme(c) {
         // 窄屏块里必须显式放开（规则在 settings.css，故用 readHtmlAndStyles 取全文）。
         const settingsCss = readHtmlAndStyles();
         c.ok(/\.ext-mobile-tabs \.ext-nav-label\s*\{[^}]*opacity:\s*1/.test(settingsCss),
-            '★★ 窄屏分类胶囊的 label 必须显式可见（否则金底无字，见第 75 周期）');
+            '★★ 窄屏分类胶囊的 label 必须显式可见（否则金底无字，见变更史归档第 75 周期）');
 
         // WebView 合成器对主题切换的重绘失效（computed 已换、屏幕残留旧帧）：applyDarkMode
         // 的 mutate 内必须做一次"body 移出布局再放回"的整树光栅化强制 —— 删了它，深转浅
-        // 在手机上会"像没切成功"（真机 WebView 110 实测，见开发文档第 73 周期）。
+        // 在手机上会"像没切成功"（真机 WebView 110 实测，见开发文档-变更史归档.md 第 73 周期）。
         c.ok(/function forceRepaintAfterThemeChange/.test(clearSrc) && /forceRepaintAfterThemeChange\(\);/.test(clearSrc),
             '★★ 主题切换后强制整树重新光栅化（WebView 重绘失效的绕过）');
         const paintFn = clearSrc.slice(clearSrc.indexOf('function forceRepaintAfterThemeChange'));

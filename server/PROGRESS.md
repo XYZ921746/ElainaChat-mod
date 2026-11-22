@@ -8,6 +8,221 @@
 
 ## 已完成
 
+### 2026-11-22 · 修「检测」按钮必报需要填写 Key（第 137 周期，用户实测报告第二处）
+
+- 点卡片「检测」必弹需要配置 API Key —— **第 121/122 周期协议网关迁移引入的回归**：
+  `testChatProviderBlock` 的草稿 Key 交给 `callChatAPI`，但 `providerKeyPayload(keyRef,
+  inlineKey, forceInline=false)` 在无 providerId 时不发 Key，服务端必回 APP_KEY_MISSING。
+  TTS/ASR 的测试按钮一直有 `forceInlineKey` 处理，只有 chat 测试路径漏了。
+- **修复**：`callChatAPI` 透传 `settings.forceInlineKey === true`；`testChatProviderBlock`
+  草稿带 `providerId` 与 `forceInlineKey: true`。两条路实测都通：草框有值 → Key 直发；
+  草框为空（保存过之后回来）→ keyRef 回退服务端密钥表。
+- 验证：浏览器实测两种形态都「对话连接正常」；`check-chat` 新增 2 条断言（174/0）；
+  `npm run check` 2610/0；`go test -count=1 ./...` 全绿。
+
+### 2026-11-22 · 修「有 Key 却报需要填写 Key」（第 136 周期，用户实测报告）
+
+- 用户报告：配置了 Key 仍提示「需要填写 Key」。浏览器实测复现确认**前端请求构造缺陷**：
+  默认模型对失效（删默认供应商留空对 / 添加时没勾"设为默认"）→ `activeChatSettings`
+  回落原始 settings → keyRef 空 → 服务端正确回 400（服务端三条路径均验证正确）。
+- **修复**：`callChatAPI` 发送前预检 —— providerId 与 inline Key 都空时本地抛
+  `DEFAULT_MODEL_NOT_SET`（chatProviderKeys 有 Key，指引选默认）或 `NO_CHAT_PROVIDER`
+  （完全没配），不再发出注定失败的请求误导用户。展示分支同步。
+- 验证：浏览器实测负路径弹窗变为「还没选默认模型」+ 指引、正路径不受影响；
+  `check-chat` 新增 6 条断言（172/0）；`npm run check` 2608/0；`go test -count=1` 全绿。
+
+### 2026-11-22 · 4xx 访问日志注记语义码（第 135 周期）
+
+- D24 让响应带上了 `code`，但访问日志里所有 4xx 都是一句 "request failed"。
+  现在 `logWriter.SetLogNote`（note 机制的通用化）让失败写出口把码注记到日志行：
+  `writeProviderFailure` 带 `code=…`、`writeKeyUnresolved` 带 `keyUnresolved`、
+  `writeJSONCookies` 对 4xx/5xx 且含 `code` 键的响应自动注记（覆盖全部 httpapi 端点）。
+- 真实服务验证（落盘文件核对）：`400 code=APP_KEY_MISSING` / `403 code=AGENT_DELETE_FORBIDDEN`
+  / `403 code=AGENT_DISABLED` / `502 code=UPSTREAM_UNAVAILABLE` —— 同类 4xx/5xx 不再同貌。
+  200 + ok:false 的 models 失败按设计不进访问日志（快 200 不记），明细在 `[Models]` 行与响应体。
+- 验证：`go test -count=1 ./...` 全绿；`npm run check` 2603/0。
+
+### 2026-11-22 · 全面测试 + 日志补正 + 实测修层叠缺陷（第 134 周期）
+
+- **链路测试**：真实服务（独立端口）+ 本地假上游，13 条路径逐条过 —— chat/models/asr/tts
+  的错误码与证据字段、market 自定义源与回落、agent/browser/delete 的语义码、
+  `/api/plugins` 的 `serverRoutes.failed[].code`、memory 探针。全部符合预期，日志无意外 ERROR。
+- **日志补正**：`market` / `announcements` 此前零日志（后台预拉取失败服务端沉默），
+  各接 `logx.Logger`：逐源失败留痕、成功带源与条数。真实服务验证三条日志输出符合预期。
+- **实测修复**：欢迎向导 z=1200 被设置页 100001 盖住（全新档案直达 /settings 时确认按钮
+  点不到）→ 提到 100005，浏览器 hit-test 验证。存量缺陷。
+- **前端死代码收尾**：删最后 3 个零引用函数，复扫归零；清 `check-chat` 沙箱 3 处残留。
+- 验证：`go test -count=1 ./...` 全绿；`npm run check` 2603/0。
+
+### 2026-11-22 · 连接点对账 + 前端死代码清零（第 133 周期）
+
+- 服务端 69 条端点逐条与前端调用对账：除 `/api/agent/activity` 外全部有消费方，
+  其余"没字面量"的端点都是动态拼接（`API_BASE + path` 等），不是死端点。
+- 兼容分支盘点：全库仅 `vectors.go` 两处"旧客户端不传 buildId"——浏览器缓存旧页 + 服务端
+  重启是真实场景，保留；前端"旧服务端没有 begin"回退由 `check-data` 钉着。
+- 删最后 3 个零引用前端函数（`chatModelBindingValue` / `clearStoredApiSecrets` /
+  `describeModelBinding`），复扫归零；清 `check-chat` 沙箱对已删函数的 3 处残留。
+- 核实后不动：`/api/relay` 链路（`relayRequest` / `getJsonFromDevice`）——协议自动探测
+  要按候选 URL × 认证头组合逐个试 `/models`，`/api/provider/models` 覆盖不了该场景。
+- 验证：`npm run check` 2603/0；`go test -count=1 ./...` 全绿。
+
+### 2026-11-22 · 钉死并发假红 + 插件失败码接线（第 132 周期）
+
+- **假红根因**（取自失败栈，非猜测）：`EPERM ... at rmSync` —— Windows 上服务端进程刚 kill
+  还没退出，日志与临时 socket 仍占用目录，`rmSync({force:true})` 照样抛（force 只忽略"不存在"）。
+  用例内外两处清理都抛 → 同一失败记两次。
+- **修法**：`check-harness` 新增 `cleanupDir()`（吞清理异常，不把断言已跑完的用例判失败）；
+  `caseLANShare` 两处先 `await srv.stopped()`；`caseSecurityHardening` 两处裸 `rmSync` 也换掉。
+- **插件失败码接线**：`serverRoutes.failed[]` 补 `code`；`plugins.js` 读 `serverRoutes`
+  （`failed` / `needsRestart`）与 `installResults`，按码出措辞。此前服务端插件装载失败只落日志，
+  用户启用后接口 404 而界面无提示（违背 D20「说清楚」）。
+- **核实后不动**：`/api/agent/activity` 仓库内无任何消费者，端点保留（仓库外插件可能用）。
+- 验证：`npm run check` 连跑 3 次全绿（2602/0，此前 6 次红 3 次）；`go test ./...` 全绿。
+
+### 2026-11-22 · 前后端分工写成可判定规则（第 131 周期）
+
+- `AGENTS.md` 新增 **D24**：失败原因由后端判定（发语义 `code`）、展示措辞由前端决定。
+  判定栏三条可机检：后端不得写 `设置 →` 导航文案（例外仅模型说明 / 服务端登录页 / 插件作者错误）；
+  面向用户的错误响应必须带 `code`；前端必须保持「`payload.code` 优先」且代理出口不丢 `payload`。
+  同步表 A28、`check-frontend` 新增「前后端错误边界（D24）」用例（扫描全 `server/internal`）。
+- 抽 `web/js/request-json.js`：`createRequestAbort` / `fetchWithTimeout` / `requestJson` 成为
+  同源请求唯一实现。此前 `fetchWithTimeout` 定义在 `asr.js` 却被 `core-relay.js` / `core.js` 调用。
+- 商店索引上移 `internal/market` + `GET /api/market/index`（多源兜底 / UA / 10 分钟缓存 /
+  失败沿用上次成功 / 后台预热；自定义源不进共享缓存）。前端 `mod-market.js` 删掉 4 个 CDN 直连。
+- 插件装载/安装/agent/browser 错误补码（表 A28）。
+- 验证：`go test ./...` 全绿（market 新增 6 用例）；`npm run check` 2589 通过 / 0 失败。
+- **未闭环**：`PLUGIN_NOT_ENABLED` / `PLUGIN_ALREADY_INSTALLED` / `/api/agent/activity` 的
+  `AGENT_DISABLED` 码已下发但页面尚未消费。
+
+### 2026-11-21 · 模型列表失败改回「码 + 证据」（第 130 周期）
+
+- `modelsFailureMessage`（拼多行中文排错文案）→ `modelsFailureOf`，返回码 + 证据
+  （`code` / `url` / `snippet` / `hintedUrl` / `upstream`）；文案移到 `web/js/models.js` 的
+  `modelListFailureText`。五个码：`MODELS_KEY_MISSING` / `MODELS_HTML_RESPONSE` /
+  `MODELS_NOT_JSON` / `MODELS_EMPTY_LIST` / `MODELS_UPSTREAM_STATUS`。
+- 清 `core-chat.js` 五个零引用函数（思考参数映射三件套 + `getChatBaseUrl` + `isDeepSeekOfficial`）：
+  第 121 周期协议上移后的壳，此前只被 `check-stream` 当测试对象养着。`check-stream` 改为断言 Go 侧。
+- 核实后保留：`/api/memory/timeline`、`/api/memory/items/ids`（`TestMemoryItemsHTTPRoundTrip` 是契约）；
+  前端向量桶 begin/upsert/commit（远端失败会置 `unavailable`，与 rebuild 不并存写）。
+- 验证：`models_test.go` 三个用例改为断言码与证据字段；`check-chat` 加 5 条断言；`check-stream` 181/0。
+
+### 2026-11-21 · 错误信封补 `code`（第 129 周期）
+
+- `writeProviderFailure` 增加 `code` 参数，47 个调用点归类为 8 个语义码（表 A26）；
+  上游原样透传的失败不带 code —— 后端不确定的事不编码。
+- 前端 `providerProxyError` / `asBytes` 失败分支补传 `payload`（此前 code 在这两处丢失）；
+  `getClientErrorPresentation` 补 4 个新码的展示分支。
+- 修回归：迁移后「没填 Key」被 400 归类成 `BAD_REQUEST`，用户看到「请求内容有误」；
+  现在命中 `APP_KEY_MISSING`，标题回到「需要填写 Key」。
+- 验证：`TestChatMissingKey` 加 code 断言 + 新增 `TestChatUpstreamFailureCarriesNoCode`；
+  `check-chat` 新增 20 条契约断言。
+
+### 2026-11-21 · 撤回三项过度迁移（第 128 周期）
+
+- 删除 `plugin/market.go` + `/api/plugins/market-compare`、`agent/loop.go` + `/api/agent/loop-step`；
+  前端恢复本地判定（`market-utils.js` 版本比较/更新清单/依赖排序、`agent-continue.js` 通道与熔断判据）。
+  理由：纯函数微秒级、且 loop-step 每步都要调一次，换来的是延迟与双份实现。
+- `/api/memory/index/rebuild` 请求体去掉 `conversations`，改由 `loadConversationsForIndex` 从 store 读。
+- 验证：真实服务种入会话后仅凭 fingerprint 重建，`total=2 embedded=2`，上游收到 1 次 2 条请求；全量 `npm run check` 2564/0。
+
+### 2026-11-21 · Agent 续跑决策上移（第 127 周期，M7）
+
+- `agent/loop.go` 的 `DecideNextStep`：熔断（无进展 / 催办超限）、催办计数、通道选择（工具/标签）、完成判定；
+  `POST /api/agent/loop-step`。执行体仍留在 WebView（插件工具、手机操作）。
+- 前端先取决策再执行，服务不可用时回退本地判据（与 Go 逐条一致）。
+- 验证：loop_test 6 用例；真实端点 6 场景实测一致；全量 `npm run check` 2564/0。
+
+### 2026-11-21 · 记忆向量索引重建编排上移（第 126 周期，M6）
+
+- `memoryindex/corpus.go`（语料构建 + `QuantizeInt8`，id 与前端逐字同口径）与 `rebuild.go`
+  （增量 diff → 分批嵌入 → upsert/delete → commit；ready 桶复用自身 buildId；维度变化整桶重建）。
+- `relay.Embed` 后台嵌入出口（无 ResponseWriter）；`POST /api/memory/index/rebuild`（10 分钟超时）。
+- 前端 `ensureMemoryVectorIndex` 优先走远端重建，本地 Store 路径保留（无服务 / 关键词兜底）。
+- 验证：rebuild_test 8 用例；真实端到端「首次 2 → 复用 0 → 增量 1」，上游调用次数吻合。
+
+### 2026-11-21 · 插件版本判定与依赖排序上移（第 125 周期）
+
+- `plugin/market.go`：版本比较（semver + 预发布）、`UpdateCandidates`、`SortUpdateFirstDeps`（依赖先行、成环不死循环）；
+  `POST /api/plugins/market-compare`。页面删掉同名实现（market-utils 218 → 135 行）。
+- 理由：一键更新用商店版本覆盖本地（覆盖安装先删目录），判错方向即数据丢失；判定收进服务端可被 go test 固定。
+- 验证：market_test 5 用例、check-mod 新增 5 断言；全量 `npm run check` 2547/0。
+
+### 2026-11-21 · 版本比较上移 + 插件包服务端下载（第 124 周期）
+
+- `updatecheck.CompareVersions` / `BuildSummary`：版本比较（含预发布逐段）、资产分组与 hasUpdate 在服务端；
+  `/api/app/update` 增发 `summary`，前端删掉本地实现与 GitHub 直连分支。
+- `relay.DownloadPackage` + `POST /api/plugins/fetch-install`：镜像回退、zip EOCD 检查、200MB 上限、
+  仅本机且只收 https；前端 `download.js`（271 行）删除，市场只发包地址。
+- 验证：updatecheck 4 用例、relay/download 6 用例、check-mod 新用例；全量 `npm run check` 2534/0。
+
+### 2026-11-21 · 公告上移 Go + APK 密钥同步（第 123 周期）
+
+- `internal/announcements` + `GET /api/announcements`：多源兜底、UA、10 分钟缓存、后台预热、服务端归一化；
+  拉取失败沿用上次成功结果（面板不空白）。前端只发一次同源请求；有效期与已读仍在页面。
+- `store.SecretOverlay` + `GET/POST /api/secrets`：APK 的 Keystore 在启动/保存后同步到服务端内存覆盖层，
+  代理按 keyRef 取值；不落盘。`providerKeyPayload` 不再按平台决定带 inline key。
+- 验证：announcements 9 用例、secret_overlay 4 用例；真实服务冒烟（409 → 同步 → keyRef 调通）。
+
+### 2026-11-21 · 出口退役：前端协议层清零（第 122 周期）
+
+- 删除 `web/js/chat-providers.js`、`web/js/chat-stream.js`、`core-relay.js` 的 `requestChatJson`/`streamJsonFromDevice`、
+  `core.js` 的 `window.ChatDeps`。前端不再持有对话协议实现，对话只走 `POST /api/provider/chat`。
+- 补齐 Go 侧能力：流式空闲超时（`idleReader`）、思考模式 300s 超时、`toolsSkipped` 如实上报。
+- 保留 `postJsonFromDevice` 等出口（搜索 / 语音 / 嵌入 / 重排 / 模型列表仍用）。
+- 验证：`npm run check` 2513/0；`go test ./...` 全绿；真实 UI 端到端复验通过。
+
+### 2026-11-21 · 对话网关 M5b+M5c（第 121 周期）
+
+- `POST /api/provider/chat`：三协议（openai-compatible / anthropic / openai-responses）的端点、认证头、请求体、
+  消息转换与思考字段都在 `chat.go`；`chat_stream.go` 读上游 SSE 并回统一帧 `{type: delta|toolcall|done|error}`，
+  末帧 `final` 带整段结果；上游非 SSE 时只回一帧 `done`+`final`。
+- 400 点名参数剥离重试（tools/thinking/reasoning_effort/temperature/top_p），按「地址|参数」记忆。
+- 前端 `callChatAPI` 改发语义请求；页面侧协议解析与流式解析保留但不在主链路上。
+- 验证：go test（三协议/流式/回退/错误/工具）；真实服务冒烟通过；`check-chat` 改为语义请求断言。
+
+### 2026-11-21 · 模型列表请求上移 Go（第 120 周期，协议网关第一阶段）
+
+- `POST /api/provider/models`：认证头降级（Anthropic x-api-key → Bearer，仅 401/403/404 重试）、
+  响应解析与四类排错文案（空 Key 401 / HTML / 非 JSON / data 为空）进 Go；端点规则仍由前端算，
+  保证与对话地址同源。凭据走 keyRef 或 inline（草稿）。
+- 前端 `fetchModelList` 改为代理调用，三个调用点分别传 `providerId` / `forceInline`。
+- 验证：`models_test.go` 覆盖网络行为；`check-chat` 改为代理形状断言；全量以 `npm run check` 为准。
+
+### 2026-11-21 · 服务商代理 Key 收敛（第 119 周期）
+
+- `store.SecretForRef` + `relay.SetSecretResolver`：代理按 `keyRef`（`provider:<id>` / `setting:<name>`）从密钥表取凭据；
+  五个代理端点统一 `resolveKey`：inline key 优先（APK 的 Keystore / 测试按钮草稿），缺失才读密钥表。
+- 前端 `core-relay.js` 新增 `providerKeyPayload`：Web 只发 keyRef，`__nodeBase` 存在或 forceInline 时才带请求体 key。
+- 验证：go test（解析/优先级/400/坏表）；check-data 新增断言；真实服务冒烟仅凭 keyRef 调通嵌入代理。
+
+### 2026-11-21 · 嵌入 / 重排序代理上移 Go（第 118 周期）
+
+- `internal/relay/embed.go`：新增 `POST /api/provider/embeddings|rerank`，服务端负责端点拼接、请求体与响应归一
+  （嵌入 `{embeddings, dims}`；重排按分数降序的 `{index, relevanceScore}`），复用 `fetchProvider` / SSRF / 错误信封。
+- 前端 `model-api.js` 远程分支改经 `postProviderProxy`；对话模型兜底与本地校验不变。
+- 验证：go test（形状/排序/过滤/空结果/错误透传/校验）；check-data 新增代理断言；全量以 `npm run check` 为准。
+
+### 2026-11-21 · 后端掉线感知（第 117 周期）
+
+- 前端 `server-health.js`：8s 探针 `/api/server-info`，连续 3 次失败整页切到「后端服务器异常」失败视图；
+  「查看详细」展示掉线前缓存的最后 10 分钟服务端日志（15s 增量拉 `/api/logs/tail`，页面内存 ≤400 条），
+  「重新加载」刷新网页（模块标志 + 按钮禁用防连点）。
+- 恢复自动隐藏并广播 `elaina:backend-revived`：APK 转发层复位 `nodeDown` 并重探插件路由；桌面无监听者。
+- 服务端 `/api/server-info` 成功请求进入日志静默名单（探针不刷内存缓冲）；`modal.js` 支持 `plain` 纯文本正文。
+- 验证：check-log 新增「后端掉线失败页与日志缓存」用例通过；全量以 `npm run check` 输出为准。
+
+### 2026-11-21 · 前端计算与协议上移 Go（第 116 周期）
+
+- 向量召回：`memoryindex.Search` + `POST /api/memory/index/search`（int8 余弦，公式与前端同口径），页面只发查询向量与 topK；
+  前端调用失败回退桶内本地算分（file:// 模式与旧服务端不受影响）。
+- 设置归一：`store/settings_normalize.go` 移植 `loadSettings` 的纯归一，在 `MigrateIfNeeded` 与手机旧 Store 导入后各跑一次
+  （幂等、未知键保留、有变化才落盘）；老单键 `tavilyApiKey` 直接转进密钥表。前端 loadSettings 与四个结构性迁移原样保留。
+- 服务商代理：`internal/relay` 新增 `/api/provider/search|tts|asr`（Tavily / 自定义源、四家 TTS、两种 ASR；TTS 回二进制音频），
+  `resolveTarget` 与 `/api/relay` 共用 SSRF 口径；前端 `core-relay.js` 新增代理调用层，`NODE_FIXED_PREFIXES` 增加 `/api/provider/`。
+- 兼容：数据格式零变化；凭据随请求体传入、服务端只用不落盘；无本机服务时联网搜索 / 云端语音不可用（正常模式都有内嵌服务）。
+- 验证：`go test ./...` 全绿；check-browser / check-chat / check-stream / check-data / check-security / check-agent 通过；
+  全量以 `npm run check` 输出为准。
+
 ### 2026-11-11 · 访问密码改存 config.json
 
 - 界面改密后新密码明文写入 `data/config.json` 的 `password` 字段并删除旧密码文件（auth.json / web/.local-auth.json）；启动时 config 密码权威派生哈希、不再重建 auth.json。
@@ -81,7 +296,7 @@
   manifest 能力分别为 `route-register,exec` 与 `route-register,static-read,fs-read,fs-write,zip`
 - 验证：`node scripts/check-mod.mjs` 399 通过 / 0 失败；`go test ./...` 全绿；
   真实服务里 `/api/live2d/models`、`/live2d/vendor/*`、zip 上传 / 重命名 / 删除均通过
-- 文档：`开发文档.md` 表 A23 与第 24 周期变更史已同步
+- 文档：`开发文档.md` 表 A23 与 `开发文档-变更史归档.md` 第 24 周期变更史已同步
 
 **注意**：`mods/` 不入库（见 `.gitignore` 与 `.aiinclude`），这两个内置插件的改动要同步到插件仓库
 （XYZ921746/web），否则发行版里仍是旧写法。
@@ -162,6 +377,10 @@
 ## 下一个
 
 - 内置插件源码在插件仓库（XYZ921746/web），`mods/` 不入库；修改 `mods/*/server.mjs` 时要同步过去。
+- AI 协议网关化（M5）：relay 从透明管道升级为协议感知网关（SSE 解析、参数兼容重试、Key 服务端存储），
+  搬完 `core-relay.js` 的三级出口与 `chat-providers.js` / `chat-stream.js` 的协议层。先写设计说明再动。
+- embedding / rerank 代理：与 `/api/provider/*` 同形状的端点；届时记忆查询向量也可随之上移。
+- Agent 主循环：评估「Go 编排 + 浏览器回调执行 mod 工具」的双循环方案，前置条件是协议网关先落地。
 
 ## 待确认
 

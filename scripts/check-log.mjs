@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import vm from 'node:vm';
 import { readFileSync, readdirSync, mkdtempSync, rmSync, statSync, existsSync, copyFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -331,7 +332,9 @@ async function caseLogFormat(c) {
             })).json();
             c.ok(patched.ok && patched.level === 'DEBUG', 'POST 接受 AstrBot 短名 DBUG 并归一成 DEBUG');
 
-            await fetch(`http://127.0.0.1:${port}/api/server-info`).catch(() => {});
+            // 用 /api/auth/status 触发一条普通访问日志：/api/server-info 被掉线探针高频调用，
+            // 成功请求已静默（否则内存缓冲会被探针回音刷满），不能再拿它验证级别切换。
+            await fetch(`http://127.0.0.1:${port}/api/auth/status`).catch(() => {});
             const off = await (await fetch(settingsUrl, {
                 method: 'POST', headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ trace: false }),
@@ -351,8 +354,8 @@ async function caseLogFormat(c) {
             await wait(200);
 
             const text = readNewestMainLog();
-            const hits = (text.match(/server-info/g) || []).length;
-            c.ok(hits === 1, '改级别后新产生的 INFO 才落盘（改之前那条没有）', `实际出现 ${hits} 次`);
+            const hits = (text.match(/auth\/status/g) || []).length;
+            c.ok(hits === 1, '改级别后新产生的访问日志才落盘（改之前那条没有）', `实际出现 ${hits} 次`);
             c.ok(/\[CRIT\]/.test(out()) === false, '本次没有 CRITICAL（不该凭空造出 CRITICAL）');
         }
 
@@ -795,6 +798,151 @@ console.log('\n=== 落盘格式端到端：真实服务 + 真实落盘日志 ===
     }
 }
 
+// 后端掉线横幅：探针 / 日志回看 / 重载。掉线后 /api/logs/tail 随进程消失（缓冲在内存里），
+// 所以「查看详细」只能展示页面在掉线前缓存的日志 —— 缓存裁剪与报告格式是纯函数，脱网跑。
+async function caseServerHealth(c) {
+    const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+    const health = read('web/js/server-health.js');
+    const html = read('web/index.html');
+    const nativeMod = read('web/js/core-native-mod.js');
+    const modal = read('web/js/modal.js');
+    const serverGo = read('server/internal/httpapi/server.go');
+
+    c.ok(/id="serverOfflinePage"/.test(html) && /id="serverOfflineDetailBtn"/.test(html) && /id="serverOfflineReloadBtn"/.test(html),
+        '★ 整页失败视图与两个操作按钮在页面骨架里');
+    c.ok(/serverOfflinePage/.test(health) && /classList\.add\('flex'\)/.test(health),
+        '掉线后整页切到失败视图（不是原页面顶部挂横幅）');
+    c.ok(!/serverOfflineBar/.test(html) && !/serverOfflineBar/.test(health),
+        '原页面不再保留横幅容器');
+    c.ok(/<script defer src="\/js\/server-health\.js"><\/script>/.test(html), 'index.html 引入 server-health.js');
+    c.ok(html.indexOf('/js/server-health.js') < html.indexOf('/js/init.js'),
+        '监控脚本在 init.js 之前加载（init 启动它）');
+    c.ok(/\/api\/server-info/.test(health) && /\/api\/logs\/tail/.test(health),
+        '探针用鉴权前的 /api/server-info，日志缓存用 /api/logs/tail');
+    c.ok(/sinceSeq/.test(health), '★ 日志增量带 sinceSeq（同毫秒不重不漏）');
+    c.ok(/SERVER_HEALTH_FAIL_THRESHOLD = 2/.test(health), '★ 连续 2 次失败判定掉线（单次抖动不误报）');
+    c.ok(/SERVER_HEALTH_RETRY_MS = 500/.test(health) && /SERVER_HEALTH_PROBE_MS = 2000/.test(health)
+        && /SERVER_HEALTH_PROBE_TIMEOUT_MS = 2500/.test(health),
+        '失败后 0.5 秒快查、2 秒巡检：死进程前台典型 1~3.5 秒出失败页');
+    c.ok(/elaina:backend-suspect/.test(read('web/js/store.js'))
+        && /eventSource\.onerror/.test(read('web/js/store.js')),
+        '★ SSE 断流立即触发核实（不必等下一个探针周期）');
+    c.ok(/elaina:backend-suspect/.test(health) && /elaina:backend-suspect/.test(read('web/js/store.js')),
+        '★ Web 保存失败广播 backend-suspect，探针立即核实（不等定时周期）');
+    c.ok(/查看详细/.test(read('web/js/log-viewer.js')),
+        '设置页日志不可用时指引到横幅的「查看详细」（掉线后原查看器没有数据源）');
+    c.ok(!/LogViewer\.isVisible/.test(health), '日志缓存不因查看器可见而暂停（刚看过日志也不会缺缓存）');
+    c.ok(/serverReloading/.test(health) && /disabled = true/.test(health),
+        '重载按钮防连点（模块标志 + 禁用）');
+    c.ok(/location\.reload\(\)/.test(health), '重新加载就是刷新网页');
+    c.ok(/elaina:backend-revived/.test(health) && /elaina:backend-revived/.test(nativeMod),
+        '★ 恢复广播与 APK 转发层监听成对');
+    c.ok(/nodeDown = false/.test(nativeMod),
+        'APK 恢复后复位转发停用（否则失败页消失但请求仍不走内嵌服务）');
+    c.ok(!/localStorage/.test(health) && !/Store\.(get|set|remove)Item/.test(health),
+        '不新增 localStorage / Store 键（失败页状态不持久化）');
+    c.ok(/plain = false/.test(modal) && /customModalMessage\.textContent = message/.test(modal),
+        '★ 弹窗支持纯文本正文（日志里的 [tag] / 反引号不被 Markdown 改写）');
+    c.ok(serverGo.includes('/api/server-info'),
+        '服务端把探针的成功请求静默（不刷内存日志缓冲）');
+
+    // 装整个模块进沙箱：顶层只注册监听器，不启动定时器/网络。
+    const sandbox = {
+        window: { addEventListener() {}, __nodeBase: '' },
+        document: { addEventListener() {}, hidden: false, getElementById() { return null; } },
+        location: { protocol: 'http:' },
+        URLSearchParams,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        CustomEvent: class { constructor(type) { this.type = type; } },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(health, sandbox, { filename: 'server-health.js' });
+    const api = sandbox.window.ServerHealth._test;
+
+    const now = Date.now();
+    const entries = [
+        { ts: now - 60_000, seq: 1, level: 'INFO', tag: 'HTTP', message: 'ok' },
+        { ts: now - 30_000, seq: 2, level: 'ERROR', tag: 'Store', message: 'boom' },
+        { ts: now - 11 * 60_000, seq: 3, level: 'INFO', tag: 'Old', message: 'too old' },
+    ];
+    const pruned = api.pruneServerLogEntries(entries, now);
+    c.ok(pruned.length === 2 && !pruned.some((e) => e.message === 'too old'), '★ 缓存按 10 分钟窗口裁剪');
+    const many = Array.from({ length: 450 }, (_, i) => ({ ts: now - i, seq: i, level: 'INFO', tag: 'T', message: 'm' + i }));
+    c.ok(api.pruneServerLogEntries(many, now).length === 400, '缓存条数上限 400');
+
+    const report = api.buildServerOfflineReportText(entries, now - 5000, now - 10000, now);
+    c.ok(report.includes('断线时间：') && report.includes('最后成功连接：')
+        && report.includes('服务端日志（最近 10 分钟，共 2 条）'),
+        '★ 报告含断线时间、最后连接时间与缓存条数');
+    c.ok(/\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[Store\] ERRO boom/.test(report), '日志行格式与级别短码');
+    const empty = api.buildServerOfflineReportText([], now - 5000, 0, now);
+    c.ok(empty.includes('没有缓存到服务端日志'), '★ 无缓存时明确说明，不显示空列表');
+
+    const long = api.buildServerOfflineReportText(
+        [{ ts: now, seq: 1, level: 'INFO', tag: 'T', message: 'x'.repeat(5000) }], now, now, now);
+    c.ok(long.includes('x'.repeat(500)) && !long.includes('x'.repeat(501)), '单条日志截断到 500 字');
+    const huge = Array.from({ length: 300 }, (_, i) => (
+        { ts: now - i, seq: i, level: 'INFO', tag: 'T', message: 'y'.repeat(500) }
+    ));
+    const hugeReport = api.buildServerOfflineReportText(huge, now, now, now);
+    c.ok(hugeReport.length <= 20000 + 20 && hugeReport.includes('报告过长，已截断'),
+        '总量截断到 2 万字（弹窗不卡顿）', String(hugeReport.length));
+
+    c.ok(api.probeTarget() === '/api/server-info', '桌面用同源相对地址探测');
+    sandbox.window.__nodeBase = 'http://127.0.0.1:9';
+    c.ok(api.probeTarget() === 'http://127.0.0.1:9/api/server-info',
+        '★ APK 用 __nodeBase 绝对地址（绕过被停用的转发层）');
+    sandbox.location.protocol = 'file:';
+    c.ok(api.supported() === false, 'file:// 不启用监控（本来就没有后端，别报异常）');
+}
+
+// 公告：拉取与归一化在 Go（internal/announcements），页面只发一次同源请求。
+// 之前是浏览器直连 GitHub Pages/jsDelivr，国内被墙时 2.5 秒超时即静默放弃。
+async function caseAnnouncements(c) {
+    const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+    const ann = read('web/js/announcements.js');
+    const goSvc = read('server/internal/announcements/announcements.go');
+    const nativeMod = read('web/js/core-native-mod.js');
+    const serverGo = read('server/internal/httpapi/server.go');
+
+    c.ok(/fetch\('\/api\/announcements'/.test(ann), '★ 前端从 /api/announcements 拉公告');
+    c.ok(!/xyz921746\.github\.io[^']*announcements/.test(ann.replace(/const ANNOUNCE_BUILTIN_SOURCES[\s\S]*?\];/, '')),
+        '★ 页面不再直连公告源（源地址只留在服务端）');
+    c.ok(/normalizeAnnouncements/.test(ann) && /isAnnounceActive/.test(ann),
+        '归一化与有效期过滤仍在页面（已读是用户数据）');
+    c.ok(/'\/api\/announcements'/.test(nativeMod), '★ APK 转发清单含 /api/announcements');
+
+    c.ok(/case pathname == "\/api\/announcements"/.test(serverGo), '路由已注册');
+    c.ok(/func \(s \*Service\) Get/.test(goSvc), '服务端提供带缓存的结果');
+    c.ok(/func Normalize/.test(goSvc), '归一化在服务端');
+    c.ok(/StartBackground/.test(goSvc) && /StartAnnouncements/.test(serverGo),
+        '★ 后台定时拉取（缓存预热）');
+    c.ok(/lastErr/.test(goSvc) && /builtinSources/.test(goSvc), '多源兜底');
+    c.ok(/s\.cached != nil/.test(goSvc), '★ 拉取失败时沿用上次成功结果');
+    c.ok(/User-Agent/.test(goSvc), '带 User-Agent');
+
+    // 沙箱跑归一化与有效期（纯函数，脱网）。
+    const sandbox = { Store: { getItem: () => '[]', setItem: () => {} }, state: { settings: {} }, window: {} };
+    vm.createContext(sandbox);
+    vm.runInContext(ann, sandbox, { filename: 'announcements.js' });
+    const normalize = sandbox.normalizeAnnouncements;
+    const active = sandbox.isAnnounceActive;
+    c.ok(typeof normalize === 'function' && typeof active === 'function', '页面侧纯函数可加载');
+    const items = normalize({ items: [
+        { id: 'a', title: 't', content: 'c', start: '2026-01-01', end: '2026-12-31' },
+        { id: '', title: 't', content: 'c' },
+        { id: 'b', title: 't', content: 'c', action: 'market' },
+    ] });
+    c.ok(items.length === 2, '缺 id 的条目被丢弃', String(items.length));
+    c.ok(items[1].action === 'market', 'action 只认 market');
+    c.ok(active({ start: '2026-01-01', end: '2026-12-31' }, '2026-06-01') === true, '有效期内为真');
+    c.ok(active({ start: '2026-07-01' }, '2026-06-01') === false, '未开始为假');
+    c.ok(active({ end: '2026-05-01' }, '2026-06-01') === false, '已结束为假');
+}
+
 // 按命令行参数过滤用例（便于只跑其中一段）
 const only = process.argv[2];
 const allCases = [
@@ -802,6 +950,8 @@ const allCases = [
     { name: '日志查看接口 /api/logs/tail', fn: caseLogTail },
     { name: '日志查看器', fn: caseLogViewer },
     { name: '落盘日志格式', fn: caseDiagnostics },
+    { name: '后端掉线失败页与日志缓存', fn: caseServerHealth },
+    { name: '公告服务 /api/announcements', fn: caseAnnouncements },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only)) : allCases;
 

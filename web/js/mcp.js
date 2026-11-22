@@ -27,7 +27,7 @@
         } catch { return 'strict'; }
     }
 
-    /** 拉一次工具清单（服务端按需启动进程；失败不抛，只把原因带回给界面）。⚠️ 必须用裸 fetch，不能用 postJsonFromDevice / getJsonFromDevice —— 那两个是"发给外部服务商"的出口，会把请求包进 /api/relay，让绝对路径的本机接口被拒，表现为一个 MCP 工具都注册不上。 */
+    /** 拉一次工具清单（服务端按需启动进程；失败不抛，只把原因带回给界面）。⚠️ 必须用裸 fetch，不能用 getJsonFromDevice —— 那是"发给外部服务商"的出口，会把请求包进 /api/relay，让绝对路径的本机接口被拒，表现为一个 MCP 工具都注册不上。 */
     async function fetchTools() {
         try {
             const res = await fetch('/api/mcp/tools?access=' + encodeURIComponent(accessNow()), { cache: 'no-store' });

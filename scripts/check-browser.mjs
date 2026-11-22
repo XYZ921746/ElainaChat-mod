@@ -152,9 +152,11 @@ async function caseWebSearch(c) {
         '标签分发认「搜索」并锚定开头');
 }
 
-// 6. 搜索服务商的请求体与响应解析（形状来自各家真实响应）
+// 6. 搜索服务商的展示元数据（请求构造与响应解析在服务端：internal/relay/search.go，
+//    行为用例在 go test；前端只保留设置页需要的元数据与端点解析）
 async function caseSearchProviders(c) {
     const src = readFileSync(path.join(ROOT, 'web', 'js', 'core-search.js'), 'utf8');
+    const agent = readFileSync(path.join(ROOT, 'web', 'js', 'agent-search.js'), 'utf8');
     const table = vm.runInContext(extractVariable(src, 'SEARCH_PROVIDERS') + '\n;SEARCH_PROVIDERS', makeVmSandbox({}));
     c.ok(table && Object.keys(table).length > 0, 'core.js 里有 SEARCH_PROVIDERS');
     const ids = Object.keys(table);
@@ -170,27 +172,23 @@ async function caseSearchProviders(c) {
     const dflt = (src.match(/const DEFAULT_SEARCH_PROVIDER = '([^']+)'/) || [])[1];
     c.ok(dflt === 'tavily', '★ 默认服务商是 Tavily（唯一内置的一家）', String(dflt));
 
-    // 每一条都要有完整的五件套，缺一件就会在运行时炸
+    // 设置页需要的元数据一件都不能少；请求构造已搬到服务端，前端清单不再持有 builder。
     const bad = [];
     for (const [id, def] of Object.entries(table)) {
-        for (const k of ['label', 'endpoint', 'buildBody', 'buildHeaders', 'parse']) {
+        for (const k of ['label', 'endpoint', 'maxResultsLimit', 'quotaHint', 'freeNote']) {
             if (!def[k]) bad.push(id + '.' + k);
         }
         const ep = typeof def.endpoint === 'function' ? 'https://x/' : String(def.endpoint || '');
         if (!/^https:\/\//.test(ep)) bad.push(id + '.endpoint 不是 https');
     }
-    c.ok(bad.length === 0, '每家都有 label / endpoint / buildBody / buildHeaders / parse', bad.join(', '));
+    c.ok(bad.length === 0, '每家都有 label / endpoint / maxResultsLimit / quotaHint / freeNote', bad.join(', '));
+    c.ok(!/buildBody|buildHeaders/.test(src), '★ 请求构造搬到服务端（前端清单不再持有 builder）');
 
-    const bodyOf = (id, q, o) => table[id].buildBody(q, o || { maxResults: 3, depth: 'basic' });
-    c.ok(JSON.stringify(bodyOf('tavily', 'x', { maxResults: 3, depth: 'advanced' }))
-        .includes('"search_depth":"advanced"'), 'tavily 请求体带 search_depth');
-    c.ok(bodyOf('tavily', 'x').max_results === 3, 'tavily 用 max_results');
-
-    const h = (id) => table[id].buildHeaders('KEY');
-    c.ok(h('tavily').Authorization === 'Bearer KEY', 'tavily 用 Authorization: Bearer');
-
-    const tavily = table.tavily.parse({ answer: 'A', results: [{ title: 'T', url: 'U', content: 'C' }] });
-    c.ok(tavily.answer === 'A' && tavily.items[0].title === 'T' && tavily.items[0].url === 'U', 'tavily 响应解析');
+    // 执行器经服务商代理发请求，自定义源的配置原样带上（服务端按同一套规则拼请求）。
+    c.ok(/postProviderProxy\('search'/.test(agent), '★ 搜索经服务端代理（/api/provider/search）');
+    c.ok(/provider: id/.test(agent) && /resultsPath: state\.settings\.searchCustomResultsPath/.test(agent),
+        '代理请求带服务商 id 与自定义源结果路径');
+    c.ok(!/postJsonFromDevice\(\s*endpoint/.test(agent), '前端不再直连搜索服务商');
 }
 
 // 7. 搜索失败的处置（额度用完算"这家用不了"，不算是查询写错了）
@@ -220,43 +218,21 @@ async function caseSearchFailure(c) {
     c.ok(/额度/.test(testFn), '测试失败时也解释额度问题');
 }
 
-// 7a. 自定义搜索源：宽松解析（不要求手写 JSONPath）
+// 7a. 自定义搜索源：宽松解析已搬到服务端（internal/relay/search.go）。
+// 前端只负责把用户配置原样送过去；各家返回形状的识别用例在 go test（TestLooseSearchPayload）。
 async function caseCustomSource(c) {
     const core = readFileSync(path.join(ROOT, 'web', 'js', 'core-search.js'), 'utf8');
-    // 装 core.js 的整个顶层函数环境 + SEARCH_PROVIDERS 常量：parseLooseSearchPayload 拆出 helper 也不用改
-    const searchSandbox = makeVmSandbox({});
-    vm.runInContext(
-        extractVariable(core, 'SEARCH_PROVIDERS') + '\n' + extractTopLevelFunctions(core),
-        searchSandbox,
-        { filename: 'core.js#search-env' },
-    );
-    const table = vm.runInContext('SEARCH_PROVIDERS', searchSandbox);
-    const loose = vm.runInContext('parseLooseSearchPayload', searchSandbox);
-
-    // 各家真实返回形状都要能认出来
-    const cases = [
-        ['tavily 形状', { answer: 'A', results: [{ title: 'T', url: 'U', content: 'C' }] }, 'T'],
-        ['serper 形状', { organic: [{ title: 'T', link: 'L', snippet: 'S' }] }, 'T'],
-        ['博查形状', { data: { webPages: { value: [{ name: 'N', url: 'U', summary: 'S' }] } } }, 'N'],
-        ['data.results 形状', { data: { results: [{ headline: 'H', href: 'X', excerpt: 'E' }] } }, 'H'],
-        ['hits 容器', { hits: [{ name: 'N', url: 'U', description: 'D' }] }, 'N'],
-        ['response.docs 容器', { response: { docs: [{ title: 'T', uri: 'U', body: 'B' }] } }, 'T'],
-    ];
-    for (const [name, payload, expectTitle] of cases) {
-        let got = null;
-        try { got = loose(payload, ''); } catch (e) { got = { items: [], err: String(e.message) }; }
-        c.ok(got.items.length === 1 && got.items[0].title === expectTitle,
-            '★ 能认出' + name, JSON.stringify(got).slice(0, 140));
+    const goSrc = readFileSync(path.join(ROOT, 'server', 'internal', 'relay', 'search.go'), 'utf8');
+    c.ok(!/parseLooseSearchPayload/.test(core), '★ 前端不再自带宽松解析（唯一实现在 Go）');
+    // 别名表是「自建搜索源也能用」的全部依据：字段名收敛在 Go 里，丢一个就有服务商认不出来。
+    for (const alias of ['sourceUrl', 'headline', 'subject', 'snippet', 'publishedDate', 'webPages', 'organic', 'documents']) {
+        c.ok(goSrc.includes(alias), '★ Go 解析器保留字段/容器别名：' + alias);
     }
-    c.ok(loose({ results: [{ title: 'T', link: 'L' }] }, '').items[0].url === 'L', '★ 网址字段认 link（不只 url）');
-    const byPath = loose({ a: { b: [{ title: 'X', url: 'Y' }] }, results: [{ title: 'WRONG', url: 'Z' }] }, 'a.b');
-    c.ok(byPath.items[0].title === 'X', '★ 填了结果路径就按它取（覆盖自动识别）');
-
-    for (const bad of [null, {}, { results: 'not-array' }, { results: [1, 2, 3] }]) {
-        let threw = null;
-        try { loose(bad, ''); } catch (e) { threw = e; }
-        c.ok(!threw, '畸形返回不抛：' + JSON.stringify(bad));
-    }
+    const agent = readFileSync(path.join(ROOT, 'web', 'js', 'agent-search.js'), 'utf8');
+    c.ok(/endpoint: id === 'custom' \? endpoint : ''/.test(agent), '自定义源端点随请求发给服务端');
+    c.ok(/auth: state\.settings\.searchCustomAuth/.test(agent) && /bodyTemplate: state\.settings\.searchCustomBody/.test(agent),
+        '自定义鉴权与请求体模板随请求发给服务端');
+    const table = vm.runInContext(extractVariable(core, 'SEARCH_PROVIDERS') + '\n;SEARCH_PROVIDERS', makeVmSandbox({}));
     c.ok(typeof table.custom.endpoint === 'function', 'custom 的端点由设置提供（函数）');
 }
 

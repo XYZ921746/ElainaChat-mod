@@ -1,12 +1,11 @@
 // 版本与更新（设置 → 高级）：从 GitHub 最新 Release 判断有没有新版本，并按运行形态给出对应安装包（手机版 APK / 桌面版 exe / 电脑版源码运行）；宿主自带的运维功能，不放插件里，只检测、不自动更新 —— 三端安装方式不同，静默替换的失败方式（锁文件、装到一半）比"手动点一下"危险得多。
-// 资产按扩展名分组、不按固定文件名认（发布时改名不该让用户下错包），组内多个包时每个包一个按钮、当前形态的那个标「（当前平台）」；数据来源两条路：有本机服务 → GET /api/app/update（服务端带 UA、十分钟缓存），安卓 APK → 经原生出口直接问 GitHub；平台判定留在 core.js 的适配段（AGENTS.md D5）：APK 形态只读 window.ElainaRuntime.isNativeShell，桌面形态由服务端 ELAINA_EDITION 经 server-info 告知。
+// 版本比较、资产分组与「该下哪个包」都在服务端（updatecheck.BuildSummary）：两端都走 GET /api/app/update，
+// 页面只渲染 summary；平台判定留在 core.js 的适配段（AGENTS.md D5）：APK 形态只读 window.ElainaRuntime.isNativeShell，桌面形态由服务端 ELAINA_EDITION 经 server-info 告知。
 (function () {
     'use strict';
 
     const REPO = 'XYZ921746/ElainaChat-mod';
-    const RELEASE_URL = 'https://api.github.com/repos/' + REPO + '/releases/latest';
     const RELEASE_PAGE = 'https://github.com/' + REPO + '/releases/latest';
-    const REQUEST_TIMEOUT_MS = 10000;
 
     /** 运行形态 → 界面名。电脑版 = 源码 / 浏览器；桌面版 = exe 壳。 */
     const EDITION_LABEL = {
@@ -20,163 +19,8 @@
         desktop: '桌面版安装包',
         source: '电脑版源码 zip',
     };
-    const GROUP_ORDER = ['apk', 'desktop', 'source'];
 
     // 纯函数（无 DOM / 无网络，检查脚本直接断言）
-
-    /** 标记调试 / 模拟器专用的包：正常发布里不该让一般用户看到。 */
-    function isDebugName(name) {
-        return /debug|x86|emulator/.test(String(name || '').toLowerCase());
-    }
-
-    /** 把 v2.0.1 / 2.0.1-rc.1 解析成可比较的段；解析不了返回 null。 */
-    function parseVersion(raw) {
-        const text = String(raw == null ? '' : raw).trim().replace(/^v/i, '');
-        let m = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$/.exec(text);
-        if (!m) {
-            // 发布者可能写成 release-2.1.0 / ElainaChat_v2.1.0：再从里面抽第一段数字版本 —— 宁可抽到数字就当版本，也比"Tag 改了个前缀就永远看不到更新"强。
-            const loose = /(?:^|[^0-9])(\d+(?:\.\d+)+)(?:-([0-9A-Za-z.-]+))?/.exec(text);
-            if (!loose) return null;
-            m = loose;
-        }
-        return { nums: m[1].split('.').map(function (n) { return Number(n); }), pre: m[2] || '' };
-    }
-
-    /** 版本比较：a>b 返回 1，a<b 返回 -1，相等 0；任一边解析不了返回 null。 */
-    function compareVersions(a, b) {
-        const x = parseVersion(a), y = parseVersion(b);
-        if (!x || !y) return null;
-        const len = Math.max(x.nums.length, y.nums.length);
-        for (let i = 0; i < len; i++) {
-            const xa = x.nums[i] || 0, ya = y.nums[i] || 0;
-            if (xa !== ya) return xa > ya ? 1 : -1;
-        }
-        if (x.pre === y.pre) return 0;
-        if (!x.pre) return 1;           // 正式版 > 预发布版
-        if (!y.pre) return -1;
-        return comparePrerelease(x.pre, y.pre);
-    }
-
-    // 预发布段按 semver 逐段比（数字段 < 字母段）；整串按字典序会把 rc.10 判成小于 rc.2。
-    function comparePrerelease(a, b) {
-        const xa = String(a).split('.'), ya = String(b).split('.');
-        const len = Math.max(xa.length, ya.length);
-        for (let i = 0; i < len; i++) {
-            const x = xa[i], y = ya[i];
-            if (x === undefined) return -1;
-            if (y === undefined) return 1;
-            const xn = /^[0-9]+$/.test(x), yn = /^[0-9]+$/.test(y);
-            if (xn && yn) {
-                if (Number(x) !== Number(y)) return Number(x) > Number(y) ? 1 : -1;
-            } else if (xn) {
-                return -1;
-            } else if (yn) {
-                return 1;
-            } else if (x !== y) {
-                return x > y ? 1 : -1;
-            }
-        }
-        return 0;
-    }
-
-    /** 只放行 https 链接：Release 内容来自远端，不能让它塞进 javascript: 之类的地址。 */
-    function safeHttpsUrl(raw) {
-        const text = String(raw || '').trim();
-        return /^https:\/\//i.test(text) ? text : '';
-    }
-
-    function assetUrl(asset) {
-        return safeHttpsUrl(asset && (asset.browser_download_url || asset.url));
-    }
-
-    // 按扩展名分三类：apk = 手机版（有正式包时滤掉 debug / 模拟器）、desktop = .exe 与便携 .zip、source = 发布者上传的 source*.zip，没有就用 zipball_url。
-    function classifyAssets(release) {
-        const assets = (release && Array.isArray(release.assets)) ? release.assets : [];
-        const lower = function (a) { return String((a && a.name) || '').toLowerCase(); };
-        const pick = function (pred) { return assets.filter(function (a) { return assetUrl(a) && pred(lower(a)); }); };
-
-        const allApk = pick(function (n) { return n.endsWith('.apk'); });
-        const releaseApk = allApk.filter(function (a) { return !isDebugName(lower(a)); });
-        const apk = releaseApk.length ? releaseApk : allApk;
-
-        const isNamedSource = function (n) { return /source|src|源码/.test(n); };
-        const desktop = pick(function (n) { return (n.endsWith('.exe') || n.endsWith('.zip')) && !isNamedSource(n); });
-        // 桌面包里 exe 排在 zip 前面（安装包比便携包更常用）
-        desktop.sort(function (a, b) { return (lower(a).endsWith('.exe') ? 0 : 1) - (lower(b).endsWith('.exe') ? 0 : 1); });
-
-        const sourceAsset = pick(function (n) { return n.endsWith('.zip') && isNamedSource(n); })[0] || null;
-        const source = assetUrl(sourceAsset) || safeHttpsUrl(release && release.zipball_url);
-
-        return { apk: apk, desktop: desktop, source: source };
-    }
-
-    /** 该组里哪个条目算「当前平台」：只有一个就认它，多个按名字关键词认，认不出不硬标。 */
-    function currentIndexFor(groupKey, items, edition) {
-        if (!items.length) return -1;
-        if (groupKey === 'apk') return edition === 'apk' ? 0 : -1;
-        if (groupKey === 'source') return edition === 'web' ? 0 : -1;
-        if (groupKey !== 'desktop') return -1;
-        if (edition !== 'windows') return -1;
-        // 桌面组已把 exe 排在 zip 前（见 classifyAssets），第一个就是本机该下的安装包
-        return 0;
-    }
-
-    function releaseSummary(release, currentVersion, edition) {
-        const classified = classifyAssets(release);
-        const groups = GROUP_ORDER.map(function (key) {
-            const items = key === 'apk' ? classified.apk
-                : key === 'desktop' ? classified.desktop
-                : (classified.source ? [{ name: '源码 zip', browser_download_url: classified.source }] : []);
-            const currentAt = currentIndexFor(key, items, edition);
-            return {
-                key: key,
-                label: GROUP_LABEL[key],
-                items: items.map(function (a, i) {
-                    return { name: String((a && a.name) || ''), url: assetUrl(a), current: i === currentAt };
-                }),
-            };
-        }).filter(function (g) { return g.items.length > 0; });
-
-        const hasCurrent = function (g) { return g.items.some(function (it) { return it.current; }); };
-        groups.sort(function (a, b) { return (hasCurrent(a) ? 0 : 1) - (hasCurrent(b) ? 0 : 1); });
-
-        const downloads = [];
-        groups.forEach(function (g) {
-            const multi = g.items.length > 1;
-            g.items.forEach(function (it) {
-                downloads.push({ key: g.key, label: g.label, name: it.name, url: it.url, current: it.current, multi: multi });
-            });
-        });
-
-        const latestTag = String((release && release.tag) || '').trim();
-        const cmp = compareVersions(latestTag, currentVersion);
-        return {
-            latestTag: latestTag,
-            currentVersion: String(currentVersion || ''),
-            hasUpdate: cmp === 1,
-            comparable: cmp !== null,
-            publishedAt: String((release && release.publishedAt) || ''),
-            notes: String((release && release.notes) || ''),
-            pageUrl: safeHttpsUrl(release && release.url) || RELEASE_PAGE,
-            downloads: downloads,
-        };
-    }
-
-    /** 把 APK 那条路拿到的 GitHub 原始 JSON 收敛成与服务端返回相同的形状。 */
-    function normalizeGithubRelease(raw) {
-        const assets = Array.isArray(raw && raw.assets) ? raw.assets.map(function (a) {
-            return { name: a && a.name, browser_download_url: a && a.browser_download_url };
-        }) : [];
-        return {
-            tag: String((raw && raw.tag_name) || ''),
-            name: String((raw && (raw.name || raw.tag_name)) || ''),
-            url: String((raw && raw.html_url) || ''),
-            publishedAt: String((raw && raw.published_at) || ''),
-            notes: String((raw && raw.body) || ''),
-            zipball_url: String((raw && raw.zipball_url) || ''),
-            assets: assets,
-        };
-    }
 
     /** 前端的网络失败也给一句人话（服务端那条路已经把原因翻成中文）。 */
     function describeFetchFailure(err) {
@@ -244,25 +88,22 @@
         renderVersionLine();
     }
 
-    /** 取最新 Release：优先本机服务，APK 直接问 GitHub。 */
+    /** 取最新 Release：只走本机服务。APK 也有内嵌服务，两端的版本比较与资产分类由服务端统一算。 */
     async function fetchLatest() {
-        if (typeof detectLocalRelay === 'function' && await detectLocalRelay()) {
-            const response = await fetch('/api/app/update', { headers: { 'Accept': 'application/json' } });
-            const payload = await response.json().catch(function () { return null; });
-            if (!payload || typeof payload !== 'object') throw new Error('本机服务没有返回有效内容');
-            if (!payload.ok) throw new Error(payload.message || '检查更新失败');
-            return { release: payload.release, current: payload.current || '', edition: payload.edition || '', viaBypass: payload.viaBypass === true };
+        if (typeof detectLocalRelay !== 'function' || !(await detectLocalRelay())) {
+            throw new Error('本机服务不可用，暂时无法检查更新');
         }
-        if (typeof getJsonFromDevice !== 'function') throw new Error('这个环境不支持网络请求');
-        const result = await getJsonFromDevice(RELEASE_URL, {
-            'Accept': 'application/vnd.github+json',
-            'User-Agent': 'ElainaChat-mod',
-        }, REQUEST_TIMEOUT_MS);
-        if (result.status === 404) throw new Error('这个仓库还没有发布 Release');
-        if (result.status === 403 || result.status === 429) throw new Error('GitHub 接口限流（未登录每小时 60 次），稍后再试');
-        if (!result.ok) throw new Error('GitHub 返回 HTTP ' + (result.status || '未知'));
-        if (!result.payload || typeof result.payload !== 'object') throw new Error('GitHub 返回的内容看不懂');
-        return { release: normalizeGithubRelease(result.payload), current: '', edition: '', viaBypass: false };
+        const response = await fetch('/api/app/update', { headers: { 'Accept': 'application/json' } });
+        const payload = await response.json().catch(function () { return null; });
+        if (!payload || typeof payload !== 'object') throw new Error('本机服务没有返回有效内容');
+        if (!payload.ok) throw new Error(payload.message || '检查更新失败');
+        return {
+            release: payload.release,
+            summary: payload.summary || null,
+            current: payload.current || '',
+            edition: payload.edition || '',
+            viaBypass: payload.viaBypass === true
+        };
     }
 
     function renderResult(summary) {
@@ -331,7 +172,8 @@
             if (data.edition) edition = String(data.edition);
             if (!currentVersion) currentVersion = readLocalVersion();
             renderVersionLine();
-            const summary = releaseSummary(data.release, currentVersion, edition);
+            // 版本比较与下载分组由服务端算好（updatecheck.BuildSummary），页面只渲染。
+            const summary = data.summary || { latestTag: '', currentVersion: currentVersion, hasUpdate: false, comparable: false, downloads: [], notes: '', publishedAt: '' };
             renderResult(summary);
             const base = summary.hasUpdate ? '有新版本可以下载。'
                 : (summary.comparable ? '已是最新版本。' : '版本号格式无法比较，请到发布页核对。');
@@ -365,13 +207,6 @@
         refresh: function () { return runCheck(); },
         state: function () { return { version: currentVersion, edition: edition }; },
         __test__: {
-            parseVersion: parseVersion,
-            compareVersions: compareVersions,
-            safeHttpsUrl: safeHttpsUrl,
-            isDebugName: isDebugName,
-            classifyAssets: classifyAssets,
-            releaseSummary: releaseSummary,
-            normalizeGithubRelease: normalizeGithubRelease,
             describeFetchFailure: describeFetchFailure,
             renderResult: renderResult,
         },

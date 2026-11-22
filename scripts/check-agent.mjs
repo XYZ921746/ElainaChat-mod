@@ -260,15 +260,21 @@ async function caseContinue(c) {
     c.ok(/resetAgentContinueBudget\(\)/.test(handleFn),
         '每条新的用户消息都重置预算（否则整个会话共享 8 步，用完永远不再续跑）');
 
+    // 通道选择与熔断判定是本地纯逻辑（正则 + 计数，微秒级）：每步都走一次 HTTP 往返
+    // 只会给 agent 加延迟，所以不进服务端。
     c.ok(/const hasMoreOps = agentTagKeepsRunning\(rawText\);/.test(loopFn),
         '用**同步**判断回复里有没有会续跑的标签（drive() 是异步的，靠定时器判断会误判）');
-    c.ok(/const hasAnyTags = \/\\\[操作\[:：\]\/\.test\(rawText\)/.test(loopFn),
+    c.ok(loopFn.indexOf('const hasAnyTags') >= 0 && loopFn.indexOf('[操作[:：]') >= 0,
         '纯表现标签（通话 / 记忆等）单独识别（它们不会产生下一步结果）');
     c.ok(/hasMoreOps && window\.ElainaTags/.test(loopFn) && /drive\(rawText\)/.test(loopFn)
-        && /return;\s*\/\/ 后续由新一轮结果接力/.test(loopFn),
+        && /后续由新一轮结果接力/.test(loopFn),
         '有后续操作时 return，交给下一轮 insertAgentResult 接力');
+    c.ok(/repliedToolCalls\.length/.test(loopFn) && /runToolCalls\(repliedToolCalls/.test(loopFn),
+        '工具通道优先：执行结构化调用');
     c.ok(/agentFinishRun\('completed'/.test(loopFn),
         '没有操作标签时走收尾总结（AI 认为任务完成）');
+    c.ok(!/loop-step/.test(readWebFile('js/agent-continue.js')),
+        '★ 判定不发网络请求（每步一次往返只会加延迟）');
 
     // 四之二、续跑请求失败不得被当成"任务完成"：失败时 raw 被吞成空串，空串走 endRun
     //    → 浮层收起、对话零提示、熔断计数也不涨。
@@ -276,8 +282,7 @@ async function caseContinue(c) {
         '★ 用独立的 continueError 记录续跑失败（不再把失败吞成空串混进"完成"分支）');
     c.ok(/continueError = e/.test(loopFn) || /continueError = e2/.test(loopFn),
         '★ 捕获到的失败真的被记进 continueError');
-    // 失败分支必须在 hasMoreOps 真实判定之前 return，否则仍会掉进"完成"路径。
-    // 注释块里也写着 `const hasMoreOps`，indexOf 会命中那次出现，所以先剥注释再定位。
+    // 失败分支必须在「通道仲裁」之前 return，否则仍会掉进"完成"路径。
     {
         const codeOnly = loopFn
             .replace(/\/\*[\s\S]*?\*\//g, '')

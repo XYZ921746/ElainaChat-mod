@@ -145,6 +145,9 @@ func main() {
 
 	pluginHost := loadPlugins(cfg, log, dataStore)
 	relayHandler := relay.New(log)
+	// 服务商代理的 Key 解析：Web 端请求体不再携带 Key，按 keyRef 从服务端密钥表读；
+	// APK 的密钥在 Keystore、测试按钮的草稿 Key 未落盘，仍用请求体里的 inline key（优先）。
+	// 密钥解析在 server 装配完成后才能组合覆盖层：先留空，下面用 server.SecretResolver 补上。
 	// 监听所有网卡是用户主动开放应用：此时中转不再按来源拦内网服务商。
 	relayHandler.SetTrustAllClients(cfg.Host == "" || cfg.Host == "0.0.0.0" || cfg.Host == "::")
 	agentHandler := agent.New(cfg.AppRoot, cfg.DataDir, dataStore, log)
@@ -158,12 +161,18 @@ func main() {
 	}
 	pruneLegacyMobileBackups(cfg, log)
 	server := httpapi.New(cfg, log, authStore, guard, cert, dataStore, pluginHost, relayHandler, agentHandler)
+	// 密钥解析：内存覆盖层（APK 同步来的会话期副本）优先，其余落到磁盘密钥表。
+	relayHandler.SetSecretResolver(server.SecretResolver())
 	server.SetConfigPasswordManaged(cfg.PasswordFromConfig)
 	server.SetConfigPath(config.ConfigPath(cfg.DataDir))
 	if memIndex != nil {
 		server.SetMemoryIndex(memIndex)
 		defer closeMemoryIndex(memIndex)
 	}
+	// 公告后台预热：定时拉取并缓存，面板打开时直接命中；退出时取消，不留后台协程。
+	announceCtx, stopAnnounce := context.WithCancel(context.Background())
+	defer stopAnnounce()
+	server.StartAnnouncements(announceCtx)
 	shutdownCh := make(chan struct{}, 1)
 	server.SetShutdown(func() {
 		select {
@@ -380,6 +389,11 @@ func migrateLegacyMobileStore(cfg *config.Config, dataStore *store.Store, log *l
 		// 旧设置包里可能内嵌 Key 字段：导入完立刻转进密钥表，密钥升级别等页面打开。
 		if _, err := dataStore.MigrateEmbeddedLegacySecrets(); err != nil {
 			log.Warnf("Store", "设置包内嵌 Key 转存密钥表失败（字段保留，下次重试）：%v", err)
+		}
+		// 手机旧 Store 导入的设置包同样要按当前契约归一：与 MigrateIfNeeded 的双调用
+		// 模式一致，页面加载侧的归一只覆盖「打开过页面」的场景。
+		if _, err := dataStore.NormalizeSettingsInStore(); err != nil {
+			log.Warnf("Store", "设置包归一失败（页面加载时会再归一）：%v", err)
 		}
 		// 首次启动时服务可能还没就绪：把“合并后的当前快照”写成手机 Store 的只读缓存，
 		// 页面在 8 秒等待里也能先把数据画出来（下一次成功 GET/POST 会覆盖它）。

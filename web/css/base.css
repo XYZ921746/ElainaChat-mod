@@ -1861,6 +1861,10 @@
         #announcementOverlay,
         #serverAnnounceOverlay,
         #conversationPromptOverlay { z-index: 1200 !important; }
+        /* 首次运行的欢迎向导要压得住设置页（100001）：全新档案直达 /settings 时向导与设置
+           同时打开，1200 会让它整层被埋住、确认按钮点不到，必须先关设置才看得到。
+           100005 高于设置（100001）、低于插件设置窗（100010）与确认框（100020）。 */
+        #announcementOverlay { z-index: 100005 !important; }
         /* 面板纵向 flex、滚动容器才有界：内容超高时只有中段滚，底部按钮恒在面板内（窄屏同规则见 mobile-shell.css）。 */
         .guide-modal-panel { width: min(92vw, 520px); max-height: min(86vh, 720px); overflow: hidden; display: flex; flex-direction: column; }
         .guide-modal-scroll { overflow-y: auto; padding: 22px 24px 18px; flex: 1; min-height: 0; }
@@ -3855,3 +3859,25 @@ box-sizing: border-box;}
         }
         #agentStopBtn:active { transform: scale(.96); }
         #agentStopBtn:disabled { opacity: .5; cursor: default; }
+
+        /* 后端掉线失败页：整页覆盖应用（.modal-overlay 提供 z-index），
+           服务恢复后由 server-health.js 隐藏；显隐走 hidden / flex 两个工具类的互斥切换。 */
+        .server-offline-badge {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 24px;
+            font-weight: 700;
+            color: #fff;
+            background: var(--rd-danger);
+            box-shadow: 0 6px 18px var(--rd-danger-soft);
+        }
+        .server-offline-hint {
+            margin-top: 10px;
+            font-size: 12px;
+            line-height: 1.6;
+            color: var(--rd-text-3);
+        }
