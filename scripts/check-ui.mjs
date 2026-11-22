@@ -1459,23 +1459,13 @@ async function caseBirthday(c) {
     const themeJs = read(path.join(WEB, 'js', 'theme.js'));
     const themesCss = read(path.join(WEB, 'css', 'themes.css'));
     const storeJs = read(path.join(WEB, 'js', 'store.js'));
-    const modsJs = read(path.join(WEB, 'js', 'mods-loader.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-contributions.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-services.js')) + '\n'
+    const modsJs = read(path.join(WEB, 'js', 'mods-utils.js')) + '\n'
+        + read(path.join(WEB, 'js', 'mods-drag-sort.js')) + '\n'
+        + read(path.join(WEB, 'js', 'mods-runtime.js')) + '\n'
         + read(path.join(WEB, 'js', 'mods-slots.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-summary.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-deps.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-capabilities.js')) + '\n'
         + read(path.join(WEB, 'js', 'mods-load.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-enable.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-load-one.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-faults.js')) + '\n'
         + read(path.join(WEB, 'js', 'mods-host.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-forget.js')) + '\n'
         + read(path.join(WEB, 'js', 'mods-api.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-storage.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-host-core.js')) + '\n'
-        + read(path.join(WEB, 'js', 'mods-host-extras.js')) + '\n'
         + read(path.join(WEB, 'js', 'mods.js'));
     const dataJs = read(path.join(WEB, 'js', 'announcements.js')) + '\n'
         + read(path.join(WEB, 'js', 'roleplay.js')) + '\n'

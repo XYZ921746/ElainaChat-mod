@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runChecks, ROOT } from './check-harness.mjs';
+import { PROVIDERS_FILES } from './frontend-sources.mjs';
 
 const WEB = path.join(ROOT, 'web');
 const read = (p) => readFileSync(p, 'utf8');
@@ -22,7 +23,7 @@ async function caseBreakpoint(c) {
 
     // 所有 js 里不允许再出现裸写的 980 断点（CSS 媒体查询除外，那是同一断点的另一侧）。
     const offenders = [];
-    for (const f of ['bindings.js', 'providers.js', 'shell.js', 'mobile-shell.js', 'favorites.js',
+    for (const f of ['bindings.js', ...PROVIDERS_FILES, 'shell.js', 'mobile-shell.js', 'favorites.js',
         'redesign-extras.js', 'conversations.js', 'init.js', 'settings.js', 'core.js', 'ui.js']) {
         const src = readJs(f);
         if (/innerWidth\s*<=\s*980/.test(src)) offenders.push(f + '（innerWidth）');

@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
-import { readFrontend, readWebFile } from './frontend-sources.mjs';
+import { readFrontend, readWebFile, PROVIDERS_FILES, readProviders } from './frontend-sources.mjs';
 import { runChecks, ROOT, wait, freePort } from './check-harness.mjs';
 import { extractFunction as extractFnFrom, extractClass as extractClassFrom, extractVariable, extractTopLevelFunctions, makeVmSandbox, runClassicScripts } from './check-source.mjs';
 
@@ -60,7 +60,7 @@ async function caseProviders(c) {
     // 检测按钮不传 forceInline 的话，填了 Key 也永远报「需要填写 Key」（第 136 周期修的正是这个回归）。
     c.ok(/providerKeyPayload\(settings\.providerId \? 'provider:' \+ settings\.providerId : '', settings\.apiKey,[\s\S]{0,400}?settings\.forceInlineKey === true\)/.test(core),
         '★ callChatAPI 透传 forceInlineKey（连接测试的草稿 Key 才能直发）');
-    const providersSrc = readFileSync(path.join(ROOT, 'web', 'js', 'providers.js'), 'utf8');
+    const providersSrc = readProviders();
     c.ok(/providerId: String\(providerId \|\| ''\),\s*\n\s*forceInlineKey: true,/.test(providersSrc),
         '★ 检测草稿带 providerId（空框时 keyRef 回退已存 Key）与 forceInlineKey');
 
@@ -428,7 +428,7 @@ async function caseModelList(c) {
     // 版本段归一后，调用点不能再拼一次 /v1：baseUrl 已经"含到版本段为止"，拼 /v1/chat/completions
     // 会变成 …/v1/v1/chat/completions。这类"变量改了、调用点没跟着改"的重复拼接只能靠扫源码发现。
     console.log('\n— 版本段归一后不得重复拼 /v1 —');
-    for (const rel of ['asr.js', 'tts.js', 'providers.js']) {
+    for (const rel of ['asr.js', 'tts.js', ...PROVIDERS_FILES]) {
         const src = readFileSync(path.join(ROOT, 'web', 'js', rel), 'utf8');
         const dup = src.split('\n')
             .map((line, i) => ({ line, n: i + 1 }))
@@ -460,10 +460,11 @@ async function caseModelList(c) {
     // 地址形态与所存协议明显矛盾时，加载设置要纠正旧条目（否则改了代码，老条目照样 404）。
     console.log('\n— 协议探测：只查模型列表、不发计费请求 —');
     {
-        const provSrc = readFileSync(path.join(ROOT, 'web', 'js', 'providers.js'), 'utf8');
+        // 协议探测在添加模型向导里（providers-model-add.js），后面紧跟预设表。
+        const provSrc = readFileSync(path.join(ROOT, 'web', 'js', 'providers-model-add.js'), 'utf8');
         // 抠出探测函数体做局部断言，避免被文件里其它 POST 调用干扰。
         const start = provSrc.indexOf('async function detectChatProtocolForCreate');
-        const end = provSrc.indexOf('function detectTtsProtocolByHost');
+        const end = provSrc.indexOf('const MODEL_ADD_CHAT_PRESETS');
         const body = (start >= 0 && end > start) ? provSrc.slice(start, end) : '';
         check('找得到 detectChatProtocolForCreate 的函数体', body.length > 200, true);
         // 注释里会提到这些词（解释"为什么不用 POST"），断言只看代码。
@@ -485,7 +486,7 @@ async function caseModelList(c) {
 
     console.log('\n— 供应商模型清单的归属 —');
     {
-        const provSrc = readFileSync(path.join(ROOT, 'web', 'js', 'providers.js'), 'utf8');
+        const provSrc = readProviders();
         const commitStart = provSrc.indexOf('function commitChatProviderDetail');
         const commitEnd = provSrc.indexOf('function openChatProviderDetail');
         const commitFn = (commitStart >= 0 && commitEnd > commitStart) ? provSrc.slice(commitStart, commitEnd) : '';

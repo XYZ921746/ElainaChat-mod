@@ -595,10 +595,8 @@ async function caseModIdentity(c) {
         {
             const MODS_JS = readFileSync(path.join(WEB, 'js', 'mods.js'), 'utf8')
                 + '\n' + readFileSync(path.join(WEB, 'js', 'mods-api.js'), 'utf8')
-                + '\n' + readFileSync(path.join(WEB, 'js', 'mods-load-one.js'), 'utf8')
-                + '\n' + readFileSync(path.join(WEB, 'js', 'mods-deps.js'), 'utf8')
                 + '\n' + readFileSync(path.join(WEB, 'js', 'mods-load.js'), 'utf8')
-                + '\n' + readFileSync(path.join(WEB, 'js', 'mods-host-core.js'), 'utf8');
+                + '\n' + readFileSync(path.join(WEB, 'js', 'mods-host.js'), 'utf8');
             c.ok(/const regByDir = new Map\(\)/.test(MODS_JS), '有 regByDir（目录 → 注册名）');
             c.ok(/const dirByReg = new Map\(\)/.test(MODS_JS), '有 dirByReg（注册名 → 目录）');
             c.ok(/let loadingDir = null;/.test(MODS_JS), '有 loadingDir（注入时标记来源目录）');
@@ -650,19 +648,12 @@ function writeIsolationMod(root, id, indexJs, extra = {}) {
 }
 
 async function caseModIsolation(c) {
-    const MODS_JS = readFileSync(path.join(WEB, 'js', 'mods-capabilities.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-loader.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-contributions.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-services.js'), 'utf8')
+    const MODS_JS = readFileSync(path.join(WEB, 'js', 'mods-utils.js'), 'utf8')
+        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-runtime.js'), 'utf8')
         + '\n' + readFileSync(path.join(WEB, 'js', 'mods-slots.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-load-one.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-faults.js'), 'utf8')
+        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-load.js'), 'utf8')
         + '\n' + readFileSync(path.join(WEB, 'js', 'mods-host.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-forget.js'), 'utf8')
         + '\n' + readFileSync(path.join(WEB, 'js', 'mods-api.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-paths.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-host-core.js'), 'utf8')
-        + '\n' + readFileSync(path.join(WEB, 'js', 'mods-host-extras.js'), 'utf8')
         + '\n' + readFileSync(path.join(WEB, 'js', 'mods.js'), 'utf8');
 
     {
@@ -826,26 +817,14 @@ const resolveUrlToDisk = (url) => {
 // 在沙箱里跑 mods.js 并 loadAll，返回结果与日志；源码每次现读，用例自成一体
 async function loadModsInSandbox(store, opts = {}) {
     const MODS_JS = readFileSync(path.join(WEB, 'js', 'mods.js'), 'utf8');
-    const MODS_LOADER_JS = readFileSync(path.join(WEB, 'js', 'mods-loader.js'), 'utf8');
-    const MODS_SERVICES_JS = readFileSync(path.join(WEB, 'js', 'mods-services.js'), 'utf8');
-    const MODS_CONTRIBUTIONS_JS = readFileSync(path.join(WEB, 'js', 'mods-contributions.js'), 'utf8');
+    // 与 index.html 的加载顺序一致：工具层 → 拖拽内核 → 运行时 → 插槽 → 加载管线 → 宿主接口 → 对外接口 → 装配
+    const MODS_UTILS_JS = readFileSync(path.join(WEB, 'js', 'mods-utils.js'), 'utf8');
+    const MODS_RUNTIME_JS = readFileSync(path.join(WEB, 'js', 'mods-runtime.js'), 'utf8');
     const MODS_SLOTS_JS = readFileSync(path.join(WEB, 'js', 'mods-slots.js'), 'utf8');
-    const MODS_SUMMARY_JS = readFileSync(path.join(WEB, 'js', 'mods-summary.js'), 'utf8');
-    const MODS_DEPS_JS = readFileSync(path.join(WEB, 'js', 'mods-deps.js'), 'utf8');
-    const MODS_CAPABILITIES_JS = readFileSync(path.join(WEB, 'js', 'mods-capabilities.js'), 'utf8');
     const MODS_LOAD_JS = readFileSync(path.join(WEB, 'js', 'mods-load.js'), 'utf8');
-    const MODS_ENABLE_JS = readFileSync(path.join(WEB, 'js', 'mods-enable.js'), 'utf8');
-    const MODS_LOAD_ONE_JS = readFileSync(path.join(WEB, 'js', 'mods-load-one.js'), 'utf8');
-    const MODS_FAULTS_JS = readFileSync(path.join(WEB, 'js', 'mods-faults.js'), 'utf8');
     const MODS_HOST_JS = readFileSync(path.join(WEB, 'js', 'mods-host.js'), 'utf8');
-    const MODS_FORGET_JS = readFileSync(path.join(WEB, 'js', 'mods-forget.js'), 'utf8');
     const MODS_API_JS = readFileSync(path.join(WEB, 'js', 'mods-api.js'), 'utf8');
-    const MODS_EXTRAS_JS = readFileSync(path.join(WEB, 'js', 'mods-host-extras.js'), 'utf8');
-    const MODS_STORAGE_JS = readFileSync(path.join(WEB, 'js', 'mods-storage.js'), 'utf8');
-    const MODS_HOST_CORE_JS = readFileSync(path.join(WEB, 'js', 'mods-host-core.js'), 'utf8');
     const MODS_DRAG_SORT_JS = readFileSync(path.join(WEB, 'js', 'mods-drag-sort.js'), 'utf8');
-    const MODS_GRAPH_JS = readFileSync(path.join(WEB, 'js', 'mods-graph.js'), 'utf8');
-    const MODS_PATHS_JS = readFileSync(path.join(WEB, 'js', 'mods-paths.js'), 'utf8');
     // diagnostics.js 在真实页面先于 mods.js 加载、输出格式依赖它，照实模拟以免测到回落路径
     const DIAG_JS = readFileSync(path.join(WEB, 'js', 'diagnostics.js'), 'utf8');
     const STORE_JS = readFileSync(path.join(WEB, 'js', 'store.js'), 'utf8');
@@ -963,25 +942,12 @@ async function loadModsInSandbox(store, opts = {}) {
     vm.runInContext(DIAG_JS, ctx, { filename: 'diagnostics.js' });
     // 把测试给定的初值灌进 Store（模拟 data/ 里已有的键）
     for (const [k, v] of m) sandbox.window.Store.setItem(k, v);
-    vm.runInContext(MODS_PATHS_JS, ctx, { filename: 'mods-paths.js' });
-    vm.runInContext(MODS_GRAPH_JS, ctx, { filename: 'mods-graph.js' });
+    vm.runInContext(MODS_UTILS_JS, ctx, { filename: 'mods-utils.js' });
     vm.runInContext(MODS_DRAG_SORT_JS, ctx, { filename: 'mods-drag-sort.js' });
-    vm.runInContext(MODS_STORAGE_JS, ctx, { filename: 'mods-storage.js' });
-    vm.runInContext(MODS_HOST_CORE_JS, ctx, { filename: 'mods-host-core.js' });
-    vm.runInContext(MODS_EXTRAS_JS, ctx, { filename: 'mods-host-extras.js' });
-    vm.runInContext(MODS_LOADER_JS, ctx, { filename: 'mods-loader.js' });
-    vm.runInContext(MODS_CONTRIBUTIONS_JS, ctx, { filename: 'mods-contributions.js' });
-    vm.runInContext(MODS_SERVICES_JS, ctx, { filename: 'mods-services.js' });
+    vm.runInContext(MODS_RUNTIME_JS, ctx, { filename: 'mods-runtime.js' });
     vm.runInContext(MODS_SLOTS_JS, ctx, { filename: 'mods-slots.js' });
-    vm.runInContext(MODS_SUMMARY_JS, ctx, { filename: 'mods-summary.js' });
-    vm.runInContext(MODS_DEPS_JS, ctx, { filename: 'mods-deps.js' });
-    vm.runInContext(MODS_CAPABILITIES_JS, ctx, { filename: 'mods-capabilities.js' });
     vm.runInContext(MODS_LOAD_JS, ctx, { filename: 'mods-load.js' });
-    vm.runInContext(MODS_ENABLE_JS, ctx, { filename: 'mods-enable.js' });
-    vm.runInContext(MODS_LOAD_ONE_JS, ctx, { filename: 'mods-load-one.js' });
-    vm.runInContext(MODS_FAULTS_JS, ctx, { filename: 'mods-faults.js' });
     vm.runInContext(MODS_HOST_JS, ctx, { filename: 'mods-host.js' });
-    vm.runInContext(MODS_FORGET_JS, ctx, { filename: 'mods-forget.js' });
     vm.runInContext(MODS_API_JS, ctx, { filename: 'mods-api.js' });
     vm.runInContext(MODS_JS, ctx, { filename: 'mods.js' });
     const Mods = sandbox.window.ElainaMods;
@@ -1005,14 +971,12 @@ async function loadModsInSandbox(store, opts = {}) {
 
 async function caseModDeps(c) {
     // 失败隔离：坏插件不影响好插件且会被自动停用；静态+结构断言，这几条删一行也照样跑得通、最易悄悄回归。
-    // 前端已按领域拆成 mods-*.js 模块：断言按模块合并读取（loadAll 循环在 mods-load.js，自动停用在
-    // mods-faults.js，重新启用门禁在 mods-enable.js，失败记录读取在 mods-load-one.js，list 字段在 mods-api.js）。
+    // 前端按层合并为 mods-*.js：断言按层合并读取（loadAll 循环在 mods-load.js，自动停用 / 失败记录在
+    // mods-runtime.js，重新启用门禁在 mods-load.js，list 字段在 mods-api.js）。
     // 这一段是纯源码检查，不依赖本机装了哪些插件，始终跑。
     {
         const modsJs = readFileSync(path.join(WEB, 'js', 'mods-load.js'), 'utf8')
-            + '\n' + readFileSync(path.join(WEB, 'js', 'mods-faults.js'), 'utf8')
-            + '\n' + readFileSync(path.join(WEB, 'js', 'mods-enable.js'), 'utf8')
-            + '\n' + readFileSync(path.join(WEB, 'js', 'mods-load-one.js'), 'utf8')
+            + '\n' + readFileSync(path.join(WEB, 'js', 'mods-runtime.js'), 'utf8')
             + '\n' + readFileSync(path.join(WEB, 'js', 'mods-api.js'), 'utf8')
             + '\n' + readFileSync(path.join(WEB, 'js', 'mods.js'), 'utf8');
 

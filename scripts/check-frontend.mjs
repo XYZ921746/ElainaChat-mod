@@ -185,7 +185,7 @@ async function caseMessageRender(c) {
     const html = readFrontend();
     const ui = readFileSync(path.join(JS_DIR, 'ui.js'), 'utf8');
     const view = readFileSync(path.join(JS_DIR, 'readme-view.js'), 'utf8');
-    const mods = readFileSync(path.join(JS_DIR, 'mods-host-core.js'), 'utf8')
+    const mods = readFileSync(path.join(JS_DIR, 'mods-host.js'), 'utf8')
         + '\n' + readFileSync(path.join(JS_DIR, 'mods.js'), 'utf8');
 
     c.ok(/function renderMessageText/.test(ui), 'ui.js 里有 renderMessageText');

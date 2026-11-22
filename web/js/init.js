@@ -134,7 +134,7 @@ async function init() {
 
     updateNotesBadge();
     // 首屏走哪套按设备本身（IS_MOBILE_DEVICE）而不是打开时的窗口宽度：设备属性不随窗口变，电脑把窗口拖窄仍是电脑；
-    // 宽度只决定外壳形态（CSS @media 实时响应），不决定这是哪类设备 —— 与 auth.js / download.js 的取用同一原则。
+    // 宽度只决定外壳形态（CSS @media 实时响应），不决定这是哪类设备 —— 与 auth.js / mod-market.js 的取用同一原则。
     if (IS_MOBILE_DEVICE) {
         // 移动端每次进入先落在新对话欢迎页，不直接恢复上次聊天内容。
         state.currentConversationId = null;

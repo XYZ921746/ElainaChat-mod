@@ -114,3 +114,22 @@ export function readWebFile(rel) {
     const p = path.join(WEB, rel);
     try { return normalizeNewlines(readFileSync(p, 'utf8')); } catch { return ''; }
 }
+
+/**
+ * 供应商设置是按界面区域拆开的（对话 / 语音 / 模型区 / 添加向导 / 能力设置）。
+ * 断言常要跨区域扫描，清单只放在这里：漏一个文件会让断言在少读的文本上假通过。
+ */
+export const PROVIDERS_FILES = [
+    'providers-chat.js',
+    'providers-voice.js',
+    'providers-model.js',
+    'providers-model-add.js',
+    'providers-capability.js',
+];
+
+/** 把全部供应商设置源码按 index.html 顺序拼成一份文本 */
+export function readProviders() {
+    return PROVIDERS_FILES
+        .map((f) => readWebFile(path.join('js', f)))
+        .join('\n');
+}

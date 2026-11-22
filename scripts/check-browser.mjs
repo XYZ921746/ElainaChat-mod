@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { runChecks, ROOT } from './check-harness.mjs';
-import { readHtmlAndStyles } from './frontend-sources.mjs';
+import { readHtmlAndStyles, readProviders } from './frontend-sources.mjs';
 import { extractFunction, extractTopLevelFunctions, extractVariable, makeVmSandbox, runClassicScripts } from './check-source.mjs';
 
 
@@ -211,9 +211,11 @@ async function caseSearchFailure(c) {
     c.ok(/改用 .* 也不行/.test(agent), '两家都失败时把两边原因都给出来');
     c.ok(/searchOnProvider/.test(agent), '换家复用同一个执行函数（除 id 外条件不变）');
 
-    const settings = readFileSync(path.join(ROOT, 'web', 'js', 'providers.js'), 'utf8')
+    // 测试按钮在能力设置里；withSettingsTestButton 在对话供应商文件里，不能再用"两者之间"切。
+    const capability = readFileSync(path.join(ROOT, 'web', 'js', 'providers-capability.js'), 'utf8');
+    const settings = capability
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'settings.js'), 'utf8');
-    const testFn = settings.slice(settings.indexOf('async function testTavilyConnection'), settings.indexOf('async function withSettingsTestButton'));
+    const testFn = capability.slice(capability.indexOf('async function testTavilyConnection'));
     c.ok(!/ClientApiError/.test(testFn), '★ 测试按钮不借用对话模型的错误文案（那里写的是"检查 Base URL、模型名"）');
     c.ok(/额度/.test(testFn), '测试失败时也解释额度问题');
 }
@@ -240,7 +242,7 @@ async function caseCustomSource(c) {
 async function caseQuotaHint(c) {
     const core = readFileSync(path.join(ROOT, 'web', 'js', 'core-search.js'), 'utf8');
     const agent = readAgentSources();
-    const settings = readFileSync(path.join(ROOT, 'web', 'js', 'providers.js'), 'utf8')
+    const settings = readProviders()
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'settings.js'), 'utf8');
 
     const table = vm.runInContext(extractVariable(core, 'SEARCH_PROVIDERS') + '\n;SEARCH_PROVIDERS', makeVmSandbox({}));
@@ -348,7 +350,7 @@ async function caseVisionToggle(c) {
     const core = readFileSync(path.join(ROOT, 'web', 'js', 'core-config.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'core.js'), 'utf8');
     const html = readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
-    const settings = readFileSync(path.join(ROOT, 'web', 'js', 'providers.js'), 'utf8')
+    const settings = readProviders()
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'settings.js'), 'utf8');
 
     c.ok(/visionEnabled: false/.test(core), '默认关闭（主模型能看图时转述只会丢细节）');
@@ -359,7 +361,7 @@ async function caseVisionToggle(c) {
     c.ok(/visionEnabled === true/.test(data), '★ data.js 的形态归一仍认 visionEnabled');
     c.ok(/visionEnabled === true/.test(settings), '★ 生效判据仍读 visionEnabled（visionConfigured）');
 
-    // 提示必须点名"主模型能识图时选「不使用」"；控件与提示都在总览的图片转述卡片里（由 providers.js 渲染）。
+    // 提示必须点名"主模型能识图时选「不使用」"；控件在总览卡片里（providers-model.js），提示文案在 providers-capability.js。
     const hasHint = /本来就支持查看图片/.test(settings) && /不使用/.test(settings) && /建议/.test(settings);
     c.ok(hasHint, '★ 提示写明主模型能看图时选「不使用」');
 }
