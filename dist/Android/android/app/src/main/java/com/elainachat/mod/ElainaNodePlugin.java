@@ -46,6 +46,8 @@ public class ElainaNodePlugin extends Plugin {
     private static volatile long readyAt = 0L;
     private static volatile int exitCode = Integer.MIN_VALUE;
     private static volatile String lastError = "";
+    /** 本机 API 凭据（:node 进程生成，经 Messenger 送过来）。页面拿它给每个请求带 Authorization。 */
+    private static volatile String serviceToken = "";
 
     private Messenger remote = null;
     private boolean bound = false;
@@ -181,6 +183,8 @@ public class ElainaNodePlugin extends Plugin {
         exitCode = data.getInt("exitCode", Integer.MIN_VALUE);
         String error = data.getString("lastError", "");
         lastError = error == null ? "" : error;
+        String tok = data.getString("token", "");
+        if (tok != null && !tok.isEmpty()) serviceToken = tok;
     }
 
     private void applyReady(Bundle data) {
@@ -188,6 +192,8 @@ public class ElainaNodePlugin extends Plugin {
         readyPort = data.getInt("port", -1);
         readyAt = System.currentTimeMillis();
         started = true;
+        String tok = data.getString("token", "");
+        if (tok != null && !tok.isEmpty()) serviceToken = tok;
         Log.i(TAG, "本地服务已就绪，端口 " + readyPort);
     }
 
@@ -243,6 +249,8 @@ public class ElainaNodePlugin extends Plugin {
         result.put("readyAt", readyAt);
         result.put("exitCode", exitCode);
         result.put("lastError", lastError);
+        // 页面用这个给每个本机请求带 Authorization：Origin 可被同机任意 App 伪造，token 才是边界。
+        result.put("token", readyPort > 0 ? serviceToken : "");
         // 这两个路径字段诊断页在用，保持原值不要变 ——
         // 注意它们指向的是**主进程**的 filesDir，与 :node 进程里的是同一个目录。
         result.put("projectDir", getContext().getApplicationInfo().nativeLibraryDir);

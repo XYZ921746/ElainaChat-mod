@@ -611,15 +611,135 @@ async function caseAndroidCleartextBoundary(c) {
         '★ HTTP 的最终判据是 RFC1918 / 链路本地字面量（公网域名仍强制 HTTPS）');
     c.ok(/n\[0\] == 10/.test(java) && /n\[0\] == 172/.test(java) && /n\[0\] == 192/.test(java),
         '★ 私网段覆盖 10 / 172.16-31 / 192.168（局域网 API 网关）');
-    c.ok(/cleartextTrafficPermitted="true"/.test(xml),
-        '★ network_security_config 与代码层放行同步（否则 Android 9+ 连不上局域网 HTTP）');
-    c.ok(/ByokHttpPlugin\.isAllowedUrl/.test(xml),
-        'XML 里写明最终出口限制在 ByokHttpPlugin');
+    // base-config 必须默认禁明文：全局放开会让 WebView fetch / 插件脚本 / Go 出站
+    // 全都绕过 ByokHttpPlugin.isAllowedUrl —— 那句「最终出口限制在代码里」只对原生出口成立。
+    c.ok(/<base-config cleartextTrafficPermitted="false"/.test(xml),
+        '★ base-config 默认禁明文（全局放开时其它出口不受 ByokHttpPlugin 约束）');
+    // 回环必须单独放行（内嵌服务就在 127.0.0.1），否则应用自己都连不上。
+    c.ok(/<domain-config cleartextTrafficPermitted="true">[\s\S]{0,400}127\.0\.0\.1/.test(xml),
+        '★ 回环单独放行（内嵌服务在 127.0.0.1，不许明文则应用自身不可用）');
+    // 原生出口必须真的**调用**这个判定（定义存在但没人调等于没有边界）。
+    c.ok(/if \(!isAllowedUrl\(/.test(java),
+        '原生出口的每条请求都先过 isAllowedUrl（定义存在但没调用等于没有边界）');
     // isAllowedUrl 只校验初始地址：一旦跟随重定向，新地址不再过明文/主机判定，
     // 而调用方给的 x-api-key 等头会被带过去。两条出口都必须关掉自动跟随。
     const followOff = (java.match(/setInstanceFollowRedirects\(false\)/g) || []).length;
     c.ok(followOff >= 2,
         `★ POST 与 GET 两条出口都不得跟随重定向（实际 ${followOff} 处 setInstanceFollowRedirects(false)）`);
+}
+
+// 手机端本机 API 的凭据：安卓的 127.0.0.1 全机共享，Origin 又是客户端自己写的头，
+// 只靠 Origin 等于没有鉴权（同机任意 App 都能读走全部会话与密钥）。
+// 这条边界横跨四份代码，漏任一处要么被绕过、要么应用直接打不开，所以逐处钉住。
+async function caseServiceToken(c) {
+    const go = (p) => readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', p), 'utf8');
+    const service = go('service.go');
+    const server = go('server.go');
+    const javaService = readFileSync(path.join(ROOT, 'dist', 'Android', 'android', 'app', 'src', 'main', 'java', 'com', 'elainachat', 'mod', 'ElainaNodeService.java'), 'utf8');
+    const javaPlugin = readFileSync(path.join(ROOT, 'dist', 'Android', 'android', 'app', 'src', 'main', 'java', 'com', 'elainachat', 'mod', 'ElainaNodePlugin.java'), 'utf8');
+    const nativeMod = readFileSync(path.join(ROOT, 'web', 'js', 'core-native-mod.js'), 'utf8');
+
+    // ① Go 侧真的比对凭据，且用常量时间比较（按响应时间逐字节猜是可行的攻击面）
+    c.ok(/subtle\.ConstantTimeCompare/.test(service),
+        '★ 本机 API 凭据用常量时间比较');
+    c.ok(/func \(s \*Server\) serviceTokenOK/.test(service) && /bearerToken\(r\)/.test(service),
+        '★ 凭据只从 Authorization 头读');
+    // 查询串会进访问日志 / Referer / 浏览器历史，等于把凭据写成明文
+    c.ok(!/Query\(\)\.Get\("token"\)/.test(service),
+        '★ 不接受查询串里的 token（会泄进日志与 Referer）');
+    // ② 鉴权闸门里必须调用它，否则等于没接上
+    const gateStart = server.indexOf('if s.serviceMode {');
+    const gate = gateStart >= 0 ? server.slice(gateStart, gateStart + 1200) : '';
+    c.ok(/serviceTokenOK\(r\)/.test(gate),
+        '★ 服务模式的鉴权闸门调用 serviceTokenOK（接上了才有效）');
+
+    // ③ Java 侧生成并交给 Go：随机源必须是 SecureRandom，且经环境变量传（不落盘）
+    c.ok(/new SecureRandom\(\)/.test(javaService),
+        '★ token 由 SecureRandom 生成（不是时间/计数器派生）');
+    c.ok(/ELAINA_SERVICE_TOKEN/.test(javaService),
+        '★ token 经环境变量交给 Go 子进程（不落盘）');
+    c.ok(/setRequestProperty\("Authorization"/.test(javaService),
+        '★ 原生侧调 /api/shutdown 也带凭据（否则服务停不掉）');
+
+    // ④ Java 侧交给页面：status() 必须下发 token，前端才能带上
+    c.ok(/result\.put\("token"/.test(javaPlugin),
+        '★ status() 把 token 下发给页面');
+    c.ok(/b\.putString\("token"/.test(javaService),
+        '★ MSG_READY / stateBundle 携带 token');
+
+    // ⑤ 前端集中注入：调用点散在 store.js / backup.js / 各探针，逐个加必漏，所以要有统一入口
+    c.ok(/function withNodeAuth/.test(nativeMod) && /window\.__nodeAuthHeaders/.test(nativeMod),
+        '★ 前端有统一的凭据注入入口（withNodeAuth / __nodeAuthHeaders）');
+    c.ok(/forwardToNode[\s\S]{0,200}withNodeAuth/.test(nativeMod),
+        '★ 转发层用统一入口补凭据');
+    const store = readFileSync(path.join(ROOT, 'web', 'js', 'store.js'), 'utf8');
+    c.ok(/__nodeAuthHeaders/.test(store),
+        '★ store.js 的直连（含同步 XHR）也补凭据');
+    const backup = readFileSync(path.join(ROOT, 'web', 'js', 'backup.js'), 'utf8');
+    c.ok(/function dataApiHeaders/.test(backup) && !/fetch\(dataApiUrl\('[^']+'\)\)/.test(backup),
+        '★ backup.js 的每条 dataApi 请求都带凭据');
+    const health = readFileSync(path.join(ROOT, 'web', 'js', 'server-health.js'), 'utf8');
+    c.ok(/__nodeAuthHeaders/.test(health),
+        '★ 掉线探针打绝对地址，凭据要自己补');
+}
+
+// 头像 dataURL 是「不可信数据 → src 属性 / CSS url()」的汇聚点：它随导入的备份、
+// 局域网共享、多设备补丁一起进来。只校验前缀时 `…;base64,x" onerror="…` 能通过，
+// 拼进 src="…" 就逃出属性变成事件处理器，等于一条稳定的存储型 XSS 通道。
+async function caseAvatarDataUrlSanitizing(c) {
+    const cards = readFileSync(path.join(ROOT, 'web', 'js', 'cards.js'), 'utf8');
+    const profile = readFileSync(path.join(ROOT, 'web', 'js', 'profile.js'), 'utf8');
+
+    // 校验必须全串锚定（以 $ 收尾）且限定 base64 字符集：只写 `^data:image/…;base64,` 不够。
+    const anchored = (src, name) => {
+        const m = src.match(/const\s+\w*(?:AVATAR|BOT)\w*_RE\s*=\s*(\/.*?\/[a-z]*);/i);
+        c.ok(Boolean(m), name + '：有头像 dataURL 的校验正则', m ? '' : '未找到常量');
+        if (!m) return;
+        const re = m[1];
+        c.ok(/\$$/.test(re) || /\/[a-z]*$/.test(re.split('\\$').pop() || ''),
+            name + '：正则全串锚定（只校验前缀时属性逃逸可通过）', re);
+        c.ok(/A-Za-z0-9\+/.test(re), name + '：正则限定 base64 字符集（挡住引号/括号逃逸）', re);
+        c.ok(/\{[0-9,]+\}\$|=\{[0-9,]*\}/.test(re) || /={0,2}/.test(re),
+            name + '：正则收住 base64 尾部的 = 填充', re);
+    };
+    anchored(cards, '会话 bot 头像');
+    anchored(profile, '用户资料头像');
+
+    // 头像进 DOM 必须经属性赋值或已校验的值，不得直接拼进 innerHTML。
+    const roleplay = readFileSync(path.join(ROOT, 'web', 'js', 'roleplay.js'), 'utf8');
+    c.ok(!/innerHTML\s*=\s*'<img src="'\s*\+\s*conversationBotAvatarDraft/.test(roleplay),
+        '★ 头像草稿不拼 innerHTML（改走 DOM 赋值）');
+    c.ok(/img\.src\s*=\s*conversationBotAvatarDraft/.test(roleplay),
+        '头像草稿经 img.src 赋值');
+}
+
+// AI 操作手机时会把界面文本与截图整份发给第三方模型服务商 ——
+// 密码框、验证码、银行界面的内容都属于「不该出门」的一类，必须在读取之前拦。
+async function casePhoneScreenPrivacy(c) {
+    const svc = readFileSync(path.join(ROOT, 'dist', 'Android', 'android', 'app', 'src', 'main', 'java', 'com', 'elainachat', 'mod', 'ElainaAccessibilityService.java'), 'utf8');
+
+    c.ok(/private static boolean isSensitiveField\(/.test(svc),
+        '★ 有敏感输入框判定（密码 / 验证码 / 支付密码）');
+    c.ok(/node\.isPassword\(\)/.test(svc),
+        '★ 判据含系统的 isPassword 标记');
+    // 判定必须发生在取文本之前：读进字符串就已经进上下文了，之后过滤只是删已发出的东西。
+    const describeAt = svc.indexOf('private String describeNode');
+    const guardAt = svc.indexOf('isSensitiveField(node)', describeAt);
+    const textAt = svc.indexOf('node.getText()', describeAt);
+    c.ok(describeAt >= 0 && guardAt > describeAt && guardAt < textAt,
+        '★★ 敏感判定在 describeNode 里先于取文本（否则正文已经进上下文）');
+    c.ok(/已隐藏/.test(svc),
+        '★ 敏感字段的占位文案是「已隐藏」（模型知道有输入框、不知道内容）');
+    c.ok(/private String sensitiveAppReason\(/.test(svc),
+        '★ 有敏感应用判定（银行 / 支付 / 密码管理器 / 系统设置）');
+    // 截图前必须过这道判定：截图是整帧画面，泄露面比控件树更大。
+    const shotAt = svc.indexOf('JSONObject screenshot(int displayId');
+    const reasonAt = svc.indexOf('sensitiveAppReason()', shotAt);
+    c.ok(shotAt >= 0 && reasonAt > shotAt,
+        '★★ 截图前先判敏感应用（整帧画面比控件树泄露更多）');
+    // 聊天类不能进黑名单：那正是用户想让 AI 帮忙操作的目标。
+    c.ok(!/denied[\s\S]{0,400}"wechat"/.test(svc),
+        '★ 敏感应用清单不含聊天类（否则主要用途被一刀切砍掉）');
 }
 
 // 按命令行参数过滤用例（便于只跑其中一段）
@@ -630,6 +750,9 @@ const allCases = [
     { name: '数据导出下载方式', fn: caseExportDownload },
     { name: '局域网共享访问密码', fn: caseLANShare },
     { name: '安卓明文出口边界', fn: caseAndroidCleartextBoundary },
+    { name: '手机本机服务凭据', fn: caseServiceToken },
+    { name: '手机屏幕隐私', fn: casePhoneScreenPrivacy },
+    { name: '头像 dataURL 净化', fn: caseAvatarDataUrlSanitizing },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only)) : allCases;
 if (only && !cases.length) {

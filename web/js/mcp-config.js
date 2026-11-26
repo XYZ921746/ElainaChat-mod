@@ -225,12 +225,31 @@ function makeMcpTestAction() {
             }
             api.setText('连接中…');
             try {
-                const res = await fetch('/api/mcp/test', {
+                // 危险命令的测试要过与「执行命令」同一条审批链：首拍不带令牌，服务端回
+                // needApproval + approvalToken，用户确认后带令牌重试。不判这一下，
+                // 一条 POST 就能在宿主上起任意进程（绕过 pccmd 的危险命令判定）。
+                const send = (approvalToken) => fetch('/api/mcp/test', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ server: one, access: (typeof state !== 'undefined' && state.settings && state.settings.agentAccess) || 'full' }),
+                    body: JSON.stringify(Object.assign(
+                        { server: one, access: (typeof state !== 'undefined' && state.settings && state.settings.agentAccess) || 'full' },
+                        approvalToken ? { approvalToken } : {}
+                    )),
                 });
-                const data = await res.json().catch(() => ({}));
+                let res = await send(null);
+                let data = await res.json().catch(() => ({}));
+                if (data && data.needApproval) {
+                    const ok = await confirmAgentDangerousCommand(
+                        String(one.command || '') + ' ' + (one.args || []).join(' '), data.reasons);
+                    if (!ok) {
+                        const line = api.statusLine || (api.statusLine = makeTestStatusLine());
+                        line.textContent = '已取消：这条 MCP 命令需要确认';
+                        line.className = 'mt-2 text-xs leading-relaxed text-dim';
+                        return;
+                    }
+                    res = await send(data.approvalToken);
+                    data = await res.json().catch(() => ({}));
+                }
                 const name = data && data.serverInfo && data.serverInfo.name ? '（' + data.serverInfo.name + '）' : '';
                 const line = api.statusLine || (api.statusLine = makeTestStatusLine());
                 if (data && data.ok) {

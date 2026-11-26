@@ -259,7 +259,7 @@
                     // 脚本路径同样拒绝外链与 ../ 越界，否则 manifest 能把任意站点的 JS 注入宿主页面。
                     const src = resolveModAsset(manifest, one, 'scripts');
                     if (!src) throw new Error('脚本路径不合法（必须是本插件目录内的相对路径）：' + one);
-                    await injectScript(src);
+                    await injectScript(src, 1, manifest.dir || manifest.id);
                 }
             } finally {
                 setLoadingDir(null);

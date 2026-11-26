@@ -631,3 +631,137 @@ func readLogFiles(t *testing.T, dir string) string {
 	}
 	return out.String()
 }
+
+// HTTP 200 但 body 带业务错误码（MiniMax 的 base_resp、网关自编 code）：
+// 必须回失败信封而不是顺着 2xx 解析成空文本，否则用户只看到「空回复」。
+func TestChatBusinessFailureEnvelope(t *testing.T) {
+	newH := New(logx.Discard())
+	// base_resp 形状
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"base_resp":{"status_code":1002,"status_msg":"余额不足"}}`))
+	}))
+	defer upstream.Close()
+	rec := httptest.NewRecorder()
+	newH.HandleProviderChat(rec, providerRequest(t, map[string]any{
+		"baseUrl": upstream.URL + "/v1", "key": "k", "model": "m1",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	payload := chatBody(t, rec)
+	if payload["ok"] != false || payload["status"] != float64(1002) || payload["baseRespCode"] != float64(1002) || payload["message"] != "余额不足" {
+		t.Fatalf("base_resp 业务失败应回失败信封：%v", payload)
+	}
+
+	// 顶层 code 字符串形态（4xx/5xx）
+	upstreamCode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":"500","message":"网关炸了"}`))
+	}))
+	defer upstreamCode.Close()
+	recCode := httptest.NewRecorder()
+	newH.HandleProviderChat(recCode, providerRequest(t, map[string]any{
+		"baseUrl": upstreamCode.URL + "/v1", "key": "k", "model": "m1",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	payloadCode := chatBody(t, recCode)
+	if payloadCode["ok"] != false || payloadCode["status"] != float64(500) || payloadCode["code"] != "500" {
+		t.Fatalf("code 业务失败应回失败信封：%v", payloadCode)
+	}
+
+	// code 为成功占位（"0"）不误伤
+	upstreamZero := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":"0","choices":[{"message":{"content":"正常回复"},"finish_reason":"stop"}]}`))
+	}))
+	defer upstreamZero.Close()
+	recZero := httptest.NewRecorder()
+	newH.HandleProviderChat(recZero, providerRequest(t, map[string]any{
+		"baseUrl": upstreamZero.URL + "/v1", "key": "k", "model": "m1",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	payloadZero := chatBody(t, recZero)
+	if payloadZero["ok"] != true || payloadZero["text"] != "正常回复" {
+		t.Fatalf("code=0 是成功占位，不能误伤：%v", payloadZero)
+	}
+}
+
+// 流式路径对同一类业务失败同口径：SSE 头还没写，回 JSON 失败信封。
+func TestChatStreamBusinessFailureEnvelope(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"base_resp":{"status_code":1002,"status_msg":"余额不足"}}`))
+	}))
+	defer upstream.Close()
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderChat(rec, providerRequest(t, map[string]any{
+		"baseUrl": upstream.URL + "/v1", "key": "k", "model": "m1", "stream": true,
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if strings.Contains(strings.ToLower(rec.Header().Get("Content-Type")), "event-stream") {
+		t.Fatalf("业务失败应回 JSON 信封而非 SSE：%v", rec.Header())
+	}
+	payload := chatBody(t, rec)
+	if payload["ok"] != false || payload["status"] != float64(1002) || payload["baseRespCode"] != float64(1002) {
+		t.Fatalf("流式业务失败信封：%v", payload)
+	}
+}
+
+// thinking 被点名剥掉时 reasoning_effort 是连带删除：记忆必须同步覆盖，
+// 否则下一个请求 reasoning_effort 仍首发，再吃一次同样的 400。
+func TestChatThinkingRejectionMemoryCoversReasoningEffort(t *testing.T) {
+	var secondBody map[string]any
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"unknown parameter: thinking","param":"thinking"}}`))
+			return
+		}
+		secondBody = providerJSON(t, raw)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer upstream.Close()
+	h := New(logx.Discard())
+	reqPayload := map[string]any{
+		"baseUrl": upstream.URL + "/v1", "key": "k", "model": "m1", "thinking": true, "thinkingEffort": "high",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}
+	rec := httptest.NewRecorder()
+	h.HandleProviderChat(rec, providerRequest(t, reqPayload))
+	if chatBody(t, rec)["ok"] != true {
+		t.Fatalf("剥参重试应成功：%s", rec.Body.String())
+	}
+	rec2 := httptest.NewRecorder()
+	h.HandleProviderChat(rec2, providerRequest(t, reqPayload))
+	if chatBody(t, rec2)["ok"] != true {
+		t.Fatalf("第二次请求应成功：%s", rec2.Body.String())
+	}
+	if _, has := secondBody["thinking"]; has {
+		t.Fatalf("记忆应挡住 thinking：%v", secondBody)
+	}
+	if _, has := secondBody["reasoning_effort"]; has {
+		t.Fatalf("记忆应连带挡住 reasoning_effort：%v", secondBody)
+	}
+}
+
+// 页面显式给的 timeoutMs 在流式路径与非流式同口径生效（钳制在 clampTimeout）。
+func TestChatStreamHonorsTimeoutMs(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(4 * time.Second)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"late"},"finish_reason":"stop"}]}`))
+	}))
+	defer upstream.Close()
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	started := time.Now()
+	h.HandleProviderChat(rec, providerRequest(t, map[string]any{
+		"baseUrl": upstream.URL + "/v1", "key": "k", "model": "m1", "stream": true, "timeoutMs": 1500,
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	elapsed := time.Since(started)
+	if elapsed >= 3*time.Second {
+		t.Fatalf("流式应在 timeoutMs（钳到 1.5s）附近掐断，实际 %v", elapsed)
+	}
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("应为 502 超时信封：%d %s", rec.Code, rec.Body.String())
+	}
+}

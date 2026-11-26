@@ -9,6 +9,32 @@ function dataApiUrl(path) {
     return path;
 }
 
+/** 本机服务请求头：APK 上所有 /api/data/* 直连内嵌服务，必须带凭据（Origin 可伪造，token 才是边界）。 */
+function dataApiHeaders(extra) {
+    if (!IS_NATIVE_APP || typeof window.__nodeAuthHeaders !== 'function') return extra;
+    return window.__nodeAuthHeaders(extra);
+}
+
+/**
+ * 导出前问一次「要不要把 API Key 一起导出」。
+ * 备份包是**明文 zip**：带上密钥就等于把全部服务商凭据写在里面，而这个文件会被放到网盘、
+ * U 盘、聊天窗口里。所以默认不含，需要时用户显式选。
+ * 返回 true 表示含密钥。
+ */
+async function askIncludeSecretsInBackup() {
+    const hasSecrets = API_SECRET_NAMES.some((name) => {
+        const value = state.settings ? state.settings[name] : '';
+        return value !== undefined && value !== null && String(value).trim() !== '';
+    });
+    if (!hasSecrets) return false;
+    if (typeof showCustomConfirm !== 'function') return false;
+    return await showCustomConfirm(
+        '这份备份要不要包含 API Key？\n\n'
+        + '包含：换机 / 重装后不用逐个重填，但备份文件是**明文 zip** —— 谁拿到它，谁就拿到你的全部 Key（可计费）。\n'
+        + '不包含：备份更安全，恢复后需要自己重新填一次 Key。',
+        '导出备份');
+}
+
 /** 导出备份时要随请求带上的密钥表（APK 专用）。
     手机上 Key 只住在 Android Keystore，不写进 data/ —— 服务端 Load() 里没有它们，
     导出的备份天然缺 Key，换机或重装后必须逐个重填。这里把 Keystore 现值读出来交给服务端
@@ -47,7 +73,7 @@ async function applyImportedSecrets() {
     if (!nativePlugin?.setSecret) return;
     let stored = {};
     try {
-        const res = await fetch(dataApiUrl('/api/store'), { cache: 'no-store' });
+        const res = await fetch(dataApiUrl('/api/store'), { cache: 'no-store', headers: dataApiHeaders() });
         if (!res.ok) return;
         const json = await res.json();
         const raw = json && json.data ? json.data['elainachat_open_api_secrets'] : '';
@@ -80,7 +106,7 @@ async function refreshDataSettings() {
     if (!box) return;
 
     try {
-        const res = await fetch(dataApiUrl('/api/data/info'));
+        const res = await fetch(dataApiUrl('/api/data/info'), { headers: dataApiHeaders() });
         if (!res.ok) {
             // 鉴权失效时保留区块并说明原因：整块隐藏会让用户以为功能被删了。
             box.textContent = res.status === 401
@@ -135,7 +161,10 @@ async function exportDataBackup() {
     // 不用 <a download> + blob URL：安卓 WebView 不处理 blob: 下载，点下去通常毫无反应。
     if (IS_NATIVE_APP) {
         try {
-            const res = await fetch(dataApiUrl('/api/data/export'), { headers: await exportSecretsHeader() });
+            const withSecrets = await askIncludeSecretsInBackup();
+            const res = await fetch(dataApiUrl('/api/data/export'), {
+                headers: dataApiHeaders(withSecrets ? await exportSecretsHeader() : undefined),
+            });
             if (!res.ok) {
                 let why = '';
                 try {
@@ -209,7 +238,10 @@ async function exportDataBackup() {
     }
 
     try {
-        const res = await fetch(dataApiUrl('/api/data/export'), { headers: await exportSecretsHeader() });
+        const withSecrets = await askIncludeSecretsInBackup();
+        const res = await fetch(dataApiUrl('/api/data/export'), {
+            headers: dataApiHeaders(withSecrets ? await exportSecretsHeader() : undefined),
+        });
         if (!res.ok) {
             // 插件目录读不到时后端会回 JSON 说明原因；只报 HTTP 状态会让用户以为是网络问题，反复重试。
             let why = '';
@@ -338,7 +370,7 @@ async function importDataBackup(file) {
         // 直接把文件原样发上去：备份是 zip（二进制），不能走 JSON 包装；后端两种都认，这里不用判断类型。
         const res = await fetch(dataApiUrl('/api/data/import?mode=' + mode), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
+            headers: dataApiHeaders({ 'Content-Type': 'application/octet-stream' }),
             body: file
         });
         const json = await res.json().catch(() => ({ ok: false, message: '服务端返回了非 JSON 内容（HTTP ' + res.status + '）' }));
@@ -394,7 +426,7 @@ async function openLanShare() {
         // （这正是「局域网接收共享导入后 Key 为空」的成因）。
         const res = await fetch(dataApiUrl('/api/data/lan/enable'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...(await exportSecretsHeader()) },
+            headers: dataApiHeaders({ 'Content-Type': 'application/json', ...(await exportSecretsHeader()) }),
             body: '{}',
         });
         const json = await res.json().catch(() => ({ ok: false, message: 'HTTP ' + res.status }));
@@ -490,7 +522,7 @@ async function receiveLanShare() {
     try {
         const res = await fetch(dataApiUrl('/api/data/lan/pull'), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: dataApiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ sourceUrl, password: String(pwd) }),
         });
         if (!res.ok) {
@@ -504,7 +536,7 @@ async function receiveLanShare() {
         if (!mode) return;
         const up = await fetch(dataApiUrl('/api/data/import?mode=' + mode), {
             method: 'POST',
-            headers: { 'Content-Type': 'application/octet-stream' },
+            headers: dataApiHeaders({ 'Content-Type': 'application/octet-stream' }),
             body: blob,
         });
         const json = await up.json().catch(() => null);

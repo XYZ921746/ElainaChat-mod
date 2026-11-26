@@ -271,7 +271,7 @@ func (m *Manager) InstallMod(data []byte, id string) (InstallResult, error) {
 	if !plugin.ValidModID(id) {
 		return InstallResult{}, errors.New("插件名不合法：" + id)
 	}
-	files, _, err := zipx.Read(data, zipx.Options{AllowScripts: true})
+	files, dropped, err := zipx.Read(data, zipx.Options{AllowScripts: true})
 	if err != nil {
 		if err.Error() == "zip 内没有可用文件" {
 			return InstallResult{}, errors.New("zip 内没有可用文件")
@@ -294,7 +294,10 @@ func (m *Manager) InstallMod(data []byte, id string) (InstallResult, error) {
 	}
 
 	stripTop := hasSingleTopDir(files)
-	written, skipped, total := 0, 0, 0
+	// Read 层拦下的条目（穿越/绝对路径）也要进 skipped：只数这里自己的过滤，
+	// 用户会拿到「已安装 N 个文件、跳过 0 个」，看不出穿越条目被剔了。
+	written, total := 0, 0
+	skipped := len(dropped)
 	for _, f := range files {
 		rel := f.Name
 		if stripTop {
@@ -602,7 +605,7 @@ func (m *Manager) InstallSkill(data []byte, id string) (InstallResult, error) {
 	if !skillIDRe.MatchString(id) {
 		return InstallResult{}, errors.New("技能名不合法：" + id)
 	}
-	files, _, err := zipx.Read(data, zipx.Options{AllowScripts: true})
+	files, dropped, err := zipx.Read(data, zipx.Options{AllowScripts: true})
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -619,7 +622,9 @@ func (m *Manager) InstallSkill(data []byte, id string) (InstallResult, error) {
 	}
 
 	stripTop := hasSingleTopDir(files)
-	written, skipped, total := 0, 0, 0
+	// 与 InstallMod 同口径：Read 层拦下的条目计入 skipped。
+	written, total := 0, 0
+	skipped := len(dropped)
 	for _, f := range files {
 		rel := f.Name
 		if stripTop {
@@ -875,9 +880,11 @@ type group struct {
 
 // Restore 从备份条目恢复插件与技能。按包替换：先写临时目录，校验后再改名，
 // 单个包失败只记进 Errors，不影响其它包与数据导入。
-func (m *Manager) Restore(files []zipx.File, dryRun bool) RestoreResult {
+// dropped 是 zipx.Read 拦下的条目名：它们不在 files 里，groupEntries 数不到，
+// 不并进 Skipped 的话用户看到的「跳过 N 个」永远比实际少。
+func (m *Manager) Restore(files []zipx.File, dropped []string, dryRun bool) RestoreResult {
 	groups, skipped := groupEntries(files)
-	res := RestoreResult{Skipped: skipped, Errors: []string{}, DryRun: dryRun}
+	res := RestoreResult{Skipped: skipped + len(dropped), Errors: []string{}, DryRun: dryRun}
 	if dryRun {
 		for _, g := range groups {
 			if g.kind == "mods" {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -69,6 +70,10 @@ func isCorruptionError(err error) bool {
 // Store 只允许一个连接：SQLite 的写者本来就只能有一个，开多连接只会把
 // busy 重试带进业务层；本应用只有 Go 服务端进程会碰这个文件。
 type Store struct {
+	// dbMu 保护 db 指针本身：Close 会把它置 nil，而请求 goroutine 仍在并发读它。
+	// 不加锁时 race detector 会报字段竞态，且可能读到 nil 后解引用 panic
+	// （http.Server.Shutdown 超时后 handler 仍在跑，正是这个窗口）。
+	dbMu sync.RWMutex
 	db   *sql.DB
 	log  *logx.Logger
 	path string
@@ -486,18 +491,38 @@ func vectorsHasLegacyPrimaryKey(tx *sql.Tx) (bool, error) {
 	return idPK > 0 && fpPK == 0, nil
 }
 
+// dbHandle 取连接句柄。所有访问都必须经它：Close 会把字段置 nil，
+// 直接读字段会在关停期构成数据竞态（并可能解引用 nil）。
+func (s *Store) dbHandle() *sql.DB {
+	if s == nil {
+		return nil
+	}
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.db
+}
+
 // Close 先 checkpoint 把 WAL 收回主库，再关连接；错误只影响收尾，不再向上抛。
+//
+// 先把指针摘下再关：摘下之后新来的请求立刻看到 nil（走 unavailable 分支），
+// 而 database/sql 的 Close 会等已开始的查询结束 —— 两边都不需要长时间持锁。
 func (s *Store) Close() {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return
 	}
-	_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-	_ = s.db.Close()
+	s.dbMu.Lock()
+	db := s.db
 	s.db = nil
+	s.dbMu.Unlock()
+	if db == nil {
+		return
+	}
+	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+	_ = db.Close()
 }
 
 func (s *Store) available() bool {
-	return s != nil && s.db != nil
+	return s != nil && s.dbHandle() != nil
 }
 
 // FTSTokenizer 返回全文索引当前使用的分词器名；"off" 表示退化为 LIKE。

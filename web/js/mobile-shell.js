@@ -1618,6 +1618,8 @@
         try {
             state.conversations = (state.conversations || []).filter(function (c) { return !gone[c.id]; });
         } catch (e) { return; }
+        // 服务端按 id 合并会话：「不在提交里」不等于删除，必须显式留墓碑（否则同步会把它们带回来）。
+        if (typeof markConversationsDeleted === 'function') markConversationsDeleted(ids);
         if (typeof purgeConversationDependents === 'function') purgeConversationDependents(ids).catch(function () { /* 清依附失败不挡删除对话 */ });
         if (typeof saveConversations === 'function') saveConversations();
         if (typeof updateNotesBadge === 'function') updateNotesBadge();

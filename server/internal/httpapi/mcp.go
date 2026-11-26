@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"elainachat/server/internal/mcp"
+	"elainachat/server/internal/pccmd"
+	"elainachat/server/internal/relay"
 	"elainachat/server/internal/store"
 )
 
@@ -160,6 +162,12 @@ func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMCPTest(w http.ResponseWriter, r *http.Request) {
+	// 只允许本机：这个端点会按请求体里的配置起子进程 / 发远程请求，
+	// 是「配置编辑器里的测试按钮」，不是给远程客户端用的能力入口。
+	if !isLocal(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "code": "LOCAL_ONLY", "message": "只有本机可以测试 MCP 连接"}, nil)
+		return
+	}
 	body, err := readJSON(r, 64*1024)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "请求体无效"}, nil)
@@ -188,6 +196,41 @@ func (s *Server) handleMCPTest(w http.ResponseWriter, r *http.Request) {
 	if def.URL == "" && def.Command == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "message": "需要 url（远程）或 command（本地），否则连不上"}, nil)
 		return
+	}
+	// 远程地址必须过与 /api/provider/* 同一套目标校验：这里是服务端替调用方发请求，
+	// 不校验就等于给了一个通用内网/元数据地址探测器（响应体还会回给调用方）。
+	// relay 未注入时退回包级同口径校验 —— 不能因为「没有 relay 实例」就整段跳过（fail-open）。
+	if def.URL != "" {
+		status, message := 0, ""
+		if s.relay != nil {
+			status, message = s.relay.ValidateTarget(r.Context(), def.URL, r.RemoteAddr)
+		} else {
+			status, message = relay.ValidateTargetURL(r.Context(), def.URL, r.RemoteAddr)
+		}
+		if status != 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok": false, "code": "MCP_TARGET_REJECTED", "message": message,
+			}, nil)
+			return
+		}
+	}
+	// 本地命令等于在宿主上起进程：与 /api/agent/exec 同一条审批链，不能因为「只是测试」就免。
+	// 不判这一下，一条 POST {"command":"powershell","args":["-c","…"]} 就绕过了 pccmd.Classify 的全部判定。
+	if def.Command != "" {
+		commandLine := strings.TrimSpace(def.Command + " " + strings.Join(def.Args, " "))
+		verdict := pccmd.Classify(commandLine)
+		if verdict.Risk == "dangerous" && !s.consumeExecApproval(stringField(body, "approvalToken"), "mcp-test:"+commandLine) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":            false,
+				"code":          "MCP_COMMAND_NEEDS_APPROVAL",
+				"needApproval":  true,
+				"risk":          verdict.Risk,
+				"reasons":       verdict.Reasons,
+				"approvalToken": s.issueExecApproval("mcp-test:" + commandLine),
+				"message":       "这条 MCP 命令需要用户确认后才能测试。",
+			}, nil)
+			return
+		}
 	}
 	// 测试用的临时 id：不与设置里已保存的服务器共用连接，测完立刻停掉。
 	def.ID = "__test__" + def.ID

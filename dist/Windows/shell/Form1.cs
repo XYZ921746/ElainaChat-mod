@@ -362,6 +362,24 @@ public class Form1 : Form
         core.NavigationStarting += (s, e) =>
         {
             if (_tabs.SelectedTab == page) _status.Text = "正在加载…";
+            // 壳模式没有地址栏，页面被导到哪里用户看不出来 —— 必须只允许本机服务。
+            // 不拦的话页面脚本（含 mod）可以把主窗口导到任意 https 钓鱼页，用户会以为那是应用本体；
+            // 也能把 file:// / ms-*: 之类交给系统协议处理器。
+            if (_shell is not null && !IsShellLocalUri(e.Uri))
+            {
+                e.Cancel = true;
+                if (_tabs.SelectedTab == page) _status.Text = "已阻止跳转到外部地址";
+                try
+                {
+                    // 外部 http(s) 交给系统浏览器（那里有地址栏，用户能看见）；其它协议一律丢弃。
+                    var uri = new Uri(e.Uri!);
+                    if (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+                    {
+                        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+                    }
+                }
+                catch { /* 非法 URI 或没有默认浏览器：静默丢弃，绝不导航 */ }
+            }
         };
         core.NavigationCompleted += (s, e) =>
         {
@@ -501,6 +519,19 @@ public class Form1 : Form
         SyncNavButtons();
         var t = _tabs.SelectedTab?.Text;
         Text = string.IsNullOrEmpty(t) || t == "新标签页" ? "MiniBrowser" : t + " - MiniBrowser";
+    }
+
+    /// <summary>
+    /// 壳模式允许导航到的目标：只认本机回环上的 http/https。
+    /// 壳没有地址栏，用户无法核对自己看到的是不是应用本体，所以放行面必须收得比浏览器模式窄。
+    /// </summary>
+    private static bool IsShellLocalUri(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return false;
+        var host = uri.Host;
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]";
     }
 
     private void SyncAddress(WebView2 wv)

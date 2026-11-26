@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"elainachat/server/internal/memoryindex"
 	"elainachat/server/internal/store"
@@ -287,5 +288,46 @@ func TestSkillDeleteKeepsNestedIDForPluginSkills(t *testing.T) {
 	rec = doRequest(s, http.MethodGet, "/api/skills/demo-plugin/skills/guide/content", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("随附技能正文读取失败：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 导入把 store 写盘之后，即使记忆导入失败（提前返回 500）也必须广播 store-change：
+// 不广播的话其它已打开页面仍持导入前的缓存，用户继续聊天，下一次保存就把刚导入的
+// 会话表整份覆盖回去 —— 用户以为导入成功，实际数据被静默回滚。
+func TestImportBroadcastsStoreChangeEvenWhenMemoryFails(t *testing.T) {
+	s, _ := newTestServer(t)
+
+	// 先写一条基线，确保 beforeState 非空、导入后有可比较的差异。
+	seed, _ := json.Marshal(map[string]any{"data": map[string]any{store.SettingsKey: `{"uiTheme":"day"}`}})
+	if rec := doRequest(s, http.MethodPost, "/api/store", seed); rec.Code != http.StatusOK {
+		t.Fatalf("写入基线失败：%d %s", rec.Code, rec.Body.String())
+	}
+	exported := doRequest(s, http.MethodGet, "/api/data/export", nil)
+	if exported.Code != http.StatusOK {
+		t.Fatalf("导出失败：%d %s", exported.Code, exported.Body.String())
+	}
+
+	// 导出之后改一次设置：这样导入时落盘值与当前值不同，才有可广播的差异。
+	// （导出再原样导入等于没变化，广播空补丁是正确行为 —— 那样测不出漏广播。）
+	changed, _ := json.Marshal(map[string]any{"data": map[string]any{store.SettingsKey: `{"uiTheme":"night"}`}})
+	if rec := doRequest(s, http.MethodPost, "/api/store", changed); rec.Code != http.StatusOK {
+		t.Fatalf("改动设置失败：%d %s", rec.Code, rec.Body.String())
+	}
+
+	// 订阅广播：导入成功后必须能收到 store-change 帧。
+	sub := s.storeHub.add("")
+	defer s.storeHub.remove(sub)
+
+	rec := doRequest(s, http.MethodPost, "/api/data/import?mode=merge", exported.Body.Bytes())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("导入失败：%d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case got := <-sub.ch:
+		if !strings.Contains(string(got), "store-change") {
+			t.Fatalf("广播帧类型不对：%q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("导入成功后没有广播 store-change（其它页面会保留旧缓存并覆盖导入结果）")
 	}
 }

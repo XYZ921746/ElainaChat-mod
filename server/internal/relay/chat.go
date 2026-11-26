@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -158,6 +159,12 @@ func (h *Handler) handleChatOnce(w http.ResponseWriter, r *http.Request, req cha
 		writeChatUpstreamFailure(w, resp.Status, payload, resp.Body)
 		return
 	}
+	// HTTP 200 但 body 里带业务错误码的上游（MiniMax 的 base_resp、网关自编的 code 字段）：
+	// 不拦住的话会顺着 2xx 分支解析成空文本，用户只看到「空回复」，真实原因全丢。
+	if bizStatus, bad := chatBusinessFailure(payload); bad {
+		writeChatUpstreamFailure(w, bizStatus, payload, resp.Body)
+		return
+	}
 	result := parseChatPayload(format, payload)
 	// tools 因「该网关拒收过」而没发出去时要如实告诉页面：它会据此改教标签写法。
 	result.ToolsSkipped = len(req.Tools) > 0 && chatToolsRejected(baseURL, chatRequestModel(req, format, baseURL))
@@ -213,9 +220,12 @@ func removeChatParam(body map[string]any, param, baseURL, model string) {
 	case "temperature", "top_p":
 		delete(body, param)
 	case "thinking":
+		// thinking 被点名时 reasoning_effort 是连带删掉的：记忆必须同步覆盖，
+		// 否则下一个请求只省掉 thinking、reasoning_effort 仍首发，再吃一次同样的 400。
 		delete(body, "thinking")
 		delete(body, "reasoning_effort")
 		noteChatThinkingRejected(baseURL, "thinking")
+		noteChatThinkingRejected(baseURL, "reasoning_effort")
 	case "reasoning_effort":
 		delete(body, "reasoning_effort")
 		noteChatThinkingRejected(baseURL, "reasoning_effort")
@@ -278,6 +288,32 @@ func chatErrorText(payload map[string]any, rawText []byte) string {
 	}
 	return strings.Join(out, " ")
 }
+
+// chatBusinessFailure 识别「HTTP 200 但 body 携带业务错误码」的失败：MiniMax 全家把成败放在
+// base_resp.status_code（0 成、非 0 败），部分自建网关放在顶层 code。HTTP 状态对这类上游没有
+// 诊断价值，必须看 body 才知道为什么失败。
+func chatBusinessFailure(payload map[string]any) (int, bool) {
+	if code, ok := nestedValue(payload, "base_resp", "status_code").(float64); ok && code != 0 {
+		return int(code), true
+	}
+	switch value := payload["code"].(type) {
+	case string:
+		if chatBizCodeRe.MatchString(strings.TrimSpace(value)) {
+			if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil {
+				return n, true
+			}
+		}
+	case float64:
+		if value >= 400 && value < 600 {
+			return int(value), true
+		}
+	}
+	return 0, false
+}
+
+// chatBizCodeRe 与 search.go 的 bizErrorCodeRe 同口径：顶层 code 是 4xx/5xx 形态才算失败，
+// "0" 这类成功占位不能误伤。
+var chatBizCodeRe = regexp.MustCompile(`^[45]\d\d$`)
 
 // writeChatUpstreamFailure 保留上游状态码与业务码：页面用 status/code/baseRespCode 做错误分类，
 // 与直接请求服务商时的 inferApiErrorCode 输入一致。

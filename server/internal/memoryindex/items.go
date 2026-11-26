@@ -305,7 +305,7 @@ func (s *Store) UpsertItems(items []Item, reason string) (int, error) {
 		}
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -395,7 +395,7 @@ func (s *Store) ItemIDs() ([]string, error) {
 	if !s.available() {
 		return nil, sql.ErrConnDone
 	}
-	rows, err := s.db.Query(`SELECT id FROM memory_items ORDER BY id`)
+	rows, err := s.dbHandle().Query(`SELECT id FROM memory_items ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -459,7 +459,7 @@ func (s *Store) SearchItems(query string, f SearchFilter) (SearchResult, error) 
 	if s.fts {
 		expr := buildMatchExpr(tokenizeQuery(query))
 		if expr != "" {
-			rows, err := s.db.Query(`SELECT `+prefixColumns("mi.", itemColumns)+`, -bm25(memory_fts) AS score
+			rows, err := s.dbHandle().Query(`SELECT `+prefixColumns("mi.", itemColumns)+`, -bm25(memory_fts) AS score
 				FROM memory_fts JOIN memory_items mi ON mi.id = memory_fts.id
 				WHERE memory_fts MATCH ? AND mi.status <> 'deleted'`+filter+`
 				ORDER BY score DESC LIMIT ?`,
@@ -479,7 +479,7 @@ func (s *Store) SearchItems(query string, f SearchFilter) (SearchResult, error) 
 			}
 		}
 	}
-	rows, err := s.db.Query(`SELECT `+prefixColumns("mi.", itemColumns)+`, 0 AS score
+	rows, err := s.dbHandle().Query(`SELECT `+prefixColumns("mi.", itemColumns)+`, 0 AS score
 		FROM memory_items mi
 		WHERE mi.status <> 'deleted'
 			AND (mi.content LIKE ? ESCAPE '\' OR mi.summary LIKE ? ESCAPE '\')`+filter+`
@@ -505,7 +505,7 @@ func (s *Store) Timeline(f SearchFilter) (TimelineResult, error) {
 	}
 	limit := clampLimit(f.Limit)
 	filter, filterArgs := filterSQL(f, "mi.")
-	rows, err := s.db.Query(`SELECT `+prefixColumns("mi.", itemColumns)+`
+	rows, err := s.dbHandle().Query(`SELECT `+prefixColumns("mi.", itemColumns)+`
 		FROM memory_items mi
 		WHERE mi.status <> 'deleted'`+filter+`
 		ORDER BY CASE WHEN mi.valid_from > 0 THEN mi.valid_from ELSE mi.created_at END DESC,

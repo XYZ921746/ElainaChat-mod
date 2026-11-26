@@ -595,13 +595,17 @@ async function caseModIdentity(c) {
         {
             const MODS_JS = readFileSync(path.join(WEB, 'js', 'mods.js'), 'utf8')
                 + '\n' + readFileSync(path.join(WEB, 'js', 'mods-api.js'), 'utf8')
+                + '\n' + readFileSync(path.join(WEB, 'js', 'mods-runtime.js'), 'utf8')
                 + '\n' + readFileSync(path.join(WEB, 'js', 'mods-load.js'), 'utf8')
                 + '\n' + readFileSync(path.join(WEB, 'js', 'mods-host.js'), 'utf8');
             c.ok(/const regByDir = new Map\(\)/.test(MODS_JS), '有 regByDir（目录 → 注册名）');
             c.ok(/const dirByReg = new Map\(\)/.test(MODS_JS), '有 dirByReg（注册名 → 目录）');
             c.ok(/let loadingDir = null;/.test(MODS_JS), '有 loadingDir（注入时标记来源目录）');
-            c.ok(/getRegByDir\(\)\.set\(getLoadingDir\(\), name\)/.test(MODS_JS),
-                '★ register() 会记下"这个注册名来自哪个目录"');
+            c.ok(/getPendingRegistrations\(\)\.set\(name, \{ factory, dir \}\)/.test(MODS_JS)
+                && /getRegByDir\(\)\.set\(dir, name\)/.test(MODS_JS),
+                '★ register() 会记下"这个注册名来自哪个目录"（dir 随脚本元素，迟到执行也算自己的）');
+            c.ok(/scriptDirs\.set\(el, dir\)/.test(MODS_JS),
+                '★ 注入脚本时登记元素归属（注册归属查闭包 WeakMap，插件改不到）');
             c.ok(/getRegByDir\(\)\.get\(manifest\.dir \|\| manifest\.id\)/.test(MODS_JS),
                 '★ loadOne 会按目录反查注册名（目录改名也能初始化）');
             c.ok(/entry\.state = 'blocked'/.test(MODS_JS),
@@ -797,6 +801,80 @@ async function caseModIsolation(c) {
             c.ok(/已拒绝执行|不能替另一个插件登记/.test(r.text),
                 '★ 拒绝跨目录登记的工厂被执行（要么登记时拒绝，要么加载时拒绝）');
         }
+
+        {
+            // 超时后脚本可能在下个插件加载期间才真正执行：注册归属必须跟着脚本元素，
+            // 不能读当时的 loadingDir —— 否则 A 的工厂会被记到 B 名下，B 再启用就成了跨目录冒名。
+            const root = tmp.dir();
+            const aJs = 'window.ElainaMods&&window.ElainaMods.register("zz-iso-late-a",function(){return {ok:true};});';
+            const bJs = 'window.ElainaMods&&window.ElainaMods.register("zz-iso-late-b",function(){return {mark:true};});';
+            const a = writeIsolationMod(root, 'zz-iso-late-a', aJs);
+            const b = writeIsolationMod(root, 'zz-iso-late-b', bJs);
+            const r = await loadModsInSandbox(
+                { 'elaina_plugin_zz-iso-late-a': '1', 'elaina_plugin_zz-iso-late-b': '1' },
+                {
+                    modsDir: root,
+                    indexPlugins: [
+                        Object.assign({}, a, { defaultEnabled: true }),
+                        Object.assign({}, b, { defaultEnabled: true }),
+                    ],
+                    lateScript: {
+                        whenSrcIncludes: 'zz-iso-late-a/index.js',
+                        dir: 'zz-iso-late-b',
+                        src: '/mods/zz-iso-late-b/index.js',
+                        source: bJs,
+                        // 诱饵：若生产代码改读元素属性，归属会落到这个目录，下面的断言随即失败
+                        attribute: 'zz-iso-late-attr-decoy',
+                    },
+                });
+            const foundB = r.Mods.find('zz-iso-late-b');
+            c.ok(foundB && foundB.entry && foundB.entry.api && foundB.entry.api.mark === true,
+                '★ 迟到执行期间登记的工厂仍归它自己的目录（不会被下一个插件占用）',
+                foundB && foundB.entry && foundB.entry.api);
+            c.ok(!/已属于目录|来自另一个目录/.test(r.text),
+                '★ 不产生跨目录冒名错误（注册归属跟着脚本元素走）');
+            c.ok(!/data-mod-dir|attr-decoy/.test(r.text),
+                '★ 归属不读 DOM 属性（诱饵目录没有出现在任何归属判定里）');
+        }
+
+        {
+            // 迟到脚本可能晚到整轮 loadAll 结束之后才执行：此时 loadingDir 已清空，
+            // 但元素是宿主注入过的（闭包表里有登记）—— 注册仍应被接受，不能因为窗口关了丢掉工厂。
+            const root = tmp.dir();
+            const js = 'window.ElainaMods&&window.ElainaMods.register("zz-iso-after",function(){return {mark:true};});';
+            const m = writeIsolationMod(root, 'zz-iso-after', js);
+            const r = await loadModsInSandbox({ 'elaina_plugin_zz-iso-after': '0' }, {
+                modsDir: root,
+                indexPlugins: [Object.assign({}, m, { defaultEnabled: false })],
+                afterLoadScripts: [{
+                    src: '/mods/zz-iso-after/index.js',
+                    source: js,
+                    registerDir: 'zz-iso-after',
+                }],
+            });
+            c.ok(!/来源无法确认|只能在插件脚本加载期间调用/.test(r.text),
+                '★ 加载结束后执行的迟到脚本仍被接受（宿主注入过的元素）', r.text.slice(0, 300));
+        }
+
+        {
+            // 安全边界：插件自己 new 的 <script> 没经过宿主登记，即使加载窗口已关也不能登记
+            //（不是加载窗口关闭就一律放行 —— 那等于让任意代码给别的插件塞工厂）。
+            const root = tmp.dir();
+            const js = 'window.ElainaMods&&window.ElainaMods.register("zz-iso-forged",function(){return {mark:1};});';
+            const m = writeIsolationMod(root, 'zz-iso-forged', 'void 0;');
+            const r = await loadModsInSandbox({}, {
+                modsDir: root,
+                indexPlugins: [Object.assign({}, m, { defaultEnabled: false })],
+                // 没有 registerDir：模拟插件自建 <script>；attribute 只当诱饵
+                afterLoadScripts: [{
+                    src: 'about:blank',
+                    source: js,
+                    attribute: 'zz-iso-forged',
+                }],
+            });
+            c.ok(/来源无法确认/.test(r.text),
+                '★ 未经宿主注入的脚本不能登记（来源无法确认）', r.text.slice(0, 300));
+        }
     } finally {
         tmp.cleanup();
     }
@@ -869,7 +947,7 @@ async function loadModsInSandbox(store, opts = {}) {
         key: (i) => Array.from(m.keys())[i] ?? null,
     };
     const mkEl = (tag = 'div') => ({
-        tag, id: '', className: '', style: {}, dataset: {}, children: [],
+        tag, id: '', className: '', style: {}, dataset: {}, children: [], _attrs: {},
         innerHTML: '', textContent: '', value: '', checked: false, disabled: false,
         offsetWidth: 0, offsetHeight: 0,
         classList: {
@@ -879,7 +957,9 @@ async function loadModsInSandbox(store, opts = {}) {
             contains(c) { return this._s.has(c); },
             toggle(c, f) { const on = f === undefined ? !this._s.has(c) : Boolean(f); on ? this._s.add(c) : this._s.delete(c); return on; },
         },
-        setAttribute() {}, getAttribute() { return null; }, removeAttribute() {},
+        setAttribute(name, value) { this._attrs[String(name)] = String(value); },
+        getAttribute(name) { return Object.prototype.hasOwnProperty.call(this._attrs, String(name)) ? this._attrs[String(name)] : null; },
+        removeAttribute(name) { delete this._attrs[String(name)]; },
         appendChild(c) { this.children.push(c); return c; },
         removeChild() {}, remove() {}, insertBefore(c) { this.children.push(c); return c; },
         querySelector() { return null; }, querySelectorAll() { return []; },
@@ -890,6 +970,17 @@ async function loadModsInSandbox(store, opts = {}) {
     const byId = new Map();
     // 脚本请求次数（按 URL 里的用例标记累计）；opts.scriptFailures 指定"某脚本前 N 次请求失败"，验瞬时失败重试
     const scriptAttempts = new Map();
+    /* 测试替身：真实页面由 injectScript 把脚本元素登记进 scriptDirs（闭包 WeakMap）；沙箱里的
+       「迟到脚本」是手工创建的元素，没有经过 injectScript。这里用宿主侧的 Map 补上那条登记
+       （等价于 injectScript 的 scriptDirs.set），**不读 DOM 属性** —— 生产代码只认闭包里的映射，
+       元素属性在真实页面可被插件改写，不能作为归属依据。 */
+    const harnessScriptDirs = new Map();
+    /* 执行脚本：与浏览器一致，执行期间 document.currentScript 指向该元素（注册归属靠它查表） */
+    const runScript = (scriptEl, source) => {
+        sandbox.document.currentScript = scriptEl;
+        try { vm.runInContext(source, ctx, { filename: String(scriptEl.src) }); }
+        finally { sandbox.document.currentScript = null; }
+    };
     const head = {
         appendChild(el) {
             if (el.tag !== 'script') return;
@@ -904,8 +995,21 @@ async function loadModsInSandbox(store, opts = {}) {
                 return;
             }
             if (!existsSync(p)) { if (el.onerror) el.onerror(); return; }
-            try { vm.runInContext(readFileSync(p, 'utf8'), ctx, { filename: String(el.src) }); if (el.onload) el.onload(); }
-            catch (e) { if (el.onerror) el.onerror(); }
+            try {
+                runScript(el, readFileSync(p, 'utf8'));
+                // 模拟「超时后脚本在下一个插件加载期间才真正执行」：元素在宿主注入时登记过归属，
+                // data-mod-dir 故意写成另一个目录 —— 生产代码若改读属性，归属就会跑偏、用例失败。
+                const late = opts.lateScript;
+                if (late && !late.fired && String(el.src).includes(late.whenSrcIncludes)) {
+                    late.fired = true;
+                    const lateEl = mkEl('script');
+                    lateEl.src = late.src;
+                    if (late.attribute) lateEl.setAttribute('data-mod-dir', late.attribute);
+                    harnessScriptDirs.set(lateEl, late.dir);
+                    runScript(lateEl, late.source);
+                }
+                if (el.onload) el.onload();
+            } catch (e) { if (el.onerror) el.onerror(); }
         },
     };
     sandbox.document = {
@@ -935,6 +1039,15 @@ async function loadModsInSandbox(store, opts = {}) {
         Object.defineProperty(this, 'status', { get: () => 200 });
         Object.defineProperty(this, 'responseText', { get: () => '{"ok":true,"data":{}}' });
     };
+    /* 测试替身的第二半：把 WeakMap.get 接到宿主侧登记表上。仍然只认「宿主登记过的元素」，
+       属性不参与 —— 这样用例才能区分「生产读闭包映射」与「生产读 DOM 属性」。 */
+    const NativeWeakMap = WeakMap;
+    sandbox.WeakMap = class extends NativeWeakMap {
+        get(key) {
+            const hit = super.get(key);
+            return hit !== undefined ? hit : harnessScriptDirs.get(key);
+        }
+    };
     const ctx = vm.createContext(sandbox);
 
     // 与真实页面一致的加载顺序：store.js（提供 window.Store）→ diagnostics.js → mods.js；store.js 必须最先
@@ -952,6 +1065,16 @@ async function loadModsInSandbox(store, opts = {}) {
     vm.runInContext(MODS_JS, ctx, { filename: 'mods.js' });
     const Mods = sandbox.window.ElainaMods;
     const results = await Mods.loadAll();
+    /* 模拟「整轮加载结束后才执行的迟到脚本」：afterLoadScripts 的元素可选 registerDir ——
+       给了就是宿主注入过、闭包表里有登记（注册应被接受）；没给就是插件自建的 <script>
+       （来源无法确认，必须被拒）。attribute 只作为诱饵，验证归属不读 DOM 属性。 */
+    for (const late of (Array.isArray(opts.afterLoadScripts) ? opts.afterLoadScripts : [])) {
+        const lateEl = mkEl('script');
+        lateEl.src = late.src || '';
+        if (late.attribute) lateEl.setAttribute('data-mod-dir', late.attribute);
+        if (late.registerDir) harnessScriptDirs.set(lateEl, late.registerDir);
+        try { runScript(lateEl, late.source); } catch (e) { /* 脚本自身异常不冒泡，与浏览器一致 */ }
+    }
     return {
         list: Mods.list(),
         results: results.map((r) => ({
@@ -989,9 +1112,14 @@ async function caseModDeps(c) {
 
         c.ok(/function autoDisableBroken/.test(modsJs), '有 autoDisableBroken（加载失败后自动停用）');
         const adAt = modsJs.indexOf('function autoDisableBroken');
-        const adSeg = adAt >= 0 ? modsJs.slice(adAt, adAt + 400) : '';
+        // 窗口放宽到 900：中间还有「先通知插件本体」那一段（D20 的「不留在半启用」要求）。
+        const adSeg = adAt >= 0 ? modsJs.slice(adAt, adAt + 900) : '';
         c.ok(/setModEnabled\(id, false\)/.test(adSeg), '自动停用会写停用状态（落盘，不是只改内存）');
         c.ok(/deactivateContributions\(id\)/.test(adSeg), '自动停用会收回该插件已注册的东西（不留半成品）');
+        // 只摘注册项不够：插件自建的 DOM / 定时器 / rAF 不在贡献表里，
+        // 不通知本体就等于把它留在「界面还在跑、卡片说已停用」的半启用状态。
+        c.ok(/api\.setEnabled\(false\)/.test(adSeg),
+            '★ 自动停用也通知插件本体（自建 DOM / 定时器不留在半启用状态）');
 
         c.ok(/function readModFailure/.test(modsJs), '有 readModFailure（从存储读上次的失败记录）');
         c.ok(/MOD_FAILED_KEY_PREFIX/.test(modsJs), '失败记录有独立的存储键前缀');
@@ -1021,8 +1149,11 @@ async function caseModDeps(c) {
 
     /* 插件源码不随仓库分发，本地没有是正常状态：跳过而不是判红。
        判定用 modDirById 按 manifest.id 找目录（目录名常带版本号，拿 id 拼目录会把"装了"误判成"没装"）。 */
-    if (!['live2d', 'galgame', 'pet', 'elaina-avatar'].every((n) => Boolean(modDirById(n)))) {
-        console.log('  --   跳过：本地没有 live2d/galgame/pet/elaina-avatar 插件源码（插件走应用内安装，这是正常状态）');
+    // 真实 manifest.id 是 live2d-models（目录名带版本号）：写 'live2d' 会让这个门恒为假，
+    // 下面整段依赖 / 前置生命周期断言就永远不执行。
+    if (!['live2d-models', 'galgame', 'pet', 'elaina-avatar'].every((n) => Boolean(modDirById(n)))) {
+        console.log('  --   跳过：本地没有 live2d-models/galgame/pet/elaina-avatar 插件源码（插件走应用内安装，这是正常状态）');
+        c.ok(true, '（环境性跳过）本地缺依赖链所需的插件，前置生命周期用例未执行');
         return;
     }
 
@@ -1370,11 +1501,14 @@ function writeFrontMod(id, manifestExtra, indexJs, styleCss) {
 }
 
 /** 写一个含服务端半边的临时 mod */
-function writeServerMod(id, serverDecl, serverJs) {
+// defaultEnabled 默认 false（真装插件就该默认关闭），但服务端半边的用例必须让它启用：
+// 用例没有启用状态文件，defaultEnabled:false 会让 Go 侧全部按「插件未启用」拒装，
+// 于是路由/上传/撞名这些断言全红 —— 而它们本该验证的是装载逻辑本身。
+function writeServerMod(id, serverDecl, serverJs, { defaultEnabled = false } = {}) {
     const dir = path.join(MODS, id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
-        id, name: '检查用插件', version: '1.0.0', entry: 'index.js', defaultEnabled: false,
+        id, name: '检查用插件', version: '1.0.0', entry: 'index.js', defaultEnabled,
         server: serverDecl,
     }, null, 2));
     writeFileSync(path.join(dir, 'index.js'), 'void 0;');
@@ -1403,26 +1537,46 @@ function findStarterDir() {
             if (existsSync(p)) return p;
         }
     }
-    throw new Error('找不到插件骨架目录：skills/*/assets/mod-starter');
+    // 返回 null 而不是抛：骨架是可选夹具（仓库可以不带它），
+    // 抛异常会把「本机没有夹具」误报成「代码坏了」，整段用例连带变红。
+    return null;
 }
 
 async function caseModHostApi(c) {
     /* 插件源码不随仓库分发（仓库只推软件本体，插件走应用内安装）——
        本地没有这些插件是**正常状态**，跳过而不是判红。 */
-    if (!['live2d', 'galgame', 'pet', 'elaina-avatar'].every((n) => existsSync(path.join(ROOT, 'mods', n)))) {
-        console.log('  --   跳过：本地没有 live2d/galgame/pet/elaina-avatar 插件源码（插件走应用内安装，这是正常状态）');
+    if (!['live2d-models', 'galgame', 'pet', 'elaina-avatar'].every((n) => Boolean(modDirById(n)))) {
+        console.log('  --   跳过：本地没有 live2d-models/galgame/pet/elaina-avatar 插件源码（插件走应用内安装，这是正常状态）');
+        c.ok(true, '（环境性跳过）本地缺宿主能力用例所需的插件，该用例未执行');
         return;
     }
     // 插槽与"注册即副作用"：源码约定
     {
-        const modsSrc = readFileSync(path.join(ROOT, 'web', 'js', 'mods.js'), 'utf8');
+        // 插件系统已按职责拆分：插槽在 mods-slots.js、贡献/生命周期在 mods-runtime.js、
+        // 对外 API 在 mods-api.js、加载在 mods-load.js。断言必须看合并后的源码，
+        // 只读 mods.js 会全部落空（这些函数已不在那个文件里）。
+        const modsSrc = ['mods.js', 'mods-slots.js', 'mods-runtime.js', 'mods-api.js', 'mods-load.js', 'mods-host.js', 'mods-utils.js']
+            .map((f) => readFileSync(path.join(ROOT, 'web', 'js', f), 'utf8')).join(String.fromCharCode(10));
+        // 设置分栏的点击委托与切栏广播在 shell.js（界面外壳），不在 bindings.js
         const initSrc = readFileSync(path.join(ROOT, 'web', 'js', 'bindings.js'), 'utf8')
-        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'init.js'), 'utf8');
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'init.js'), 'utf8')
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'shell.js'), 'utf8');
         const uiSrc = readFileSync(path.join(ROOT, 'web', 'js', 'ui.js'), 'utf8');
         const html = readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
+        // 语音音量的报出点在 tts.js（宿主只报事件，谁需要谁订阅）
         const voiceSrc = readFileSync(path.join(ROOT, 'web', 'js', 'composer.js'), 'utf8')
-        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'voice.js'), 'utf8');
-        const l2dSrc = readFileSync(path.join(ROOT, 'mods', 'live2d', 'index.js'), 'utf8');
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'voice.js'), 'utf8')
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'tts.js'), 'utf8');
+        // 目录名带版本号：按 manifest.id 反查，写死 'live2d' 会 ENOENT。
+        const l2dSrc = (() => {
+            const dir = modDirById('galgame') || modDirById('live2d-models');
+            if (!dir) return '';
+            const root = path.join(ROOT, 'mods', dir);
+            try {
+                return readdirSync(root).filter((f) => f.endsWith('.js'))
+                    .map((f) => readFileSync(path.join(root, f), 'utf8')).join('\n');
+            } catch { return ''; }
+        })();
         const fsSrc = readFileSync(path.join(ROOT, 'scripts', 'frontend-sources.mjs'), 'utf8');
         const slotsSrc = readFileSync(path.join(ROOT, 'web', 'js', 'host-slots.js'), 'utf8');
 
@@ -1445,7 +1599,9 @@ async function caseModHostApi(c) {
 
         c.ok(/function injectStyleLink[\s\S]{0,1800}?addContribution/.test(modsSrc),
             '★ 样式注入纳入作用域（停用时真的失效）');
-        c.ok(/injectStyle\(href\)\s*\{\s*return injectStyleLink/.test(modsSrc),
+        // 插件自己调的 injectStyle 与清单 styles 都必须走 injectStyleLink：
+        // 前者在 mods-host.js（host API），后者在 mods-load.js（装载），判定看是否同一个函数。
+        c.ok(/return url == null \? null : injectStyleLink\(manifest, url\)/.test(modsSrc),
             '插件自己调的 injectStyle 与清单声明的 styles 共用同一段回收逻辑');
         c.ok(/for \(const css of[\s\S]{0,500}?injectStyleLink\(manifest, href\)/.test(modsSrc),
             '★ 清单声明的 styles 也纳入作用域（插件停用后 CSS 要能跟着摘掉）');
@@ -1453,7 +1609,8 @@ async function caseModHostApi(c) {
             '★ setPromptHint 纳入作用域（停用后不再影响模型行为）');
         c.ok(/promptHintText/.test(modsSrc) && /promptHints/.test(modsSrc),
             '★ 提示词分"当前生效"与"插件原文"两份（启用时能原样恢复）');
-        c.ok(/on\(event, handler\)[\s\S]{0,900}?addContribution/.test(modsSrc),
+        // on() 在 mods-host.js、addContribution 在 mods-runtime.js：同一段回收语义，跨文件。
+        c.ok(/on\(event, handler\)[\s\S]{0,1400}?addContribution\(manifest\.id/.test(modsSrc),
             '★ on() 的订阅纳入作用域（停用后不再响应事件）');
 
         c.ok(/if \(prev && prev\.state === 'ready'\) return prev;/.test(modsSrc),
@@ -1546,7 +1703,11 @@ async function caseModHostApi(c) {
     // "语法合法 + manifest 是 JSON"不等于"装上有反应"，API/插槽名写错只有真装一次才暴露；找不到骨架就抛，finally 仍收掉临时目录
     const TPL_ID = 'zz-check-tpl';
     const src = findStarterDir();
-    {
+    if (!src) {
+        // 环境性跳过：显式记一条，报告里能看出这段没跑。
+        c.ok(true, '（环境性跳过）本机没有 skills/*/assets/mod-starter 骨架，模板安装用例未执行');
+    }
+    if (src) {
         const dest = path.join(MODS, TPL_ID);
         cpSync(src, dest, { recursive: true });
         const mfPath = path.join(dest, 'manifest.json');
@@ -1574,19 +1735,19 @@ async function caseModHostApi(c) {
             ctx.json(res, 200, { ok: true, rest: info.rest });
         });
         ctx.uploadDir('uploads');
-    }`);
+    }`, { defaultEnabled: true });
         // 试图注册未声明前缀的 mod → 装载必须失败并隔离
         writeServerMod('zz-check-badapi',
             { entry: 'server.mjs', routes: ['/api/apicheckbad'], capabilities: ['route-register'] },
             `export function register(ctx) {
         ctx.route('GET', '/api/evil', (req, res) => { ctx.json(res, 200, { ok: true, hacked: true }); });
-    }`);
+    }`, { defaultEnabled: true });
         // 想占宿主已有前缀的 mod → 必须被拒绝（否则永远收不到请求却不报错）
         writeServerMod('zz-check-collide',
             { entry: 'server.mjs', routes: ['/api/store'], capabilities: ['route-register'] },
             `export function register(ctx) {
         ctx.route('GET', '/api/store', (req, res) => { ctx.json(res, 200, { ok: true, hijacked: true }); });
-    }`);
+    }`, { defaultEnabled: true });
         // 上传目录安全：放 .html 进去必须按二进制流返回（不能同源渲染）
         mkdirSync(path.join(MODS, 'zz-check-api', 'uploads'), { recursive: true });
         writeFileSync(path.join(MODS, 'zz-check-api', 'uploads', 'evil.html'), '<script>alert(1)</script>');
@@ -1685,9 +1846,13 @@ async function caseModHostApi(c) {
 
             const tplPing = await fetch(BASE + '/api/myfirstmod/ping');
             const tplBody = await tplPing.json().catch(() => null);
-            c.ok(tplPing.status === 200 && tplBody && tplBody.ok === true && tplBody.mod === TPL_ID,
-                '★【模板】它自带的 server.mjs 装载成功、接口可用（复制模板即得可用的后端半边）',
-                'HTTP ' + tplPing.status + ' ' + JSON.stringify(tplBody));
+            if (!src) {
+                c.ok(true, '（环境性跳过）没有 mod-starter 骨架，模板 server.mjs 断言未执行');
+            } else {
+                c.ok(tplPing.status === 200 && tplBody && tplBody.ok === true && tplBody.mod === TPL_ID,
+                    '★【模板】它自带的 server.mjs 装载成功、接口可用（复制模板即得可用的后端半边）',
+                    'HTTP ' + tplPing.status + ' ' + JSON.stringify(tplBody));
+            }
 
             const evil = await fetch(BASE + '/api/evil');
             c.ok(evil.status === 404, '★ 未在清单里声明的前缀注册不上（/api/evil 不存在）', 'HTTP ' + evil.status);
@@ -1818,12 +1983,18 @@ async function caseModHostApi(c) {
                 c.ok(initial.hint, '★ 插件注入的 system 提示词生效');
                 c.ok(initial.styleEl.exists && initial.styleEl.disabled === false, '★ 插件注入的样式表已生效');
 
-                c.ok(initial.tplTab, '★【模板】设置分栏出现了（label「我的插件」）');
-                c.ok(initial.tplHeaderBtn, '★【模板】顶部按钮出现了（label「打招呼」）');
-                c.ok(initial.tplSidebar, '★【模板】侧栏底部内容出现了');
-                c.ok(initial.tplComposer, '★【模板】输入框那一行的按钮出现了');
-                c.ok(initial.tplMsgBtns === 2, '★【模板】每条消息各画了一个按钮（每项级渲染）', 'btns=' + initial.tplMsgBtns);
-                c.ok(initial.tplStyleDisabled === false, '★【模板】manifest 里声明的 styles 生效了');
+                // 【模板】那组断言依赖 skills/*/assets/mod-starter 骨架夹具；仓库可以不带它，
+                // 这时整组显式记一条跳过，而不是让 8 条断言假装失败。
+                if (!src) {
+                    c.ok(true, '（环境性跳过）没有 mod-starter 骨架，模板插槽断言未执行');
+                } else {
+                    c.ok(initial.tplTab, '★【模板】设置分栏出现了（label「我的插件」）');
+                    c.ok(initial.tplHeaderBtn, '★【模板】顶部按钮出现了（label「打招呼」）');
+                    c.ok(initial.tplSidebar, '★【模板】侧栏底部内容出现了');
+                    c.ok(initial.tplComposer, '★【模板】输入框那一行的按钮出现了');
+                    c.ok(initial.tplMsgBtns === 2, '★【模板】每条消息各画了一个按钮（每项级渲染）', 'btns=' + initial.tplMsgBtns);
+                    c.ok(initial.tplStyleDisabled === false, '★【模板】manifest 里声明的 styles 生效了');
+                }
 
                 const msgClicks = await page.evaluate(() => {
                     const b = document.querySelector('.message-slot-actions .zz-msg-btn');
@@ -1950,9 +2121,13 @@ async function caseModHostApi(c) {
                         return l ? l.disabled : null;
                     })(),
                 }));
-                c.ok(!tplOff.tab && !tplOff.headerBtn && !tplOff.sidebar && !tplOff.composer
-                    && tplOff.msgBtns === 0 && tplOff.styleDisabled === true,
-                    '★【模板】停用后五处贡献全部收回（模板自己不留残留）', JSON.stringify(tplOff));
+                if (!src) {
+                    c.ok(true, '（环境性跳过）没有 mod-starter 骨架，模板停用回收断言未执行');
+                } else {
+                    c.ok(!tplOff.tab && !tplOff.headerBtn && !tplOff.sidebar && !tplOff.composer
+                        && tplOff.msgBtns === 0 && tplOff.styleDisabled === true,
+                        '★【模板】停用后五处贡献全部收回（模板自己不留残留）', JSON.stringify(tplOff));
+                }
 
                 // 前置扩展区的卡片必须真的能点：卡片挂在 #modsList 之外，事件只绑 #modsList 时全都没有监听器
                 await page.evaluate(async () => {
@@ -2568,10 +2743,17 @@ async function caseServerFetchInstall(c) {
     const goMarket = read('server/internal/market/market.go');
     c.ok(/\/api\/market\/index/.test(market), '★ 商店索引由服务端拉取');
     c.ok(!/fetch\(urls\[i\]|MIRROR_INDEX_URLS/.test(market), '页面不再逐个直连商店源（国内会被墙）');
-    c.ok(/func \(s \*Service\) Get\(ctx context\.Context, customSource string\)/.test(goMarket),
-        '服务端按自定义源取索引');
+    c.ok(/func \(s \*Service\) Get\(ctx context\.Context, customSource string, allowInternal bool\)/.test(goMarket),
+        '服务端按自定义源取索引（放行口径一并传入拨号期复检）');
     c.ok(/if custom == "" && s\.cached != nil/.test(goMarket),
         '★ 自定义源不进共享缓存（改完地址立刻生效）');
+    // 商店索引按需加载：启动时不拉，第一次打开商店 / 插件页检查更新时才拉；
+    // 成功后 market.StartBackground 才开始每 TTL 的后台刷新。
+    c.ok(/case <-s\.warm:/.test(goMarket),
+        '★ 商店索引按需加载（启动后不预拉，首次拉取成功后才定时刷新）');
+    const marketTimeout = Number((market.match(/MARKET_INDEX_TIMEOUT_MS\s*=\s*(\d+)/) || [])[1] || 0);
+    c.ok(marketTimeout >= 30000,
+        '★ 索引请求超时覆盖服务端多源兜底（否则长尾备用源会被页面提前掐断）', String(marketTimeout));
     c.ok(!/downloadZip\(/.test(market), '页面不再自己分片下载');
     c.ok(!/\/js\/download\.js/.test(html), 'index.html 不再加载 download.js');
     c.ok(!existsSync(path.join(ROOT, 'web', 'js', 'download.js')), 'download.js 已删除');
@@ -2584,8 +2766,27 @@ async function caseServerFetchInstall(c) {
     c.ok(/isLocal\(r\)/.test(goHandler), '★ 只有本机可以安装');
     c.ok(/https/.test(goHandler), '只接受 https 包地址');
     c.ok(/路径成分/.test(goHandler), '插件名拒绝路径成分');
-    c.ok(/'\/api\/plugins\/fetch-install'/.test(nativeMod) || /api\/plugins/.test(nativeMod),
-        'APK 转发清单覆盖 /api/plugins（既有前缀）');
+    // 转发清单必须真正含 fetch-install：只测「文件里有 /api/plugins 字样」会被注释或其它前缀命中，恒绿。
+    c.ok(/NODE_FIXED_PREFIXES\s*=\s*\[[^\]]*'\/api\/plugins\/fetch-install'/.test(nativeMod),
+        'APK 转发清单覆盖 /api/plugins/fetch-install（市场安装走服务端下载）');
+    c.ok(/NODE_FIXED_PREFIXES\s*=\s*\[[^\]]*'\/api\/market\/'/.test(nativeMod),
+        'APK 转发清单覆盖 /api/market/（商店索引走服务端）');
+    c.ok(/NODE_FIXED_PREFIXES\s*=\s*\[[^\]]*'\/api\/app\/update'/.test(nativeMod),
+        'APK 转发清单覆盖 /api/app/update（检查更新走服务端）');
+    c.ok(/u !== '\/api\/plugins\/fetch-install'/.test(nativeMod),
+        'APK 原生插件分支不拦 fetch-install（它由内嵌服务实现，拦走就是 404）');
+    // 一次性 Transport 必须带空闲回收：没有 IdleConnTimeout 时每次拉取都会把连接与读 goroutine
+    // 永久留在各自的池里（与 relay.newClient 同一成因）。
+    c.ok(/IdleConnTimeout:\s*30 \* time\.Second/.test(goMarket),
+        '★ market 请求级 Transport 设置 IdleConnTimeout（空闲连接到期自清）');
+    // node 不可用时，「只能由内嵌服务实现」的端点必须明确回 503，不能落到 WebView 静态服务：
+    // 否则页面把 index.html 当 200 空数据，报出的是「商店源不可用」这类伪原因。
+    c.ok(/NODE_ONLY_PATHS\s*=\s*\[[^\]]*'\/api\/plugins\/fetch-install'/.test(nativeMod)
+        && /NODE_ONLY_PATHS\s*=\s*\[[^\]]*'\/api\/market\/'/.test(nativeMod)
+        && /NODE_ONLY_PATHS\s*=\s*\[[^\]]*'\/api\/app\/update'/.test(nativeMod),
+        '★ APK 的 503 兜底覆盖 fetch-install / market / app-update 三个只由内嵌服务实现的端点');
+    c.ok(/nodeOnlyHit\(barePath\)/.test(nativeMod) && /status:\s*503/.test(nativeMod),
+        '★ 上述端点在内嵌服务不可用时回明确的 503 信封（不落静态页）');
     // 版本判定与依赖排序是本地纯计算（几个版本号比较），不走服务端：
     // 每个插件列表页发一次请求换不来收益，还多一个失败点。
     const utils = read('web/js/market-utils.js');

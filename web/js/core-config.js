@@ -61,6 +61,9 @@ const API_SECRET_NAMES = Object.freeze([
     'apiKey', 'minimaxApiKey', 'dashscopeApiKey', 'asrApiKey', 'mimoApiKey', 'mimoTtsApiKey', 'openaiTtsApiKey',
     'searchApiKey_tavily',
     'searchApiKey_custom',
+    // 视觉模型「独立地址」那条的 Key：它是真实凭据，与其它 Key 同等敏感。
+    // 不进这份清单时 persistSettings 不会剔除它，会以明文落进设置包与备份。
+    'visionApiKey',
     'chatProviderKeys',
 ]);
 const LEGACY_DEFAULT_GREETING = '欢迎。先说明一下，我是伊蕾娜，正在旅行的灰之魔女。您似乎来自一个没有魔法的世界——那么，今天想和我聊些什么？';

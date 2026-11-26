@@ -88,9 +88,12 @@
         renderVersionLine();
     }
 
-    /** 取最新 Release：只走本机服务。APK 也有内嵌服务，两端的版本比较与资产分类由服务端统一算。 */
+    /** 取最新 Release：只走本机服务。APK 也有内嵌服务，两端的版本比较与资产分类由服务端统一算。
+        APK 的转发由原生拦截层接管（/api/app/update 在转发清单里），不走 detectLocalRelay 探测；
+        桌面/浏览器形态先探测本机服务，没有中转就不用白发一次请求。 */
     async function fetchLatest() {
-        if (typeof detectLocalRelay !== 'function' || !(await detectLocalRelay())) {
+        const nativeShell = !!(window.ElainaRuntime && window.ElainaRuntime.isNativeShell);
+        if (!nativeShell && (typeof detectLocalRelay !== 'function' || !(await detectLocalRelay()))) {
             throw new Error('本机服务不可用，暂时无法检查更新');
         }
         const response = await fetch('/api/app/update', { headers: { 'Accept': 'application/json' } });

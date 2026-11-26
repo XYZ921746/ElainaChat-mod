@@ -112,7 +112,9 @@ func (h *Host) LoadAll(modules []Module, isEnabled func(Module) bool) Status {
 		if isEnabled != nil && !isEnabled(module) {
 			h.loaded[module.ID] = &LoadResult{
 				ID: module.ID, OK: false, Enabled: false, Code: "PLUGIN_NOT_ENABLED",
-				Error: "插件未启用（到「设置 → 插件」打开开关，然后重启服务）",
+				// 只给事实与码，不写「去设置哪一栏点哪个开关」：页面路径是前端知识（D24），
+				// 前端按 PLUGIN_NOT_ENABLED 生成同一句话，界面改了也不会变成谎言。
+				Error: "插件未启用",
 			}
 			h.logf("info", "[%s] 服务端半边未装载：插件未启用", module.ID)
 			continue

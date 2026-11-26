@@ -10,13 +10,16 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"elainachat/server/internal/logx"
+	"elainachat/server/internal/security"
 )
 
 const (
@@ -47,7 +50,8 @@ type Result struct {
 	Message   string          `json:"message,omitempty"`
 }
 
-// Service 带 TTL 缓存；并发请求共用一次拉取。
+// Service 带 TTL 缓存：过期前复用上次结果，过期后重新拉取。
+// 没有单飞（single-flight）：并发请求在冷启动时可能各拉一次，代价是一次多余的网络往返，换取实现简单。
 type Service struct {
 	TTL     time.Duration
 	Timeout time.Duration
@@ -55,16 +59,21 @@ type Service struct {
 	// Sources 覆盖内置源（测试注入用）。
 	Sources []string
 	Client  *http.Client
-	// Log 可为 nil（测试）：后台预拉取成败只在服务端日志可见 —— 页面请求只在"恰好打开市场"
-	// 时才发生，预拉取失败不说，用户看到的就是"商店一直是旧的"，排查没有起点。
+	// Log 可为 nil（测试）：商店源的成败只在服务端日志可见 —— 页面只在打开商店/检查更新时
+	// 发一次请求，拉取失败不说，用户看到的就是"商店一直是旧的"，排查没有起点。
 	Log *logx.Logger
 
-	mu     sync.Mutex
-	cached *Result
+	mu            sync.Mutex
+	cached        *Result
+	successLogged bool
+	// warm 在第一次按需拉取成功后关闭：后台定时刷新等这个信号再启动，
+	// 应用启动时就不会替「从不打开商店」的用户访问商店源。
+	warm     chan struct{}
+	warmOnce sync.Once
 }
 
 func New(log *logx.Logger) *Service {
-	return &Service{UA: "ElainaChat-Mod/market", Log: log}
+	return &Service{UA: "ElainaChat-Mod/market", Log: log, warm: make(chan struct{})}
 }
 
 func (s *Service) logf(format string, args ...any) {
@@ -73,9 +82,23 @@ func (s *Service) logf(format string, args ...any) {
 	}
 }
 
-func (s *Service) logWarnf(format string, args ...any) {
+// 源级失败明细走 DEBUG：网络不稳或某个源被 hosts 拦掉时，每个 TTL 都会全量失败一次，
+// 逐次记 WARN 会让默认日志（INFO 及以上）被同一条错误铺满。默认只留成功，
+// 排障时把日志级别调到 DEBUG 仍能看到每个源的失败原因。
+func (s *Service) logDebugf(format string, args ...any) {
 	if s.Log != nil {
-		s.Log.Warnf("Market", format, args...)
+		s.Log.Debugf("Market", format, args...)
+	}
+}
+
+// 成功只记一次：后台每 TTL 主动刷新，逐次记成功会在日志里铺成一条重复的时间线。
+func (s *Service) logSuccessOnce(format string, args ...any) {
+	s.mu.Lock()
+	first := !s.successLogged
+	s.successLogged = true
+	s.mu.Unlock()
+	if first {
+		s.logf(format, args...)
 	}
 }
 
@@ -100,23 +123,63 @@ func (s *Service) sources() []string {
 	return builtinSources
 }
 
-func (s *Service) client() *http.Client {
+func (s *Service) client(allowInternal bool) *http.Client {
 	if s.Client != nil {
 		return s.Client
 	}
+	dialer := &net.Dialer{Timeout: s.timeout()}
 	return &http.Client{
 		Timeout: s.timeout(),
 		// 3xx 不跟随：Location 是上游可控的，跟随它会绕开入口对自定义源的前置校验
 		//（与 /api/relay 同口径）。索引源直出 200，不依赖重定向。
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		// 不吃环境代理：代理会把请求转发到它自己解析的地址，绕开对内网/元数据的判定。
-		Transport: &http.Transport{Proxy: nil},
+		Transport: &http.Transport{
+			Proxy: nil,
+			// 每个请求都新建一个 Transport，空闲连接没有共享池可回收：必须到期自清，
+			// 否则每次拉取都会把 socket 句柄与读 goroutine 永久钉在各自的池里
+			//（与 relay.newClient 同一成因，见那边的注释）。
+			IdleConnTimeout: 30 * time.Second,
+			// 拨号期逐 IP 复检：入口 ValidateTarget 与真实拨号之间域名可以换 IP
+			//（DNS rebinding 的 TOCTOU），只在入口查一次挡不住。与 /api/relay 的
+			// newClient 同口径：元数据地址任何来源都拒，内网地址仅放行来源放行时放行。
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil {
+					return nil, err
+				}
+				var lastErr error
+				for _, ip := range ips {
+					if security.IsMetadataAddress(ip.IP.String()) {
+						return nil, fmt.Errorf("目标解析到云元数据地址 %s（已拒绝）", ip.IP)
+					}
+					if !allowInternal && security.IsInternalAddress(ip.IP.String()) {
+						return nil, fmt.Errorf("目标解析到内网地址 %s（已拒绝）", ip.IP)
+					}
+					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+				}
+				if lastErr == nil {
+					lastErr = fmt.Errorf("域名没有解析到任何地址")
+				}
+				return nil, lastErr
+			},
+		},
 	}
 }
 
 // Get 返回缓存或新拉取的结果。拉取全失败时沿用上一次成功结果（标记 cached），
 // 完全没有历史才回 ok:false —— 页面据此显示"暂时取不到商店源"，而不是"商店里没有插件"。
-func (s *Service) Get(ctx context.Context, customSource string) Result {
+// allowInternal 与 /api/relay 同口径：本机与局域网来源放行内网目标，其余来源在拨号期
+// 按解析出的 IP 再判一次（防 DNS rebinding 的 TOCTOU）。
+func (s *Service) Get(ctx context.Context, customSource string, allowInternal bool) Result {
 	custom := strings.TrimSpace(customSource)
 	s.mu.Lock()
 	// 自定义源不进共享缓存：它可能随时被改，缓存住会让用户改完地址仍看到旧清单。
@@ -128,13 +191,14 @@ func (s *Service) Get(ctx context.Context, customSource string) Result {
 	}
 	s.mu.Unlock()
 
-	result := s.fetch(ctx, custom)
+	result := s.fetch(ctx, custom, allowInternal)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if result.OK {
 		if custom == "" {
 			s.cached = &result
+			s.markWarm()
 		}
 		return result
 	}
@@ -147,10 +211,29 @@ func (s *Service) Get(ctx context.Context, customSource string) Result {
 	return result
 }
 
-// StartBackground 起一个定时拉取的协程：缓存过期前主动刷新，用户打开市场时就是热的。
+// markWarm 只在按需拉取成功后放行后台刷新。自定义源成功不放行：
+// 后台刷的是内置公网源，没验证过它们可用就把用户拖进定时请求没有意义。
+func (s *Service) markWarm() {
+	s.warmOnce.Do(func() {
+		if s.warm != nil {
+			close(s.warm)
+		}
+	})
+}
+
+// StartBackground 先等第一次按需拉取成功，再启动定时刷新：
+// 应用启动不访问商店源；用户打开商店或插件页检查更新时才拉，成功一次后每 TTL 预热，
+// 后续打开商店就是热的。拉取全失败时不会启动 —— 下次请求重试，不在后台反复打不可用的源。
 func (s *Service) StartBackground(ctx context.Context) {
+	if s.warm == nil {
+		return
+	}
 	go func() {
-		_ = s.fetch(ctx, "")
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.warm:
+		}
 		ticker := time.NewTicker(s.ttl())
 		defer ticker.Stop()
 		for {
@@ -158,13 +241,13 @@ func (s *Service) StartBackground(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_ = s.fetch(ctx, "")
+				_ = s.fetch(ctx, "", false)
 			}
 		}
 	}()
 }
 
-func (s *Service) fetch(ctx context.Context, custom string) Result {
+func (s *Service) fetch(ctx context.Context, custom string, allowInternal bool) Result {
 	checkedAt := time.Now().UnixMilli()
 	started := time.Now()
 	candidates := s.sources()
@@ -173,22 +256,22 @@ func (s *Service) fetch(ctx context.Context, custom string) Result {
 	}
 	var lastErr string
 	for _, source := range candidates {
-		raw, count, err := s.fetchOne(ctx, source)
+		raw, count, err := s.fetchOne(ctx, source, allowInternal)
 		if err != nil {
 			// 每个源的失败都要留痕：四个源全超时和"某个源被墙"在界面上是同一句话，
-			// 排查时只能靠这条日志分辨是源的问题还是网络的问题。
-			s.logWarnf("索引源失败 %s：%v", source, err)
+			// 排查时只能靠这条日志分辨是源的问题还是网络的问题（默认级别隐藏，见 logDebugf）。
+			s.logDebugf("索引源失败 %s：%v", source, err)
 			lastErr = err.Error()
 			continue
 		}
-		s.logf("索引拉取成功 %s：%d 个插件（%dms）", source, count, time.Since(started).Milliseconds())
+		s.logSuccessOnce("索引拉取成功 %s：%d 个插件（%dms）", source, count, time.Since(started).Milliseconds())
 		return Result{OK: true, Source: source, CheckedAt: checkedAt, Count: count, Raw: raw}
 	}
-	s.logWarnf("全部 %d 个索引源失败：%s", len(candidates), lastErr)
+	s.logDebugf("全部 %d 个索引源失败：%s", len(candidates), lastErr)
 	return Result{OK: false, CheckedAt: checkedAt, Message: "所有商店源都拉取失败：" + lastErr}
 }
 
-func (s *Service) fetchOne(ctx context.Context, source string) (json.RawMessage, int, error) {
+func (s *Service) fetchOne(ctx context.Context, source string, allowInternal bool) (json.RawMessage, int, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, s.timeout())
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, source, nil)
@@ -199,7 +282,7 @@ func (s *Service) fetchOne(ctx context.Context, source string) (json.RawMessage,
 		req.Header.Set("User-Agent", s.UA)
 	}
 	req.Header.Set("Cache-Control", "no-cache")
-	resp, err := s.client().Do(req)
+	resp, err := s.client(allowInternal).Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

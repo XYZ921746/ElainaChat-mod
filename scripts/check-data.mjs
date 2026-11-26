@@ -1169,9 +1169,15 @@ async function caseStoreWriteGate(c) {
         '★ 小包写入用 keepalive fetch（关页面也能发出，且能设 X-Store-Client）');
 
     // 暂存重放必须比对基线：一台设备留下的陈旧暂存不得覆盖另一台设备写入的新值。
-    const replayBody = extractFunction(storeSrc, 'replayStagedPatch');
+    // 比对逻辑可能被拆进辅助函数（如拿到快照后逐键判断的那一段），所以两段一起看。
+    const replayBody = extractFunction(storeSrc, 'replayStagedPatch')
+        + '\n' + extractFunction(storeSrc, 'applyStagedSnapshot');
     ok(/synced|base\[|staged\.base/.test(replayBody),
         '★★ 重放前比对服务端基线（陈旧暂存丢弃，不覆盖别人的新值）');
+    // 带凭据的跨源请求不能走同步 XHR（Fetch 规范禁止同步 XHR 触发预检，浏览器直接抛错），
+    // native 侧的重放快照必须是异步的，否则暂存永远推不回去。
+    ok(/snapshot\s*&&\s*typeof snapshot\.then/.test(storeSrc),
+        '★★ native 重放用异步快照（带凭据的请求不能走同步 XHR）');
 }
 
 
@@ -1476,13 +1482,12 @@ async function caseConversationIncrementalSync(c) {
         await browser.close();
         browser = null;
 
-        console.log('\n=== 7. 钉住旧 bug：整表覆盖必然丢，增量写入不丢 ===');
+        console.log('\n=== 7. 两条写入路径都必须不丢条目 ===');
         // 两台设备「各自持有过期缓存」是最常见的真实场景（另一台在后台/断流/刚启动）。
-        // 整表写在这种场景下会丢条目，但要注意它丢在第二次写：
-        // 第一次写时服务端还能靠「读健康护栏」（index 与磁盘对不上 → 重读回填）把条目救回来，
-        // 第二次写时护栏不触发了，条目就真的被移进回收站。这正是实测到的路径，必须连写两次才复现。
-        // 显式对比是必要的：将来有人把 saveConversations 改回整表写，光靠「两台浏览器」那条
-        // 测试是绿的（它们多半已通过 SSE 同步过），只有这里会红。
+        // 历史上有两条写路径：前端整表写（旧客户端 / APK）与增量端点（新前端）。
+        // 修复后两条都走同一个合并内核，所以这里两条都要求「连续两次写不丢」。
+        // 整表路径曾经在这个场景下丢过（第一次被读健康护栏救回、第二次真丢），
+        // 这条断言挡的是「有人把服务端整表合并逻辑摘掉」。
         const wholeA = JSON.stringify([{ id: 'w-a', title: 'A 的', messages: [] }]);
         const wholeB = JSON.stringify([{ id: 'w-b', title: 'B 的', messages: [] }]);
         const postWhole = (raw, client) => fetch(BASE + '/api/store', {
@@ -1492,11 +1497,11 @@ async function caseConversationIncrementalSync(c) {
         }).then((r) => r.status);
         await postWhole(wholeA, 'legacy-a');
         await postWhole(wholeB, 'legacy-b');
-        // 第二次整表写（B 的普通保存）：这一步才是真正丢数据的地方
+        // 第二次整表写（B 的普通保存）：历史 bug 正是在这一步丢的
         await postWhole(JSON.stringify([{ id: 'w-b', title: 'B 改名', messages: [] }]), 'legacy-b');
         const wholeIds = await serverConvIds();
-        ok(!wholeIds.includes('w-a'),
-            '整表覆盖（旧路径）连续两次写必然丢掉另一台设备的条目 —— 这就是 bug 本身',
+        ok(wholeIds.includes('w-a') && wholeIds.includes('w-b'),
+            '★★ 整表写（旧客户端 / APK）连续两次写也不丢条目（服务端按 id 合并）',
             wholeIds.join(','));
 
         // 同样场景走增量端点：两条都在
@@ -1809,8 +1814,11 @@ async function caseLegacyConversionAndVector(c) {
         const ttsJs = read('web/js/tts.js');
         const asrJs = read('web/js/asr.js');
         const searchJs = read('web/js/agent-search.js');
-        c.ok(/function providerKeyPayload/.test(relayJs) && /__nodeBase/.test(relayJs),
-            '★ providerKeyPayload：Web 只发 keyRef，APK 保留 inline key');
+        c.ok(/function providerKeyPayload/.test(relayJs)
+            && /key: forceInline \? String\(inlineKey \|\| ''\) : ''/.test(relayJs),
+            '★ providerKeyPayload：默认只发 keyRef，仅 forceInline（草稿 Key）把 Key 放进请求体');
+        c.ok(/inlineKey: String\(inlineKey \|\| ''\)/.test(relayJs),
+            '★ inlineKey 只留在本地重试字段（409 keyUnresolved 时带它再试一次）');
         c.ok(modelApi.includes("providerKeyPayload('provider:' + target.provider.id"),
             '嵌入/重排序带 provider keyRef');
         c.ok(ttsJs.includes('ttsKeyPayload(') && /providerKeyPayload\('provider:' \+ provider\.id/.test(asrJs),
@@ -1914,6 +1922,18 @@ async function caseLegacyConversionAndVector(c) {
             c.ok(missing.length === 0,
                 'Go legacySecretNames 覆盖前端全部单值密钥名（漏一个那家 Key 就丢）',
                 missing.join('、'));
+
+            // D13 要求三处同步：Java 的 ALLOWED_NAMES 是第三处，漏了手机上填的 Key 退出即丢。
+            const javaSecrets = read('dist/Android/android/app/src/main/java/com/elainachat/mod/ByokSecretsPlugin.java');
+            const javaBlock = javaSecrets.match(/ALLOWED_NAMES[\s\S]*?Arrays\.asList\(([\s\S]*?)\)\s*\)/);
+            c.ok(Boolean(javaBlock), '能解析 Java ALLOWED_NAMES');
+            if (javaBlock) {
+                const javaNames = new Set([...javaBlock[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+                const missJava = feNames.filter((n) => !javaNames.has(n));
+                c.ok(missJava.length === 0,
+                    '★ Java ALLOWED_NAMES 覆盖前端全部密钥名（D13 第三处，漏了手机上填的 Key 退出即丢）',
+                    missJava.join('、'));
+            }
         }
         c.ok(goStore.includes('s.MigrateEmbeddedLegacySecrets()'),
             'Go 启动迁移里调用内嵌 Key 转存（不依赖页面打开）');
@@ -1949,11 +1969,14 @@ async function caseLegacyConversionAndVector(c) {
         const backupGo = read('server/internal/store/backup.go');
         const serviceGo = read('server/internal/httpapi/service.go');
 
+        // 导出前会问一次「要不要含 Key」：默认不含（备份是明文 zip），选含时才把 Keystore 的 Key 交上去。
         c.ok(backup.includes('function exportSecretsHeader')
-            && /fetch\(dataApiUrl\('\/api\/data\/export'\),\s*\{\s*headers:\s*await exportSecretsHeader\(\)/.test(backup),
-            '★★ APK 导出备份时带上 Keystore 里的 Key（否则手机备份缺 Key）');
-        c.ok((backup.match(/headers: await exportSecretsHeader\(\)/g) || []).length >= 2,
-            '两条导出路径（SAF 分块 / 普通下载）都带上密钥表');
+            && backup.includes('function askIncludeSecretsInBackup'),
+            '★★ APK 导出备份时可带上 Keystore 里的 Key（用户显式选择，默认不含）');
+        // 两条导出路径都必须同时带上「密钥表」与「本机凭据」：漏掉凭据时服务模式直接 401，
+        // 用户看到的是「导出失败」而不是「少几个 Key」—— 两种都算导出不可用。
+        c.ok((backup.match(/dataApiHeaders\(withSecrets \? await exportSecretsHeader\(\) : undefined\)/g) || []).length >= 2,
+            '两条导出路径（SAF 分块 / 普通下载）都按用户选择带密钥表，且都带本机凭据');
         c.ok(dataGo.includes('exportSecretsHeader = "X-Elaina-Secrets"'),
             '服务端用独立请求头收密钥表（查询串会进访问日志）');
         c.ok(/strings\.TrimSpace\(value\) == ""[\s\S]{0,120}continue/.test(dataGo)

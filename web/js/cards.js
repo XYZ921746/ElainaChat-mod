@@ -55,10 +55,19 @@ function conversationBotName(conv = getCurrentConversation()) {
 /**
  * 这段对话自定义的 bot 头像（dataURL）；没有则空串。
  *   只认图片 dataURL：这个值会进 <img src> 与 CSS 背景，别的协议没有理由进来。
+ *   必须**全串锚定**并限定 base64 字符集：只校验前缀时 `data:image/png;base64,x" onerror="…`
+ *   能通过，拼进 src="…" 就逃出属性变成事件处理器（该字段随导入的备份/局域网共享/远端补丁
+ *   一起进来，等于给别人一条稳定的存储型 XSS 通道）。
  */
+const BOT_AVATAR_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+/** 头像上限：canvas 产出的 128×128 JPEG 约 10–20KB，这里留足余量挡住"塞个超大串撑爆 Store"。
+ *  单键 8MB 上限是整个会话表共用的，一张头像不该占掉大头。 */
+const BOT_AVATAR_MAX_LEN = 400000;
+
 function conversationBotAvatar(conv = getCurrentConversation()) {
     const raw = String((conv && conv.botAvatar) || '').trim();
-    return /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(raw) ? raw : '';
+    if (!raw || raw.length > BOT_AVATAR_MAX_LEN) return '';
+    return BOT_AVATAR_RE.test(raw) ? raw : '';
 }
 
 function normalizeCardList(list) {

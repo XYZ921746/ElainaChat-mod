@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,12 +13,34 @@ import (
 )
 
 // 手机端页面固定从这个源发出请求（Capacitor Android）。安卓的 127.0.0.1 是整机共享的，
-// 同机别的 App 连过来时 RemoteAddr 同样是回环 —— 所以桌面那套「本机即可信」在手机上
-// 不成立，真正的边界是这道 Origin 白名单（与旧 Node bootstrap 的 ALLOWED_ORIGIN 同值）。
+// 同机别的 App 连过来时 RemoteAddr 同样是回环 —— 桌面那套「本机即可信」在手机上不成立。
+// 但 Origin 是客户端自己写的请求头，单独用它当边界等于没边界：同机任意 App 带一个
+// Origin: https://localhost 就能读走全部会话与密钥。所以服务模式另需一份只有本应用
+// 页面拿得到的凭据（serviceToken，见 handleServiceAuth），Origin 只当 CORS 的第一道筛子。
 const serviceOrigin = "https://localhost"
 
 func serviceOriginAllowed(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Origin")), serviceOrigin)
+}
+
+// serviceTokenOK 校验本机 API 凭据。token 由 Java 侧生成、经环境变量交给 Go、
+// 再由 Capacitor 桥交给页面，同机其它 App 既读不到环境变量也拿不到桥。
+// 时间比较用 subtle 常量时间，避免按响应时间逐字节猜。
+//
+// 只认 Authorization 头，不认查询串：查询串会进访问日志、Referer 与浏览器历史，
+// 等于把凭据写成明文。APK 上需要凭据的请求都能设头（插件资源走 _capacitor_file_，
+// SSE 在原生形态不开），唯一的例外是 sendBeacon 的客户端日志 —— 那条丢了不影响功能。
+func (s *Server) serviceTokenOK(r *http.Request) bool {
+	if s.serviceToken == "" {
+		// 没配 token（旧包 / 构建漏注入）：退回 Origin 单判据，宁可可用也不要让应用打不开。
+		// 启动日志会明确告警，便于发现「构建没带上 token」。
+		return true
+	}
+	presented := bearerToken(r)
+	if presented == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(presented), []byte(s.serviceToken)) == 1
 }
 
 // applyServiceCORS 回显 Origin 而不是写死 *（页面只有一个来源），并声明预检允许的方法与头。

@@ -204,10 +204,12 @@ function containerSlot(containerId, note) {
             // 宿主自己的关闭方式（× / 点遮罩 / Esc）一律走这里：各自写一遍隐藏会绕过 close()，spec.onClose 永不触发（插件在 onClose 里保存的设置、停掉的计时器就都没发生）。
             const dismiss = () => {
                 const openedId = overlay.getAttribute('data-mod-settings-id');
-                // 只在自己这块正开着时才转交给 close()：监听只绑一次、回调都是最先注册的那个，不判 openedId 就会拿 A 的 close 去关 B 的窗口。
-                if (openedId === key && window.ElainaMods
+                // 转交给**当前真正开着**的那个插件的 closeModSettings —— 不能拿闭包里的 key 去比：
+                // 监听只绑一次（绑的是第一个挂载者），拿 key 比对会让第二个及以后的插件走不到 close()，
+                // 它的 spec.onClose 就永远不触发（正是本段注释要防的那类问题）。
+                if (openedId && window.ElainaMods
                     && typeof window.ElainaMods.closeModSettings === 'function') {
-                    window.ElainaMods.closeModSettings(key);   // guardMod 兜住插件异常
+                    window.ElainaMods.closeModSettings(openedId);   // guardMod 兜住插件异常
                     return;
                 }
                 overlay.removeAttribute('data-mod-settings-id');

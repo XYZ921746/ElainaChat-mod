@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,7 +65,10 @@ type Server struct {
 	rebuildMu sync.Mutex
 
 	serviceMode bool
-	shutdown    func()
+	// serviceToken 是服务模式下的本机 API 凭据（见 service.go 的 serviceTokenOK）。
+	// 空串表示没注入（旧包），此时退回 Origin 单判据。
+	serviceToken string
+	shutdown     func()
 	closing     chan struct{}
 	closeOnce   sync.Once
 	startedAt   time.Time
@@ -116,6 +120,7 @@ func New(cfg *config.Config, log *logx.Logger, authStore *auth.Store, guard *aut
 		closing:       make(chan struct{}),
 		allowedHosts:  buildAllowedHosts(cfg),
 		serviceMode:   cfg.ServiceMode,
+		serviceToken:  cfg.ServiceToken,
 		startedAt:     time.Now(),
 	}
 	// 共享导出与普通导出共用 buildBackupWithSecrets：手机端 Key 只在 Keystore 里，
@@ -144,14 +149,14 @@ func (s *Server) SetConfigPath(path string) { s.configPath = path }
 // /api/memory/* 返回 501，页面改动只留在页面内存。
 func (s *Server) SetMemoryIndex(index *memoryindex.Store) { s.memory = index }
 
-// StartAnnouncements 起公告的后台定时拉取：缓存预热，用户打开面板时不用等一次网络往返。
-// 传 nil 时用默认服务（已由 New 装配）。
 // SecretResolver 暴露给装配方（main）：relay 用它按 keyRef 取凭据，
 // 覆盖层优先（APK 同步来的会话期副本），其余落到磁盘密钥表。
 func (s *Server) SecretResolver() func(string) string {
 	return s.store.SecretResolver(s.secrets)
 }
 
+// StartAnnouncements 起公告的后台定时拉取：缓存预热，用户打开面板时不用等一次网络往返。
+// market.StartBackground 只等第一次按需拉取成功后才开始定时刷新 —— 启动时不访问商店源。
 func (s *Server) StartAnnouncements(ctx context.Context) {
 	if s.announce != nil {
 		s.announce.StartBackground(ctx)
@@ -251,6 +256,22 @@ func buildAllowedHosts(cfg *config.Config) map[string]struct{} {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lw := &logWriter{ResponseWriter: w}
 	started := time.Now()
+	// handler 的 panic 必须在这里收住并**留下日志**：http.Server 的连接级 recover 会把
+	// 栈写进 ErrorLog，而那个 logger 是 io.Discard —— 用户看到的是连接被重置、
+	// 服务端日志一片空白，排障没有起点。
+	defer func() {
+		if rec := recover(); rec != nil {
+			s.log.Errorf("HTTP", "handler panic：%s %s —— %v\n%s",
+				r.Method, r.URL.Path, rec, debug.Stack())
+			// 已经写过响应头就只能断连（net/http 会处理）；没写过则给一个 JSON 错误。
+			if lw.status == 0 {
+				writeJSON(lw, http.StatusInternalServerError, map[string]any{
+					"ok": false, "code": "INTERNAL_PANIC", "message": "服务端处理这个请求时出错了",
+				}, nil)
+			}
+			s.logRequest(r, lw.status, time.Since(started), lw.note)
+		}
+	}()
 	s.handle(lw, r)
 	s.logRequest(r, lw.status, time.Since(started), lw.note)
 }
@@ -272,6 +293,14 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		if !serviceOriginAllowed(r) {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"ok": false, "message": "只接受来自本应用页面的请求（缺少正确的 Origin）",
+			}, nil)
+			return
+		}
+		// Origin 由客户端自己写，不是凭据：同机任意 App 都能带一个正确的 Origin。
+		// 真正的边界是只有本应用页面拿得到的 token（Java 生成 → 环境变量 → Capacitor 桥）。
+		if !s.serviceTokenOK(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"ok": false, "code": "SERVICE_TOKEN_INVALID", "message": "本机服务凭据无效",
 			}, nil)
 			return
 		}
@@ -315,12 +344,15 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		if s.cert != nil {
 			httpsPort = s.Port()
 		}
+		// instance 让桌面壳确认「端口上这个服务是我刚起的那个」：本地任意进程占着同一端口
+		// 都能回 200，壳没有别的办法分辨（壳模式没有地址栏，被顶替就是一次钓鱼）。
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":        true,
 			"httpsPort": httpsPort,
 			"httpPort":  s.Port(),
 			"version":   s.cfg.Version,
 			"edition":   s.cfg.Edition,
+			"instance":  s.cfg.ShellInstance,
 		}, nil)
 		return
 	}
@@ -606,6 +638,12 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		// 自定义源随查询串传入：它不进共享缓存（用户改完地址该立刻生效）。
 		// 自定义源是客户端可控的地址，必须过与 /api/provider/* 同一套目标校验，
 		// 否则已鉴权客户端能让服务端 GET 任意内网/元数据地址并回传内容。
+		// 放行口径透传到 market 的拨号期复检：入口校验与真实拨号之间域名可以换 IP，
+		// 两端必须用同一个 allowInternal，否则校验过了的地址在拨号时又被拦或反之。
+		allowInternal := false
+		if s.relay != nil {
+			allowInternal = s.relay.AllowInternalFor(r.RemoteAddr)
+		}
 		if source := strings.TrimSpace(r.URL.Query().Get("source")); source != "" {
 			if s.relay == nil {
 				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "message": "自定义商店源不可用"}, nil)
@@ -616,7 +654,7 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 				return
 			}
 		}
-		result := s.market.Get(r.Context(), r.URL.Query().Get("source"))
+		result := s.market.Get(r.Context(), r.URL.Query().Get("source"), allowInternal)
 		writeJSON(w, http.StatusOK, result, nil)
 		return
 	case pathname == "/favicon.ico":
@@ -771,10 +809,10 @@ func querySuffix(raw string) string {
 
 func (s *Server) isAuthenticated(r *http.Request) bool {
 	if s.serviceMode {
-		// 手机端的边界是 Origin 白名单（handle 开头的 serviceOriginAllowed），不是会话：
-		// 页面在 https://localhost、服务在 http://127.0.0.1:<port>，是跨源，SameSite=Strict
-		// 的会话 cookie 不会被浏览器发出去，页面也没有登录流程。在这里再要求会话，
-		// 结果就是「一设访问密码，应用立刻全部 401 且没有任何恢复路径」。
+		// 手机端不用会话：页面在 https://localhost、服务在 http://127.0.0.1:<port>，
+		// 是跨源，SameSite=Strict 的会话 cookie 不会被浏览器发出去，页面也没有登录流程。
+		// 在这里再要求会话，结果就是「一设访问密码，应用立刻全部 401 且没有任何恢复路径」。
+		// 本机请求的身份由 service.go 的 serviceTokenOK 保证（Origin + token 双判据）；
 		// 访问密码在手机上只承担局域网共享的凭据（handleShareLogin），不参与本机鉴权。
 		return true
 	}
@@ -818,6 +856,8 @@ func (s *Server) handleLogin(w *logWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":      false,
 			"code":    "PASSWORD_NOT_SET",
+			// D24 例外②：这条文案的唯一消费者是服务端自渲染的登录页（login.go 把 json.message
+			// 直接显示在表单下方），不经过前端；写页面路径不会与前端文案分叉。
 			"message": "尚未设置访问密码：现在打开应用不需要登录。请先在「设置 → 高级 → 访问密码」里设置一个密码，再用它登录。",
 		}, nil)
 		return

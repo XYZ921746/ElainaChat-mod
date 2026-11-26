@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
+	"time"
 )
 
 // ConversationChange 是一次会话增量提交。三个字段都可省略：
@@ -27,6 +28,11 @@ type ConversationChange struct {
 	Upserts []json.RawMessage `json:"upserts"`
 	Deletes []string          `json:"deletes"`
 	Order   []string          `json:"order"`
+	// Tombstones 是同步过来的删除墓碑（id → 毫秒）。与 Deletes 的区别：
+	// Deletes 是「此刻用户点了删除」，无条件生效（用户就在眼前删的）；
+	// 墓碑是「某台设备在某个时刻删过」，只在墓碑不早于条目 updatedAt 时才删 ——
+	// 删完又被别的设备编辑过的会话，编辑优先（否则一次迟到的墓碑会吞掉新内容）。
+	Tombstones map[string]int64 `json:"-"`
 }
 
 // RejectedConversation 是一条没能并入的提交，附带原因供前端提示。
@@ -47,11 +53,27 @@ type ConversationMergeResult struct {
 	Changed  bool                   `json:"changed"`
 }
 
-// convEntry 是解析后的一条会话：id 与它的原始字段表。
-// 保留字段表而不是整个 RawMessage，是为了能就地合并标量字段与消息列表。
+// convEntry 是解析后的一条会话：id、它的原始字段表与 updatedAt 时间戳。
+// 保留字段表而不是整个 RawMessage，是为了能就地合并标量字段与消息列表；
+// updatedAt 单独解析出来给墓碑比对用（「删了又回来」要靠它判断先后）。
 type convEntry struct {
-	id     string
-	fields map[string]json.RawMessage
+	id        string
+	fields    map[string]json.RawMessage
+	updatedAt int64 // 毫秒；0 = 没写或解析不出
+}
+
+// convUpdatedAtMillis 读 updatedAt（ISO8601 字符串）并转成毫秒；解析不了返回 0。
+func convUpdatedAtMillis(fields map[string]json.RawMessage) int64 {
+	text := jsonStringValue(fields["updatedAt"])
+	if text == "" {
+		return 0
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if parsed, err := time.Parse(layout, text); err == nil {
+			return parsed.UnixMilli()
+		}
+	}
+	return 0
 }
 
 // parseConvEntries 把会话数组解析成条目表，跳过结构不合法的元素。
@@ -67,23 +89,35 @@ func parseConvEntries(raw string) []convEntry {
 	out := make([]convEntry, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
-		trimmed := bytes.TrimSpace(item)
-		if len(trimmed) == 0 || trimmed[0] != '{' {
+		entry, ok := parseConvEntry(item)
+		if !ok {
 			continue
 		}
-		fields := map[string]json.RawMessage{}
-		if json.Unmarshal(trimmed, &fields) != nil {
-			continue
-		}
-		id := ensureID(fields, "conv")
 		// 同一 id 只登记一次，位置取首次出现（与 writeCollection 一致）。
-		if _, dup := seen[id]; dup {
+		if _, dup := seen[entry.id]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
-		out = append(out, convEntry{id: id, fields: fields})
+		seen[entry.id] = struct{}{}
+		out = append(out, entry)
 	}
 	return out
+}
+
+// parseConvEntry 解析单条会话；非对象 / 解析失败 / id 不合法都返回 false。
+func parseConvEntry(item json.RawMessage) (convEntry, bool) {
+	trimmed := bytes.TrimSpace(item)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return convEntry{}, false
+	}
+	fields := map[string]json.RawMessage{}
+	if json.Unmarshal(trimmed, &fields) != nil {
+		return convEntry{}, false
+	}
+	id := ensureID(fields, "conv")
+	if id == "" {
+		return convEntry{}, false
+	}
+	return convEntry{id: id, fields: fields, updatedAt: convUpdatedAtMillis(fields)}, true
 }
 
 // mergeConversations 把一次增量并进现有条目表，返回新表与统计。
@@ -107,6 +141,15 @@ func mergeConversations(existing []convEntry, change ConversationChange) ([]conv
 		}
 		deleteSet[id] = struct{}{}
 	}
+	// 墓碑：别的设备（或本设备的旧提交）留下的删除意图，只在「墓碑不早于条目 updatedAt」
+	// 时才生效 —— 删完又被谁编辑过的会话，新内容优先，否则一次迟到的墓碑会把它吞掉。
+	tombstoned := func(id string, updatedAt int64) bool {
+		at, ok := change.Tombstones[id]
+		if !ok {
+			return false
+		}
+		return updatedAt <= 0 || at >= updatedAt
+	}
 
 	changed := false
 	for _, raw := range change.Upserts {
@@ -128,6 +171,11 @@ func mergeConversations(existing []convEntry, change ConversationChange) ([]conv
 		if _, doomed := deleteSet[id]; doomed {
 			continue
 		}
+		incomingAt := convUpdatedAtMillis(fields)
+		if tombstoned(id, incomingAt) {
+			// 这条在别的设备上被删过，且删除不早于这次提交：不复活。
+			continue
+		}
 		if at, exists := byID[id]; exists {
 			combined := mergeConversation(merged[at].fields, fields)
 			// 合并后与原文一致就不算变化：避免同一份内容反复广播、反复触发其它设备重渲染。
@@ -135,21 +183,23 @@ func mergeConversations(existing []convEntry, change ConversationChange) ([]conv
 				continue
 			}
 			merged[at].fields = combined
+			merged[at].updatedAt = convUpdatedAtMillis(combined)
 			result.Applied = append(result.Applied, id)
 			changed = true
 			continue
 		}
 		byID[id] = len(merged)
-		merged = append(merged, convEntry{id: id, fields: fields})
+		merged = append(merged, convEntry{id: id, fields: fields, updatedAt: incomingAt})
 		result.Applied = append(result.Applied, id)
 		changed = true
 	}
 
-	// 删除：从条目表里摘掉，位置与顺序随之收敛。
-	if len(deleteSet) > 0 {
+	// 删除：显式删除与生效的墓碑一起从条目表里摘掉，位置与顺序随之收敛。
+	if len(deleteSet) > 0 || len(change.Tombstones) > 0 {
 		kept := merged[:0]
 		for _, entry := range merged {
-			if _, doomed := deleteSet[entry.id]; doomed {
+			_, explicit := deleteSet[entry.id]
+			if explicit || tombstoned(entry.id, entry.updatedAt) {
 				result.Deleted = append(result.Deleted, entry.id)
 				changed = true
 				continue

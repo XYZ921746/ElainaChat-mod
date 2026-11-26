@@ -30,6 +30,9 @@ const (
 	CharacterCurrentKey = "elaina_open_current_card"
 	CharacterActiveKey  = "elaina_open_character_card"
 	ConversationKey     = "elaina_open_conversations"
+	// ConvTombstoneKey 是会话删除墓碑（{id: 毫秒}）：合并语义下「不在本次提交里」不再表示删除，
+	// 删除必须显式留痕，否则别的设备下次同步会把删掉的会话带回来。
+	ConvTombstoneKey = "elaina_open_conv_tombstones"
 	MemoryKey           = "elaina_open_memory_core"
 	SettingsKey         = "elaina_open_settings"
 
@@ -223,12 +226,16 @@ func (s *Store) loadLocked() (map[string]string, error) {
 func (s *Store) Save() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.saveLocked()
+	// Save 是「把当前缓存原样落盘」（迁移 / 内部整理），不合并。
+	return s.saveLocked(false)
 }
 
 // saveLocked 是 Save 的内核，要求调用方已持有写锁：ImportBackup 需要把改缓存、
 // 清分类与落盘框进同一段锁里，拆成两次获取会与并发的 Save 交错踩同一批文件。
-func (s *Store) saveLocked() error {
+// mergeConv 表示这次落盘要按 id 合并会话（页面补丁写入）。
+// 导入替换、迁移、备份恢复必须传 false —— 它们的语义就是「以这份为准」，
+// 合并会让「replace 导入清盘」和「正常删除进回收站」两条既有护栏失效。
+func (s *Store) saveLocked(mergeConv bool) error {
 	s.mu.RLock()
 	cache := cloneMap(s.cache)
 	s.mu.RUnlock()
@@ -241,7 +248,7 @@ func (s *Store) saveLocked() error {
 	}
 	s.recoveredDuringSave = false
 	before := s.snapshotCollectionEntries()
-	if err := s.writeClassified(cache); err != nil {
+	if err := s.writeClassified(cache, mergeConv); err != nil {
 		// 进程内已报错的失败写入：新落盘的条目文件是孤儿（索引没更新成功），
 		// 留着会被下一次保存的恢复护栏当成丢失数据回填，等于把用户已收到
 		// 失败答复的补丁悄悄提交。崩溃留下的孤儿没有这份记录，仍走回填。
@@ -291,7 +298,9 @@ func (s *Store) MergeAndSave(patch map[string]*string) (int, error) {
 	keys := len(patch)
 	s.mu.Unlock()
 
-	if err := s.saveLocked(); err != nil {
+	// 页面补丁写入要按 id 合并会话：前端每次提交整表，整表覆盖会让另一台设备的
+	// 新会话被当成「不在提交里」删掉。导入/迁移走 Save，不合并。
+	if err := s.saveLocked(true); err != nil {
 		s.Invalidate()
 		return 0, err
 	}
@@ -314,6 +323,21 @@ func (s *Store) MergeConversations(change ConversationChange) (ConversationMerge
 		s.mu.Lock()
 	}
 	existing := parseConvEntries(s.cache[ConversationKey])
+	// 墓碑随增量一起参与判断：别的设备删过的会话，不能被这台设备的一次旧提交复活。
+	// 与调用方传入的合并而不是覆盖：调用方（测试 / 内部调用）可能带着墓碑进来，
+	// 覆盖掉它等于让「只发墓碑」的那次提交变成空操作。
+	stored := parseConversationTombstones(s.cache[ConvTombstoneKey])
+	if len(stored) > 0 {
+		if change.Tombstones == nil {
+			change.Tombstones = stored
+		} else {
+			for id, at := range stored {
+				if prev, exists := change.Tombstones[id]; !exists || at > prev {
+					change.Tombstones[id] = at
+				}
+			}
+		}
+	}
 	s.mu.Unlock()
 
 	_, result := mergeConversations(existing, change)
@@ -327,7 +351,8 @@ func (s *Store) MergeConversations(change ConversationChange) (ConversationMerge
 	s.cache[ConversationKey] = result.Merged
 	s.mu.Unlock()
 
-	if err := s.saveLocked(); err != nil {
+	// false：会话在内存里已经合并好了，落盘时不要再走整表合并（那是给旧客户端的适配层）。
+	if err := s.saveLocked(false); err != nil {
 		// 写盘失败必须让缓存作废：内存里已是合并后的值，磁盘上还是旧的，
 		// 留着这份缓存会让下一次 Load 读到与磁盘不一致的数据。
 		s.Invalidate()
@@ -1399,7 +1424,7 @@ func (s *Store) rollbackNewCollectionEntries(before map[string]map[string]struct
 	}
 }
 
-func (s *Store) writeClassified(cache map[string]string) error {
+func (s *Store) writeClassified(cache map[string]string, mergeConv bool) error {
 	if raw, ok := cache[MemoryKey]; ok {
 		if !s.writeMemory(raw) {
 			return fmt.Errorf("记忆数据不是合法 JSON")
@@ -1412,11 +1437,93 @@ func (s *Store) writeClassified(cache map[string]string) error {
 		}
 	}
 	if raw, ok := cache[ConversationKey]; ok {
+		if mergeConv {
+			// 整表写（旧客户端 / APK / 本机整份保存）也走同一个合并内核：
+			// 把「整份数组」当成一次 upserts，用它自己的顺序当 order，删除只由墓碑表达。
+			// 基线必须取磁盘而不是 cache —— 调用方已经把 cache 覆盖成这次提交的整表了。
+			merged := s.mergeWholeArrayConversations(raw, cache[ConvTombstoneKey])
+			raw = merged
+			// 合并结果必须回写缓存：Load 命中缓存时直接返回 s.cache，不回写的话
+			// 刚被合并保留下来的条目在本次进程内读不到（要等重启或 Invalidate 才出现）。
+			s.mu.Lock()
+			if s.cache != nil {
+				s.cache[ConversationKey] = merged
+			}
+			s.mu.Unlock()
+		}
 		if !s.writeCollection(raw, s.convDir, "conv", "") {
 			return fmt.Errorf("对话数据不是合法 JSON 数组")
 		}
 	}
 	return nil
+}
+
+// mergeWholeArrayConversations 把「整份数组提交」适配到增量合并内核。
+// 为什么不能直接整表覆盖：前端每次保存提交整份 state.conversations，两台设备同时在线时，
+// A 的整表写回会把 B 刚建、A 还没见过的会话当成「不在提交里」删掉。
+// 旧版靠一套独立的整表合并实现处理这条路径，现在统一走 conversations.go 的内核，
+// 避免「整表写」和「增量写」两套合并规则各自演化。
+func (s *Store) mergeWholeArrayConversations(raw, tombstoneRaw string) string {
+	var items []json.RawMessage
+	if json.Unmarshal([]byte(raw), &items) != nil {
+		return raw // 不是数组：交给 writeCollection 报错，不在这里吞掉
+	}
+	change := ConversationChange{Upserts: items, Tombstones: parseConversationTombstones(tombstoneRaw)}
+	for _, item := range items {
+		if entry, ok := parseConvEntry(item); ok {
+			change.Order = append(change.Order, entry.id)
+		}
+	}
+	merged, _ := mergeConversations(s.readConvEntriesFromDisk(), change)
+	return marshalConvEntries(merged)
+}
+
+// readConvEntriesFromDisk 读会话目录的当前条目，作为整表合并的基线。
+// 读不出的条目直接跳过（与 mergeConversations 的原实现同口径）：
+// 这里只做合并，磁盘健康判定由 writeCollection 的护栏负责。
+func (s *Store) readConvEntriesFromDisk() []convEntry {
+	entries, err := os.ReadDir(s.convDir)
+	if err != nil {
+		return nil
+	}
+	out := make([]convEntry, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".json") || name == "index.json" {
+			continue
+		}
+		blob, readErr := os.ReadFile(filepath.Join(s.convDir, name))
+		if readErr != nil {
+			continue
+		}
+		if parsed, ok := parseConvEntry(blob); ok {
+			out = append(out, parsed)
+		}
+	}
+	return out
+}
+
+// parseConversationTombstones 解析删除墓碑（{id: 毫秒时间戳}）。解析不了就是空表：
+// 合并退化成「按 id 取较新」，仍然不会整表覆盖（只是「删了又回来」会复现）。
+// parseConversationTombstones 解析删除墓碑（{id: 毫秒时间戳}）。
+// 单位必须与 convEntry.updatedAt 一致（都是毫秒）：一边纳秒一边毫秒会让
+// 「墓碑不早于条目」恒真，墓碑就会把所有会话都删掉。解析不了就是空表：
+// 合并退化成「按 id 取较新」，仍然不会整表覆盖（只是「删了又回来」会复现）。
+func parseConversationTombstones(raw string) map[string]int64 {
+	out := map[string]int64{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	parsed := map[string]json.Number{}
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return out
+	}
+	for id, num := range parsed {
+		if at, err := num.Int64(); err == nil && at > 0 {
+			out[id] = at
+		}
+	}
+	return out
 }
 
 func (s *Store) writeMisc(cache map[string]string) error {

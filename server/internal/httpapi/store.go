@@ -94,7 +94,24 @@ func (s *Server) handleStoreGet(w http.ResponseWriter, r *http.Request) {
 	if s.memory != nil {
 		delete(data, store.MemoryKey)
 	}
+	// 密钥表只发给本机（或手机服务模式 —— 那条路的身份由 serviceToken 证明，不是 RemoteAddr）。
+	// 局域网设备凭一个共享访问密码就能连上来，把全部 API Key 原文交出去等于把计费凭据一起给了；
+	// 密钥的用途是「服务端按 keyRef 取用」，页面没有任何需要读原文的场景（APK 导入后写 Keystore
+	// 是唯一例外，那也在服务模式里）。
+	if !s.isLocalOrService(r) {
+		delete(data, store.SecretsKey)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data}, nil)
+}
+
+// isLocalOrService 判断这次请求是否来自「可以看密钥原文」的一方：
+// 本机，或手机服务模式（页面在 https://localhost，RemoteAddr 恒为回环，
+// 真正的身份由 handle 开头的 serviceToken 校验保证）。
+func (s *Server) isLocalOrService(r *http.Request) bool {
+	if s.serviceMode {
+		return true
+	}
+	return isLocal(r)
 }
 
 func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
@@ -132,14 +149,26 @@ func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
 	}
 
 	if len(patch) > 0 {
-		payload := storeChangePayload{
-			Type: "store-change",
-			Keys: sortedKeys(patch),
-			Data: patch,
-			From: r.Header.Get("X-Store-Client"),
+		// 密钥表不进广播：SSE 是发给所有订阅者的（含局域网设备），把 Key 原文推给它们
+		// 等于绕过「只有本机才能看密钥」那道门。密钥的用途是服务端按 keyRef 取用，
+		// 其它设备没有需要读原文的场景 —— 它们各自的 Key 走自己的 Keystore / 本机密钥表。
+		broadcastPatch := make(map[string]*string, len(patch))
+		for k, v := range patch {
+			if k == store.SecretsKey {
+				continue
+			}
+			broadcastPatch[k] = v
 		}
-		if encoded, err := json.Marshal(payload); err == nil {
-			s.storeHub.broadcast(encoded, payload.From)
+		if len(broadcastPatch) > 0 {
+			payload := storeChangePayload{
+				Type: "store-change",
+				Keys: sortedKeys(broadcastPatch),
+				Data: broadcastPatch,
+				From: r.Header.Get("X-Store-Client"),
+			}
+			if encoded, err := json.Marshal(payload); err == nil {
+				s.storeHub.broadcast(encoded, payload.From)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keys": keys}, nil)

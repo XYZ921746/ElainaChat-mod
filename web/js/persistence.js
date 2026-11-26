@@ -53,6 +53,68 @@ function saveConversations() {
 function resetConversationSaveBaseline() {
     convSavedSnapshot = null;
 }
+
+/* 会话删除墓碑：{ id: 删除时间(ms) }。
+   服务端对会话做按 id 合并（多端/多标签不再互相整表覆盖），合并语义下「不在本次提交里」
+   已经不能表达「删掉了」—— 它同样表示「这台设备还没见过那条」。所以删除必须显式留痕：
+   写一条墓碑，服务端据此删；保留 30 天，够覆盖任何设备的离线期。 */
+const CONV_TOMBSTONE_KEY = 'elaina_open_conv_tombstones';
+const CONV_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function readConversationTombstones() {
+    try {
+        const raw = JSON.parse(Store.getItem(CONV_TOMBSTONE_KEY) || '{}');
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+        const now = Date.now();
+        const out = {};
+        for (const id of Object.keys(raw)) {
+            const at = Number(raw[id]);
+            if (id && Number.isFinite(at) && now - at < CONV_TOMBSTONE_TTL_MS) out[id] = at;
+        }
+        return out;
+    } catch (e) { return {}; }
+}
+
+function markConversationsDeleted(ids) {
+    const list = (Array.isArray(ids) ? ids : [ids]).map((v) => String(v || '')).filter(Boolean);
+    if (!list.length) return;
+    const map = readConversationTombstones();
+    const now = Date.now();
+    list.forEach((id) => { map[id] = now; });
+    try { Store.setItem(CONV_TOMBSTONE_KEY, JSON.stringify(map)); } catch (e) { /* 存不下时仍会整表写回，删除不丢 */ }
+}
+
+function clearConversationTombstones(ids) {
+    const list = (Array.isArray(ids) ? ids : [ids]).map((v) => String(v || '')).filter(Boolean);
+    if (!list.length) return;
+    const map = readConversationTombstones();
+    let changed = false;
+    list.forEach((id) => { if (id in map) { delete map[id]; changed = true; } });
+    if (!changed) return;
+    try { Store.setItem(CONV_TOMBSTONE_KEY, JSON.stringify(map)); } catch (e) { /* 忽略 */ }
+}
+
+/** 本地应用墓碑：把「已被删、但服务端还没同步到本机」的会话从内存状态里剔除。
+    离线删除后重启时，服务端的会话列表仍带着那条 —— 只发墓碑不本地过滤，它会在界面上复活。 */
+function applyConversationTombstonesToState() {
+    const map = readConversationTombstones();
+    const ids = Object.keys(map);
+    if (!ids.length) return;
+    const removed = [];
+    state.conversations = state.conversations.filter((c) => {
+        if (!c || !c.id) return true;
+        const deletedAt = map[String(c.id)];
+        if (!deletedAt) return true;
+        // 墓碑不早于会话的 updatedAt 才认为该删（之后又被编辑过的保留，与服务端同口径）。
+        const updatedAt = Date.parse(c.updatedAt || '') || 0;
+        if (deletedAt < updatedAt) return true;
+        removed.push(String(c.id));
+        return false;
+    });
+    // 只对「本次真的剔掉了」的会话补发增量删除：墓碑会留 30 天，
+    // 对早已不在列表里的 id 反复发删除只是白占带宽。
+    removed.forEach((id) => Store.deleteConversation(id));
+}
 function saveCategories() {
     Store.setItem('elaina_open_categories', JSON.stringify(state.categories));
 }
@@ -471,13 +533,16 @@ async function syncSecretsToServer(force = false) {
         secrets[name] = (value && typeof value === 'object') ? value : String(value ?? '');
     });
     try {
-        const response = await fetch('/api/secrets', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ secrets })
-        });
+        // 必须带超时：这条在首屏 init 的 await 链上（loadApiSecrets → syncSecretsToServer）。
+        // 服务端「接住连接但不回包」时，没有超时的 fetch 会一直挂着，init 停在原地 ——
+        // 事件绑定不执行、markAppReady 不发出（插件永不启动），界面能点但按钮全没反应。
+        const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secrets }) };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            init.signal = AbortSignal.timeout(8000);
+        }
+        const response = await fetch('/api/secrets', init);
         if (response.ok) secretsSyncedOnce = true;
-    } catch (e) { /* 服务不可用：下次保存或启动再试 */ }
+    } catch (e) { /* 服务不可用 / 超时：下次保存或启动再试 */ }
 }
 
 async function saveApiSecrets(secrets, { inline = false } = {}) {

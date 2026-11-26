@@ -349,15 +349,26 @@ async function caseErrorBoundary(c) {
     };
     walk(SERVER_DIR);
 
-    // 允许写用户导航文案的例外（读者分别是模型 / 插件作者 / 服务端自渲染的登录页）。
+    // 允许写用户导航文案的例外（读者分别是模型 / 服务端自渲染的登录页）。
     // 只列实际会命中的文件 —— 空例外等于给将来的违规留后门，所以新加例外必须有命中的
     // 理由，并在 AGENTS.md D24 的例外说明里同步。
+    // plugin/host.go 已不在例外里：它的失败原因落在插件卡片上（给用户读），
+    // 而前端已按 PLUGIN_NOT_ENABLED 生成了同一句文案 —— 后端那份是 D24 第五条禁止的重复。
     const NAV_COPY_EXCEPTIONS = {
         'httpapi/agent.go': 'agentDisabledMessage 会随工具结果回灌给模型读',
         'httpapi/browser.go': '拒绝原因同时进模型上下文',
-        'httpapi/server.go': '登录响应带设置路径；登录页由服务端渲染',
-        'plugin/host.go': '装载失败原因落在插件卡片（D20）',
+        'httpapi/server.go': '登录响应由服务端自渲染的 login.go 直接显示',
     };
+
+    // 例外清单必须每条都真命中：留一条不命中的例外，等于给将来的违规开一个静默放行的口子。
+    for (const [rel, why] of Object.entries(NAV_COPY_EXCEPTIONS)) {
+        const full = path.join(SERVER_DIR, rel);
+        let src = '';
+        try { src = readFileSync(full, 'utf8'); } catch { src = ''; }
+        const hit = src.split('\n').some((line) => !line.trim().startsWith('//')
+            && [...line.matchAll(/"([^"\n]*)"/g)].some((m) => /设置\s*(→|->)\s*/.test(m[1])));
+        c.ok(hit, `例外「${rel}」确实命中导航文案（否则该例外应删除）`, why);
+    }
 
     const offenders = [];
     for (const file of goFiles) {

@@ -24,6 +24,13 @@ import (
 // （dir /s、读大文件）会把服务端内存吃光；与 Node 宿主的 maxBuffer 对齐。
 const maxExecOutput = 32 * 1024 * 1024
 
+// ctx.exec 的超时钳制区间：上限与宿主自己的 handlerTimeout 同量级（插件命令再慢也不该
+// 独占 VM 锁更久），下限挡住 timeoutMs: 1 这类几乎必然失败的值。
+const (
+	execTimeoutMin = 1 * time.Second
+	execTimeoutMax = 2 * time.Minute
+)
+
 // cappedBuffer 只保留前 limit 字节，之后继续吞掉输出并记下"已截断"。
 // 超限时必须返回 len(p)、不能返回错误：给 exec 的 copy goroutine 报错会连带杀掉子进程。
 type cappedBuffer struct {
@@ -272,6 +279,41 @@ func (b *ctxBuilder) routeFn(call goja.FunctionCall) goja.Value {
 	})
 }
 
+// rejectRenderableInStaticDir 挡住「往声明为 static 的目录里写可被同源渲染的文件」。
+// 这类目录由宿主 servePluginStatic 按 mime:auto 以真实 Content-Type 发出，
+// 插件写进去的 .html / .js 就等同于在应用源上执行脚本 —— 而那只需要 fs-write
+// （一个非高危能力），等于绕过 exec 的能力清单拿到同源执行。
+// 插件根目录的入口与面板不在此列：它们不是 static 前缀，宿主不会按 text/html 发。
+// clampExecTimeout 钳住插件自报的 exec 超时：execFn 在 VM 锁内同步跑 cmd.Run，
+// 而 vm.Interrupt 只打断 JS 字节码、打不断 Go 里的阻塞调用。插件写 timeoutMs: 3600000
+// 就能把该插件的 VM 锁占一小时，它自己的全部路由排队超时。
+func clampExecTimeout(d time.Duration) time.Duration {
+	if d > execTimeoutMax {
+		return execTimeoutMax
+	}
+	if d < execTimeoutMin {
+		return execTimeoutMin
+	}
+	return d
+}
+
+func (b *ctxBuilder) rejectRenderableInStaticDir(target string) error {
+	if len(b.decl.Statics) == 0 {
+		return nil
+	}
+	ext := strings.ToLower(filepath.Ext(target))
+	if ext != ".html" && ext != ".htm" && ext != ".js" && ext != ".mjs" && ext != ".svg" && ext != ".xml" {
+		return nil
+	}
+	for _, st := range b.decl.Statics {
+		dir := filepath.Join(b.dir, filepath.FromSlash(st.Dir))
+		if fsx.PathInside(target, dir) {
+			return fmt.Errorf("不能往静态目录（%s，会被同源渲染）里写 %s 文件：%s", st.URL, ext, filepath.Base(target))
+		}
+	}
+	return nil
+}
+
 func (b *ctxBuilder) staticDirFn(url string) string {
 	b.need("static-read", "ctx.staticDir（读静态目录）")
 	u := strings.TrimSpace(url)
@@ -391,6 +433,13 @@ func (b *ctxBuilder) fsObject() map[string]any {
 			return promiseSync(vm, func() (any, error) {
 				target, err := b.safeWritePath(raw)
 				if err != nil {
+					return nil, err
+				}
+				// 落在「已声明为 static」的目录里时，只允许非可渲染类型：那类目录由宿主按
+				// mime:auto 以真实 Content-Type 发出，写进去的 .html/.js 就是在应用源上执行。
+				// 插件本体与面板（插件根目录下的 .js/.html）不在此列 —— 那是 manifest 声明的
+				// 入口与静态前缀之外，宿主不会按 text/html 发它们。
+				if err := b.rejectRenderableInStaticDir(target); err != nil {
 					return nil, err
 				}
 				if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -521,11 +570,11 @@ func (b *ctxBuilder) execFn(call goja.FunctionCall) goja.Value {
 			}
 		}
 	}
-	timeout := 30 * time.Second
+	timeout := clampExecTimeout(30 * time.Second)
 	if opts := call.Argument(2); !goja.IsUndefined(opts) && !goja.IsNull(opts) {
 		obj := opts.ToObject(vm)
 		if ms := obj.Get("timeoutMs"); !goja.IsUndefined(ms) && ms.ToInteger() > 0 {
-			timeout = time.Duration(ms.ToInteger()) * time.Millisecond
+			timeout = clampExecTimeout(time.Duration(ms.ToInteger()) * time.Millisecond)
 		}
 	}
 

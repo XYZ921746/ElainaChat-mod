@@ -54,7 +54,8 @@ type Result struct {
 	Message   string `json:"message,omitempty"`
 }
 
-// Service 带 TTL 缓存；并发请求共用一次拉取。
+// Service 带 TTL 缓存：过期前复用上次结果，过期后重新拉取。
+// 没有单飞（single-flight）：并发请求在冷启动时可能各拉一次，代价是一次多余的网络往返，换取实现简单。
 type Service struct {
 	TTL     time.Duration
 	Timeout time.Duration
@@ -65,10 +66,10 @@ type Service struct {
 	// Log 可为 nil（测试）：后台预拉取只在服务端日志可见，界面请求要等用户打开面板才有。
 	Log *logx.Logger
 
-	mu      sync.Mutex
-	cached  *Result
-	flight  *sync.WaitGroup
-	started bool
+	mu            sync.Mutex
+	cached        *Result
+	started       bool
+	successLogged bool
 }
 
 func New(log *logx.Logger) *Service {
@@ -81,9 +82,23 @@ func (s *Service) logf(format string, args ...any) {
 	}
 }
 
-func (s *Service) logWarnf(format string, args ...any) {
+// 源级失败明细走 DEBUG：网络不稳或某个源被 hosts 拦掉时，每个 TTL 都会全量失败一次，
+// 逐次记 WARN 会让默认日志（INFO 及以上）被同一条错误铺满。默认只留「正在拉取」与成功，
+// 排障时把日志级别调到 DEBUG 仍能看到每个源的失败原因。
+func (s *Service) logDebugf(format string, args ...any) {
 	if s.Log != nil {
-		s.Log.Warnf("Announce", format, args...)
+		s.Log.Debugf("Announce", format, args...)
+	}
+}
+
+// 成功只记一次：后台每 TTL 主动刷新，逐次记成功会在日志里铺成一条重复的时间线。
+func (s *Service) logSuccessOnce(format string, args ...any) {
+	s.mu.Lock()
+	first := !s.successLogged
+	s.successLogged = true
+	s.mu.Unlock()
+	if first {
+		s.logf(format, args...)
 	}
 }
 
@@ -155,6 +170,8 @@ func (s *Service) StartBackground(ctx context.Context) {
 	s.mu.Unlock()
 
 	go func() {
+		// 启动时只给一行可见状态；失败明细在 DEBUG，默认日志里不会堆成一条错误时间线。
+		s.logf("正在拉取公告…")
 		// 启动后先拉一次（失败无所谓，面板请求时还会再试）。
 		_ = s.fetch(ctx)
 		ticker := time.NewTicker(s.ttl())
@@ -176,15 +193,15 @@ func (s *Service) fetch(ctx context.Context) Result {
 	for _, source := range s.sources() {
 		items, err := s.fetchOne(ctx, source)
 		if err != nil {
-			s.logWarnf("公告源失败 %s：%v", source, err)
+			s.logDebugf("公告源失败 %s：%v", source, err)
 			lastErr = err.Error()
 			continue
 		}
 		// 拉到但内容为空也算成功：作者可能确实清空了公告，不该回退到旧缓存。
-		s.logf("公告拉取成功 %s：%d 条", source, len(items))
+		s.logSuccessOnce("公告拉取成功 %s：%d 条", source, len(items))
 		return Result{OK: true, Items: items, Source: source, CheckedAt: checkedAt}
 	}
-	s.logWarnf("全部公告源失败：%s", lastErr)
+	s.logDebugf("全部公告源失败：%s", lastErr)
 	return Result{OK: false, Items: []Item{}, CheckedAt: checkedAt,
 		Message: "所有公告源都拉取失败：" + lastErr}
 }

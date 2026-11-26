@@ -136,7 +136,14 @@ function refreshConversationBotEditor() {
     const btn = elements.conversationBotAvatarBtn;
     if (btn) {
         if (conversationBotAvatarDraft) {
-            btn.innerHTML = '<img src="' + conversationBotAvatarDraft + '" alt="" draggable="false">';
+            // 走 DOM 赋值而不是拼字符串：草稿来自文件选择（canvas 产出），但这条路径若哪天
+            // 接上别的来源，拼字符串就等于把 src 属性交给数据。赋值只当 URL 用，逃不出去。
+            const img = document.createElement('img');
+            img.alt = '';
+            img.setAttribute('draggable', 'false');
+            img.src = conversationBotAvatarDraft;
+            btn.textContent = '';
+            btn.appendChild(img);
         } else if (typeof conversationBotAvatarFallbackHtml === 'function') {
             btn.innerHTML = conversationBotAvatarFallbackHtml(conv);
         } else {

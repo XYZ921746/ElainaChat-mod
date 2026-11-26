@@ -63,6 +63,8 @@ public sealed class ShellHost
     private readonly StringBuilder _logTail = new();
     private Process? _server;
     private IntPtr _job = IntPtr.Zero;
+    /// <summary>本次启动生成、经环境变量交给服务端的实例标识（Probe 校验它）。</summary>
+    private string _instance = "";
 
     private ShellHost(Config cfg, string baseDir)
     {
@@ -157,6 +159,10 @@ public sealed class ShellHost
         psi.EnvironmentVariables["PORT"] = _cfg.Port.ToString();
         // 运行形态：服务端经 /api/server-info 转给前端，版本检测据此给出电脑版安装包
         psi.EnvironmentVariables["ELAINA_EDITION"] = "windows";
+        // 实例标识：壳生成、服务端回显。Probe 只认这个值 —— 本地任意进程占着同一端口
+        // 都能回 200，壳模式又没有地址栏，被顶替就是一次看不出来的钓鱼。
+        _instance = Guid.NewGuid().ToString("N");
+        psi.EnvironmentVariables["ELAINA_SHELL_INSTANCE"] = _instance;
 
         _server = Process.Start(psi) ?? throw new InvalidOperationException("无法启动服务端二进制：" + _serverExe);
         AssignProcessToJobObject(_job, _server.Handle);
@@ -196,7 +202,14 @@ public sealed class ShellHost
         return -1;
     }
 
-    /// <summary>TCP 连上后发一个 HTTP/1.0 GET，返回是否收到 200。</summary>
+    /// <summary>
+    /// TCP 连上后发一个 HTTP/1.0 GET，返回端口上的是否**我们刚启动的那个服务**。
+    ///
+    /// 只判 200 不够：本地任意进程占住这个端口都能回 200，而壳模式没有地址栏，
+    /// 被顶替后用户看到的是一个看不出区别的假应用（可能在假设置页里输入 Key）。
+    /// 所以要求响应体里的 instance 等于本次启动生成的标识 —— 那个值只经环境变量
+    /// 交给我们的子进程，冒充者拿不到。
+    /// </summary>
     private bool Probe(int port)
     {
         try
@@ -210,16 +223,25 @@ public sealed class ShellHost
             var req = "GET " + _cfg.ProbePath + " HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
             var bytes = Encoding.ASCII.GetBytes(req);
             tcp.GetStream().Write(bytes, 0, bytes.Length);
-            var buf = new byte[256];
-            int n = tcp.GetStream().Read(buf, 0, buf.Length);
-            if (n <= 0) return false;
-            var head = Encoding.ASCII.GetString(buf, 0, Math.Min(n, 12));
-            if (!head.StartsWith("HTTP/1.")) return false;
-            // 200-399 都算服务在线（302 重定向也是正常响应）
-            var sp = head.IndexOf(' ');
-            if (sp < 0 || sp + 3 > head.Length) return false;
-            var code = head.Substring(sp + 1, 3);
-            return code[0] == '2' || code[0] == '3';
+            using var ms = new MemoryStream();
+            var buf = new byte[1024];
+            int n;
+            // 读完整响应（HTTP/1.0 + Connection: close 会由服务端关闭），最多 64KB
+            while (ms.Length < 64 * 1024 && (n = tcp.GetStream().Read(buf, 0, buf.Length)) > 0)
+            {
+                ms.Write(buf, 0, n);
+            }
+            var raw = Encoding.UTF8.GetString(ms.ToArray());
+            if (!raw.StartsWith("HTTP/1.")) return false;
+            var sp = raw.IndexOf(' ');
+            if (sp < 0 || sp + 3 > raw.Length) return false;
+            var code = raw.Substring(sp + 1, 3);
+            if (code[0] != '2' && code[0] != '3') return false;
+            // 3xx 也算在线（升级 HTTPS 的 302），但同样必须带对实例标识 ——
+            // 没有 instance 字段的一律当「不是我们的服务」。
+            if (string.IsNullOrEmpty(_instance)) return false;
+            return raw.Contains("\"instance\":\"" + _instance + "\"")
+                || raw.Contains("\"instance\": \"" + _instance + "\"");
         }
         catch
         {

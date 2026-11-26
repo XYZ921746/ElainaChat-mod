@@ -35,6 +35,8 @@ const (
 	initTimeout     = 45 * time.Second
 	listTimeout     = 20 * time.Second
 	callTimeout     = 120 * time.Second
+	// mcpWriteTimeout 是单次 stdin 写的上限：子进程不读管道时不要无限期占着 writeMu。
+	mcpWriteTimeout = 10 * time.Second
 	maxLineBytes    = 8 * 1024 * 1024
 	// 工具结果进的是模型提示，不是日志：8MB 正文足够撑爆上下文，按更小的额度截断。
 	maxToolTextBytes = 256 * 1024
@@ -492,6 +494,13 @@ func (c *stdioClient) send(payload any) error {
 	// 写入整体持锁：两条请求的字节交错会让按行分帧的对端解析出垃圾。
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	// 写管道必须有截止：子进程活着但不再读 stdin（卡在写文件、被调试器暂停、
+	// 孙进程占着管道）时，Write 会永久阻塞并持着 writeMu —— 后续每条请求都排在它后面，
+	// 而 request() 的超时 timer 是在 send 之后才建立的，它救不了这一步。
+	if d, ok := stdin.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = d.SetWriteDeadline(time.Now().Add(mcpWriteTimeout))
+		defer func() { _ = d.SetWriteDeadline(time.Time{}) }()
+	}
 	_, err = stdin.Write(append(raw, '\n'))
 	return err
 }

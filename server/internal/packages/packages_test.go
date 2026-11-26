@@ -1,6 +1,8 @@
 package packages
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -40,8 +42,8 @@ func TestInstallModStripsTopDirAndBlocksExe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InstallMod: %v", err)
 	}
-	if res.Files != 2 || res.Skip != 0 {
-		t.Errorf("安装结果 files=%d skip=%d（.exe 应在解压层就被拦下）", res.Files, res.Skip)
+	if res.Files != 2 || res.Skip != 1 {
+		t.Errorf("安装结果 files=%d skip=%d（.exe 在解压层被拦下，且必须计入 skip 让用户看到）", res.Files, res.Skip)
 	}
 	if _, err := os.Stat(filepath.Join(m.ModsDir, "demo", "manifest.json")); err != nil {
 		t.Errorf("顶层目录没有剥掉或文件没落盘：%v", err)
@@ -132,7 +134,7 @@ func TestCollectRestoreRoundTrip(t *testing.T) {
 	for _, e := range entries {
 		files = append(files, zipx.File{Name: e.Name, Data: e.Data})
 	}
-	restored := m.Restore(files, false)
+	restored := m.Restore(files, nil, false)
 	if len(restored.Errors) != 0 || restored.Mods != 1 || restored.Skills != 1 {
 		t.Fatalf("Restore: %+v", restored)
 	}
@@ -145,7 +147,7 @@ func TestCollectRestoreRoundTrip(t *testing.T) {
 	if err := os.MkdirAll(target.SkillsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	restored = target.Restore(files, false)
+	restored = target.Restore(files, nil, false)
 	if len(restored.Errors) != 0 || restored.Mods != 1 || restored.Skills != 1 {
 		t.Fatalf("目标机 Restore: %+v", restored)
 	}
@@ -165,7 +167,7 @@ func TestRestoreDryRunCountsOnly(t *testing.T) {
 		{Name: "skills/notes/SKILL.md", Data: []byte("x")},
 		{Name: "data/settings.json", Data: []byte("{}")},
 	}
-	res := m.Restore(files, true)
+	res := m.Restore(files, nil, true)
 	if res.Mods != 1 || res.Skills != 1 || !res.DryRun {
 		t.Fatalf("dryRun 计数不对：%+v", res)
 	}
@@ -257,5 +259,60 @@ func TestConcurrentInstallSameID(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(m.ModsDir); len(left) != 1 {
 		t.Fatalf("安装后残留了临时目录：%v", left)
+	}
+}
+
+// 穿越条目在 Read 层就被剔掉：安装结果的 Skip 必须把它数进去，
+// 否则用户看到「已安装 N 个文件、跳过 0 个」，不知道危险条目被剔了。
+// zipx.Write 自身拒绝写穿越条目名，测试要用 archive/zip 直接构造原始字节。
+func makeZipWithUnsafeEntry(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range []struct{ name, data string }{
+		{"manifest.json", `{"id":"demo","name":"Demo"}`},
+		{"index.js", "console.log(1)"},
+		{"../escape.txt", "HACKED"},
+	} {
+		w, err := zw.Create(e.name)
+		if err != nil {
+			t.Fatalf("zip 条目 %s：%v", e.name, err)
+		}
+		if _, err := w.Write([]byte(e.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestInstallModCountsDroppedUnsafeEntry(t *testing.T) {
+	m := newManager(t)
+	blob := makeZipWithUnsafeEntry(t)
+	res, err := m.InstallMod(blob, "demo")
+	if err != nil {
+		t.Fatalf("InstallMod: %v", err)
+	}
+	if res.Files != 2 || res.Skip != 1 {
+		t.Fatalf("穿越条目应计入 Skip（2 文件 + 1 跳过），实际 %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(m.ModsDir, "demo", "manifest.json")); err != nil {
+		t.Fatalf("合法文件应照常落盘：%v", err)
+	}
+}
+
+// Restore 的 dropped 参数承接 Read 拦下的条目：Skipped = 自身过滤 + dropped。
+func TestRestoreCountsDroppedEntries(t *testing.T) {
+	m := newManager(t)
+	files := []zipx.File{
+		{Name: "mods/demo/manifest.json", Data: []byte(`{"id":"demo"}`)},
+		{Name: "mods/demo/index.js", Data: []byte("1")},
+	}
+	dropped := []string{"../escape.txt", "mods/demo/evil.exe"}
+	res := m.Restore(files, dropped, false)
+	if res.Mods != 1 || res.Skipped != 2 {
+		t.Fatalf("恢复计数应含 dropped：Mods=%d Skipped=%d", res.Mods, res.Skipped)
 	}
 }

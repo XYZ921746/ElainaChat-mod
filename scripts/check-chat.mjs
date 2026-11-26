@@ -64,6 +64,20 @@ async function caseProviders(c) {
     c.ok(/providerId: String\(providerId \|\| ''\),\s*\n\s*forceInlineKey: true,/.test(providersSrc),
         '★ 检测草稿带 providerId（空框时 keyRef 回退已存 Key）与 forceInlineKey');
 
+    // 只有思考没有正文：网关强制开思考、又不认 thinking 字段时，闲聊的 900 会在正文开始前被思考吃光。
+    // 主聊天路径与子代理路径都必须能用更大预算重试一次，否则用户那句消息直接报错。
+    console.log('\n=== 1c. 只有思考没有正文时的预算重试 ===');
+    {
+        const chatSrc = readFileSync(path.join(ROOT, 'web', 'js', 'chat.js'), 'utf8');
+        const configSrc = readFileSync(path.join(ROOT, 'web', 'js', 'core-config.js'), 'utf8');
+        c.ok(/const EMPTY_OUTPUT_RETRY_TOKEN_LIMIT = 4096;/.test(configSrc),
+            '★ 常量 EMPTY_OUTPUT_RETRY_TOKEN_LIMIT 在 core-config.js 定义（4096）');
+        c.ok(/err\.code === 'EMPTY_MODEL_OUTPUT'/.test(chatSrc) && /_emptyOutputRetried/.test(chatSrc),
+            '★ callAI 只对 EMPTY_MODEL_OUTPUT 重试一次（其它失败不白付请求）');
+        c.ok(/maxTokens: EMPTY_OUTPUT_RETRY_TOKEN_LIMIT/.test(chatSrc),
+            '★ 重试时显式抬高输出预算');
+    }
+
     console.log('\n=== 2. Go 侧覆盖三种协议 ===');
     for (const format of ['openai-compatible', 'anthropic', 'openai-responses']) {
         c.ok(goChat.includes('"' + format + '"'), 'chat.go 认识 ' + format);
@@ -98,6 +112,13 @@ async function caseProviders(c) {
     }
     c.ok(/inferApiErrorCode\(status, result\?\.payload \|\| null, message\)/.test(relayJs),
         'providerProxyError 把 payload 传给错误分类（否则 code 丢失）');
+    // 服务端信封的字段是驼峰 baseRespCode（writeChatUpstreamFailure），直连上游的响应是
+    // 下划线 base_resp.status_code。只认后者的话，MiniMax 的 1008/1004/1002 会落到 status>=500，
+    // 把「额度耗尽 / Key 失效」报成「服务暂时不可用」。
+    c.ok(/payload\?\.baseRespCode \|\| payload\?\.base_resp\?\.status_code/.test(coreChatJs),
+        '★ 错误分类同时认 baseRespCode（网关信封）与 base_resp.status_code（直连上游）');
+    c.ok(/baseRespCode/.test(goChat),
+        '服务端失败信封仍下发 baseRespCode（页面据此分类）');
     c.ok(/payload,\s*\n\s*message: String\(payload\?\.message/.test(relayJs),
         'asBytes 失败分支也带出 payload（音频链路同样要靠 code 选文案）');
 
@@ -705,10 +726,13 @@ async function caseStopAndAuth(c) {
         // 对话出口已换成网关：超时预算与中止信号都由 postProviderChat 承担。
         c.ok(/async function postProviderChat\(body, timeoutMs, onDelta, signal\)/.test(html),
             'postProviderChat 收 timeoutMs / onDelta / signal');
-        // 中止信号的合成统一在 request-json.js：这里断言它确实被网关出口用上，
-        // 且「已经中止时立即生效」的语义仍在（不能等下一次请求才发现用户已经点了停止）。
-        c.ok(/createRequestAbort\(timeoutMs, signal\)/.test(html),
-            'postProviderChat 用统一的超时/中止合成（request-json.js）');
+        // 中止信号的合成在 postProviderChat：这里断言外部中止仍被接收，
+        // 且计时器语义是「空闲续期」——每读到一块就重置，长回复持续推进不会被整请求上限掐掉。
+        c.ok(/signal\.addEventListener\('abort', abortFromExternal/.test(html),
+            'postProviderChat 响应外部中止（停止按钮）');
+        c.ok(/armIdleTimer\(\);\s*\/\/ 空闲续期/.test(html)
+            && /const armIdleTimer = \(\) =>/.test(html),
+            '★ 流式读循环逐块续期（空闲超时，不是整请求上限）');
         const requestLayer = readFileSync(path.join(ROOT, 'web', 'js', 'request-json.js'), 'utf8');
         c.ok(/if \(externalSignal\.aborted\) abortFromExternal\(\)/.test(requestLayer),
             'abort 立即生效（已中止时同步触发，不等下一次请求）');
@@ -729,7 +753,7 @@ async function caseStopAndAuth(c) {
         // 中断信号现在一路传到网关出口（postProviderChat 的 signal 形参），不再由三套协议各传一次。
         c.ok(/postProviderChat\(proxyBody, resolvedOpts\.timeoutMs, resolvedOpts\.onDelta, resolvedOpts\.signal\)/.test(html),
             '★ 停止信号透传到对话网关');
-        c.ok(/createRequestAbort\(timeoutMs, signal\)/.test(html), '网关请求响应外部 abort（经统一合成层）');
+        c.ok(/signal\.addEventListener\('abort', abortFromExternal/.test(html), '网关请求响应外部 abort（停止按钮）');
     }
 }
 

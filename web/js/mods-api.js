@@ -18,6 +18,7 @@
         const getPendingRegistrations = deps.getPendingRegistrations;
         const getRegByDir = deps.getRegByDir;
         const getDirByReg = deps.getDirByReg;
+        const scriptDirs = deps.scriptDirs;
     const getModRoot = deps.getModRoot;
     const isAppReady = deps.isAppReady;
     const markAppReadyState = deps.markAppReadyState;
@@ -41,27 +42,38 @@
          * 注册名是插件的**权威身份**（依赖匹配、资源查找以它为准），并记下脚本所在目录以对上"目录名/id/注册名"三者。 */
         register(id, factory) {
             const name = String(id || '').trim();
-            // 只允许在**本插件的脚本注入期间**登记：脚本执行完之后再调，等于让任意代码给别的插件塞一个工厂
-            if (!getLoadingDir()) {
-                console.error('[Mod] register() 只能在插件脚本加载期间调用，本次被忽略：' + name);
+            /* 归属先问**脚本元素**（loader 注入时登记在闭包 WeakMap 里）：超时的脚本可能晚到
+               整轮 loadAll 结束之后才真正执行，那时 loadingDir 已经清空，但它仍是宿主注入的
+               那个脚本，按元素查就能认回自己的目录；读当时的 loadingDir 则会把 A 的工厂记到 B 名下。
+               不用元素属性：插件脚本能改自己的 DOM 属性，只有闭包里的映射改不到。 */
+            let dir = '';
+            try {
+                const el = document.currentScript;
+                const own = (el && scriptDirs && typeof scriptDirs.get === 'function') ? scriptDirs.get(el) : '';
+                if (own) dir = own;
+            } catch (e) { /* 取不到就回落到 loadingDir */ }
+            if (!dir) dir = getLoadingDir() || '';
+            /* 元素不在闭包表里（插件自己 new 的 <script>、eval）且没有加载窗口时才拒绝：
+               那是「替别的插件登记」的唯一信号。仅因 loadingDir 为空就拒绝，会连宿主注入的
+               迟到脚本一起丢掉，而且在日志里报成"来历不明"。 */
+            if (!dir) {
+                console.error('[Mod] register() 的来源无法确认（不是宿主注入的脚本，也不在加载窗口内），本次被忽略：' + name);
                 return;
             }
             if (!name || typeof factory !== 'function') {
-                console.error('[Mod:' + getLoadingDir() + '] register(id, factory) 需要名字与函数，本次被忽略');
+                console.error('[Mod:' + dir + '] register(id, factory) 需要名字与函数，本次被忽略');
                 return;
             }
             const claim = getPendingRegistrations().get(name);
             // 一个注册名只能属于一个目录：否则 A 能用 B 的名字登记，B 加载时执行 A 的代码（并拿到 B 的 host API）
-            if (claim && claim.dir && claim.dir !== getLoadingDir()) {
-                console.error('[Mod:' + getLoadingDir() + '] 注册名「' + name + '」已属于目录 '
+            if (claim && claim.dir && claim.dir !== dir) {
+                console.error('[Mod:' + dir + '] 注册名「' + name + '」已属于目录 '
                     + claim.dir + '，本次注册被拒绝（一个插件不能替另一个插件登记）');
                 return;
             }
-            getPendingRegistrations().set(name, { factory, dir: getLoadingDir() });
-            if (getLoadingDir()) {
-                getRegByDir().set(getLoadingDir(), name);
-                getDirByReg().set(name, getLoadingDir());
-            }
+            getPendingRegistrations().set(name, { factory, dir });
+            getRegByDir().set(dir, name);
+            getDirByReg().set(name, dir);
         },
         /* 按注册名 / 清单 id / 目录名中的**任意一个**查插件（插件互查不靠拼字符串，用户改了目录名也查得到）。 */
         find(key) {
@@ -120,9 +132,19 @@
         setEnabled,
         /* 谁正在用这个插件（已启用且加载成功的依赖方）：非空就别停用/卸载，拦下并告诉用户先关谁。 */
         dependentsOf,
-        /* 重新扫描并加载插件（幂等）。市场装完必须调它：注册表只在 loadAll 里建立，
-         * 不重扫则新插件不在注册表、开关点了也不生效；之前因缺前置被拒的插件也会在这一轮重新评估依赖。 */
-        reload: loadAll,
+        /* 重新扫描并加载插件。市场装完必须调它：注册表只在 loadAll 里建立，
+         * 不重扫则新插件不在注册表、开关点了也不生效；之前因缺前置被拒的插件也会在这一轮重新评估依赖。
+         *
+         * 覆盖安装 / 更新时必须传 freshIds：loadAll 对「已 ready」的插件会直接返回，
+         * 磁盘上的新文件不会被重新注入 —— 旧代码继续跑、卡片还显示旧版本，而提示却说"已生效"。
+         * 传了 id 就先 forget（清注册项 + 已注入脚本记录），再走一遍干净加载。 */
+        reload: (freshIds) => {
+            const ids = Array.isArray(freshIds) ? freshIds : [];
+            for (const id of ids) {
+                try { forgetMod(id); } catch (e) { /* 单个清不掉不该拦住整轮重扫 */ }
+            }
+            return loadAll();
+        },
         /** 删插件时调用：清掉启用状态与已加载记录（避免重装后被自动启用） */
         forget: forgetMod,
         isEnabled: (id) => {

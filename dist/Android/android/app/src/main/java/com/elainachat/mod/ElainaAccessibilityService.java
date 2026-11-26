@@ -337,6 +337,91 @@ public class ElainaAccessibilityService extends AccessibilityService {
         return builder.toString();
     }
 
+    /**
+     * 前台应用属于「画面不该发给模型」的一类时返回原因，否则 null。
+     *
+     * <p>判据是包名关键词：银行 / 支付 / 密码管理器 / 系统设置 / 短信。这不是穷举黑名单
+     * （做不到，也追不上），而是挡住最常见、后果最重的一批；其余应用仍会截图。
+     * 用户若在设置里关掉截图能力，这条根本走不到 —— 两层各自独立。
+     */
+    private String sensitiveAppReason() {
+        String pkg = currentPackageName();
+        if (pkg == null || pkg.isEmpty()) return null;
+        String p = pkg.toLowerCase();
+        // 只列「画面本身就是凭据」的一类。刻意**不**含聊天类（wechat 等）：
+        // 那正是用户想让 AI 帮忙操作的目标，一刀切会把主要用途砍掉。
+        String[] denied = {
+            "bank", "wallet", "alipay", "unionpay", "paypal",
+            "password", "keepass", "bitwarden", "1password", "authenticator",
+            "settings", "com.android.mms",
+        };
+        for (String key : denied) {
+            if (p.contains(key)) {
+                return "当前前台应用（" + pkg + "）属于敏感应用，不提供画面截图。"
+                    + "请改用「手机查看界面」读控件树，或让用户自己操作这一步。";
+            }
+        }
+        return null;
+    }
+
+    /** 当前前台应用的包名；取不到返回 null（按「不敏感」放行，避免因取不到就把功能整体关掉）。 */
+    private String currentPackageName() {
+        try {
+            if (getRootInActiveWindow() != null) {
+                CharSequence pkg = getRootInActiveWindow().getPackageName();
+                if (pkg != null && pkg.length() > 0) return pkg.toString();
+            }
+        } catch (Throwable ignored) { /* 下面再试一次 */ }
+        try {
+            android.app.ActivityManager am =
+                (android.app.ActivityManager) getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                java.util.List<android.app.ActivityManager.RunningAppProcessInfo> list = am.getRunningAppProcesses();
+                if (list != null) {
+                    for (android.app.ActivityManager.RunningAppProcessInfo info : list) {
+                        if (info.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) {
+                            return info.processName;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) { /* 取不到就当不敏感 */ }
+        return null;
+    }
+
+    /**
+     * 这个节点是不是「不该把正文发给模型」的敏感输入框。
+     *
+     * <p>判据三条，任一成立即算：① 系统标记为密码框（isPassword）；
+     * ② 输入类型是密码类（部分 ROM 的自定义输入框不设 isPassword）；
+     * ③ 资源 id / 提示文字命中验证码、支付密码这类关键词。
+     *
+     * <p>为什么必须在**取文本之前**判：一旦读进字符串，它就跟着界面清单进模型上下文了，
+     * 之后再过滤只是把已经发出去的东西删掉。
+     */
+    private static boolean isSensitiveField(AccessibilityNodeInfo node) {
+        try {
+            if (node.isPassword()) return true;
+        } catch (Throwable ignored) { /* 老系统可能不支持 */ }
+        try {
+            int type = node.getInputType();
+            int variation = type & android.text.InputType.TYPE_MASK_VARIATION;
+            int cls = type & android.text.InputType.TYPE_MASK_CLASS;
+            if (cls == android.text.InputType.TYPE_CLASS_NUMBER || cls == android.text.InputType.TYPE_CLASS_TEXT) {
+                if (variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                    || variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    || variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    || variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) { /* 同上 */ }
+        String id = node.getViewIdResourceName();
+        String hint = id == null ? "" : id.toLowerCase();
+        return hint.contains("password") || hint.contains("passwd") || hint.contains("verify")
+            || hint.contains("captcha") || hint.contains("otp") || hint.contains("pin");
+    }
+
     private static boolean hasLabel(AccessibilityNodeInfo node) {
         CharSequence text = node.getText();
         CharSequence desc = node.getContentDescription();
@@ -344,6 +429,10 @@ public class ElainaAccessibilityService extends AccessibilityService {
     }
 
     private static String nodeLabel(AccessibilityNodeInfo node) {
+        // 密码框的正文绝不能进模型上下文：AI 操作手机时会把可见文本整份发给第三方模型服务商，
+        // 而密码、验证码、银行卡号正是这类输入框里的内容。占位符统一成「已隐藏」，
+        // 让模型知道"这里有个已填的输入框"，但不知道填了什么。
+        if (isSensitiveField(node)) return "已隐藏";
         CharSequence text = node.getText();
         if (text != null && text.length() > 0) return trim(text, 40);
         CharSequence desc = node.getContentDescription();
@@ -507,7 +596,11 @@ public class ElainaAccessibilityService extends AccessibilityService {
      * 绝大部分是不带文字也不可交互的布局容器，全发过去只会淹没重点。
      */
     private String describeNode(AccessibilityNodeInfo node, int index, String parentLabel) {
-        CharSequence text = node.getText();
+        // 敏感输入框的正文在**读取之前**就抹掉：先判、再取文本。
+        // 读进 CharSequence 之后再过滤只是把已经进过内存的东西删掉，而这条链路的下游
+        // 会把清单整份发给第三方模型服务商 —— 少一次读取就少一个泄露面。
+        boolean sensitive = isSensitiveField(node);
+        CharSequence text = sensitive ? null : node.getText();
         CharSequence desc = node.getContentDescription();
         String id = node.getViewIdResourceName();
         boolean clickable = node.isClickable();
@@ -536,7 +629,10 @@ public class ElainaAccessibilityService extends AccessibilityService {
 
         StringBuilder line = new StringBuilder();
         line.append('#').append(index).append(' ');
-        if (text != null && text.length() > 0) line.append('“').append(trim(text, 80)).append('”');
+        if (sensitive) {
+            // 密码框：只说「这里有一个已填的敏感输入框」，一个字都不往外带。
+            line.append("“已隐藏”");
+        } else if (text != null && text.length() > 0) line.append('“').append(trim(text, 80)).append('”');
         else if (desc != null && desc.length() > 0) line.append("[描述]“").append(trim(desc, 80)).append('”');
         else line.append(className);
 
@@ -760,6 +856,14 @@ public class ElainaAccessibilityService extends AccessibilityService {
             failure[0] = "无障碍后端截图需要 Android 11 及以上（当前是 Android "
                 + android.os.Build.VERSION.RELEASE + "）。请改用「模块」后端，"
                 + "或者用「手机查看界面」读控件树。";
+            return null;
+        }
+        // 敏感应用不截图：银行 / 支付 / 密码管理器 / 系统设置这类界面的画面本身就是用户隐私，
+        // 而截图会整帧发给第三方模型服务商。判据是前台包名 —— 用户看不到这条规则，
+        // 所以必须在截图之前拦，且给出可读原因让模型如实告知用户「这个应用我不看画面」。
+        String sensitive = sensitiveAppReason();
+        if (sensitive != null) {
+            failure[0] = sensitive;
             return null;
         }
         // 错误码 3 = 「两次截图间隔太短」（系统限流，约 333ms）。AI 每步都要看图，连续取景必撞这条限制；

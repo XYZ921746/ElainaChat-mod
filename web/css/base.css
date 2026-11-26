@@ -3861,7 +3861,17 @@ box-sizing: border-box;}
         #agentStopBtn:disabled { opacity: .5; cursor: default; }
 
         /* 后端掉线失败页：整页覆盖应用（.modal-overlay 提供 z-index），
-           服务恢复后由 server-health.js 隐藏；显隐走 hidden / flex 两个工具类的互斥切换。 */
+           服务恢复后由 server-health.js 隐藏；显隐走 hidden / flex 两个工具类的互斥切换。
+           必须不透明且关掉浮层模糊：失败页下面整个应用仍在跑动画（Live2D 等 rAF 循环
+           不会因掉线暂停），redesign 的 html.rd .modal-overlay 给的半透明底 + 全屏
+           backdrop-filter 会让每一帧动画都触发整屏模糊重算，用户停留干等期间持续掉帧；
+           不透明后合成器可直接剔除被盖住的内容。html.rd .modal-overlay 的 background
+           带 !important，这里同用 !important 才压得住。 */
+        #serverOfflinePage {
+            background: var(--rd-body-bg) !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
         .server-offline-badge {
             width: 44px;
             height: 44px;

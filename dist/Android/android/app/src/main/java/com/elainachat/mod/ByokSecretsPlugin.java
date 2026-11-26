@@ -51,6 +51,8 @@ public class ByokSecretsPlugin extends Plugin {
             // 联网搜索的凭据（按服务商分开存）。与前端 API_SECRET_NAMES 一一对应 ——
             //   漏了任一项，手机上填好的那家 Key 退出应用就没了（见上面那段说明）。
             "searchApiKey_tavily", "searchApiKey_custom",
+            // 视觉模型「独立地址」那条的 Key：真实凭据，与其它 Key 同等敏感。
+            "visionApiKey",
             // 多提供商对话模型的 Key 集合（JSON 串：{ providerId: apiKey }），与前端 API_SECRET_NAMES 对应
             "chatProviderKeys",
             // 前端已不再使用，留着只为兼容老数据里的值

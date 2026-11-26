@@ -28,6 +28,7 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -103,6 +104,22 @@ public class ElainaNodeService extends Service {
     private static volatile int exitCode = Integer.MIN_VALUE;
     private static volatile boolean started = false;
     private static volatile String lastError = "";
+
+    /**
+     * 本机 API 凭据。安卓的 127.0.0.1 全机共享，同机任何 App 都能连过来，而 Origin 头
+     * 又是客户端自己写的 —— 只靠 Origin 等于没有鉴权。这个 token 只在本进程生成、
+     * 经环境变量交给 Go 子进程、再经 Messenger 交给页面，同机别的 App 两处都拿不到。
+     * 每次进程启动重新生成：进程退出即失效，不需要吊销机制。
+     */
+    private static volatile String serviceToken = "";
+
+    private static String newServiceToken() {
+        byte[] raw = new byte[32];
+        new SecureRandom().nextBytes(raw);
+        StringBuilder out = new StringBuilder(raw.length * 2);
+        for (byte b : raw) out.append(String.format("%02x", b));
+        return out.toString();
+    }
 
     /** Go 子进程。只有本进程（:node）持有它。 */
     private static volatile Process sProcess = null;
@@ -200,6 +217,11 @@ public class ElainaNodeService extends Service {
                 connection.setRequestMethod("POST");
                 // 服务模式的 Origin 白名单只认这个源；原生侧不是浏览器，不会自动带上。
                 connection.setRequestProperty("Origin", "https://localhost");
+                // 本机 API 还要凭据：Origin 可伪造，token 才是边界。
+                String token = serviceToken;
+                if (token != null && !token.isEmpty()) {
+                    connection.setRequestProperty("Authorization", "Bearer " + token);
+                }
                 connection.setConnectTimeout(1500);
                 connection.setReadTimeout(1500);
                 connection.getResponseCode();
@@ -228,6 +250,8 @@ public class ElainaNodeService extends Service {
         b.putLong("readyAt", readyAt);
         b.putInt("exitCode", exitCode);
         b.putString("lastError", lastError == null ? "" : lastError);
+        // 页面用它给每个本机请求带 Authorization；只在就绪后下发，未就绪时没有可访问的服务。
+        b.putString("token", readyPort > 0 ? serviceToken : "");
         Context ctx = sAppContext;
         if (ctx != null) {
             ApplicationInfo info = ctx.getApplicationInfo();
@@ -330,6 +354,10 @@ public class ElainaNodeService extends Service {
             builder.directory(filesRoot);
             builder.redirectErrorStream(true);
             Map<String, String> env = builder.environment();
+            // 每次启动换一份凭据：上一次崩溃残留的 token 不该继续有效。
+            String token = newServiceToken();
+            serviceToken = token;
+            env.put("ELAINA_SERVICE_TOKEN", token);
             env.put("ELAINA_SERVICE_MODE", "1");
             env.put("ELAINA_APP_ROOT", filesRoot.getAbsolutePath());
             env.put("DATA_DIR", data.getAbsolutePath());
@@ -480,6 +508,7 @@ public class ElainaNodeService extends Service {
             b.putInt("port", port);
             b.putInt("pid", parsed.optInt("pid", 0));
             b.putString("node", parsed.optString("node", ""));
+            b.putString("token", serviceToken);
             pushToClient(null, MSG_READY, b);
             pushToClient(null, MSG_STATE, stateBundle());
         } catch (Exception error) {

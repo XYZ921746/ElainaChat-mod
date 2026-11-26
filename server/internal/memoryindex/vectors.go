@@ -129,17 +129,17 @@ func (s *Store) Status(fingerprint string) (Status, error) {
 	}
 	if fp == "" {
 		var count, dims int
-		if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(dims), 0) FROM vectors`).Scan(&count, &dims); err != nil {
+		if err := s.dbHandle().QueryRow(`SELECT COUNT(*), COALESCE(MAX(dims), 0) FROM vectors`).Scan(&count, &dims); err != nil {
 			return Status{}, err
 		}
 		return Status{Dims: dims, Count: count, Ready: true}, nil
 	}
-	bucket, ok, err := readBucket(s.db, fp)
+	bucket, ok, err := readBucket(s.dbHandle(), fp)
 	if err != nil {
 		return Status{}, err
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM vectors WHERE fingerprint = ?`, fp).Scan(&count); err != nil {
+	if err := s.dbHandle().QueryRow(`SELECT COUNT(*) FROM vectors WHERE fingerprint = ?`, fp).Scan(&count); err != nil {
 		return Status{}, err
 	}
 	status := Status{Fingerprint: fp, Count: count, Ready: true}
@@ -152,7 +152,7 @@ func (s *Store) Status(fingerprint string) (Status, error) {
 		}
 	} else if count > 0 {
 		// 没有桶元数据的老库（迁移遗漏/外部写入）：仍按行里的维度回答，避免把已有向量判成不可用。
-		if err := s.db.QueryRow(`SELECT COALESCE(MAX(dims), 0) FROM vectors WHERE fingerprint = ?`, fp).Scan(&status.Dims); err != nil {
+		if err := s.dbHandle().QueryRow(`SELECT COALESCE(MAX(dims), 0) FROM vectors WHERE fingerprint = ?`, fp).Scan(&status.Dims); err != nil {
 			return Status{}, err
 		}
 	}
@@ -171,7 +171,7 @@ func (s *Store) Load(fingerprint string) (Index, error) {
 	if err := validateFingerprint(fp); err != nil {
 		return empty, err
 	}
-	bucket, ok, err := readBucket(s.db, fp)
+	bucket, ok, err := readBucket(s.dbHandle(), fp)
 	if err != nil {
 		return empty, err
 	}
@@ -179,7 +179,7 @@ func (s *Store) Load(fingerprint string) (Index, error) {
 	if ok && !bucket.Ready {
 		return Index{Fingerprint: fp, Dims: bucket.Dims, Items: map[string]VectorOut{}}, nil
 	}
-	rows, err := s.db.Query(
+	rows, err := s.dbHandle().Query(
 		`SELECT id, hash, vec, dims FROM vectors WHERE fingerprint = ? ORDER BY id`, fp)
 	if err != nil {
 		return empty, err
@@ -225,7 +225,7 @@ func (s *Store) Upsert(batch Batch) (int, error) {
 	if len(batch.Items) == 0 {
 		return 0, nil
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -309,7 +309,7 @@ func (s *Store) Begin(fingerprint string, dims int) (string, error) {
 		return "", ErrBadDims
 	}
 	buildID := newBuildID()
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return "", err
 	}
@@ -345,7 +345,7 @@ func (s *Store) Commit(fingerprint, buildID string) error {
 	if buildID == "" {
 		return fmt.Errorf("%w：缺少构建标识", ErrStaleBuild)
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return err
 	}
@@ -380,7 +380,7 @@ func (s *Store) Delete(fingerprint string, ids []string) (int, error) {
 	if len(ids) > maxBatchItems {
 		return 0, ErrTooManyItems
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -435,7 +435,7 @@ func (s *Store) Reset(fingerprint string) (int, error) {
 			return 0, err
 		}
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return 0, err
 	}

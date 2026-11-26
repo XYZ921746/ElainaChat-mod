@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 自动备份（Google Drive / adb backup）要排除什么。
+
+  为什么要排除：Auto Backup 默认把 files/ 与 shared_prefs/ 整体带走，而本应用在这两处
+  放了全部聊天记录、Agent 工作区、插件数据，以及一份**明文**的密钥副本
+  （服务端 elaina-data/main/store.json 里的 elainachat_open_api_secrets）。
+  Keystore 里的那份密文系统备份解不开，但明文副本不受 Keystore 保护 ——
+  备份到云端等于把全部 API Key 交出去。
+
+  为什么保留 allowBackup="true"：用户换机时要能带着数据走。
+  换机的正路是应用内「导出备份」（显式选择、可自选保存位置），系统备份只兜设置这类低敏数据。
+
+  两份文件：Android 12+ 读 data_extraction_rules，11 及以下读 backup_rules。
+  漏一份就等于在那一档系统上不设防。
+-->
+<full-backup-content>
+    <!-- 数据目录：聊天、记忆库、Agent 工作区、插件目录、密钥表 -->
+    <exclude domain="file" path="elaina-data" />
+    <exclude domain="file" path="mods" />
+    <exclude domain="file" path="skills" />
+    <exclude domain="file" path="agent-workspace" />
+    <!-- 插件启用状态与页面缓存（含 store.cache.json，同样是明文） -->
+    <exclude domain="file" path="store.json" />
+    <exclude domain="file" path="store.cache.json" />
+    <!-- 密钥材料与已解密的偏好 -->
+    <exclude domain="sharedpref" path="." />
+    <!-- 外部私有目录下的 Agent 文件 -->
+    <exclude domain="external" path="." />
+</full-backup-content>

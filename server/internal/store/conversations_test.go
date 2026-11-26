@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 // 会话增量同步的核心回归：两台设备各自新建对话，谁都不该把对方的删掉。
@@ -284,4 +285,148 @@ func containsText(haystack, needle string) bool {
 		}
 		return false
 	})()
+}
+
+// 墓碑：别的设备删过的会话，不能被这台设备的一次旧提交复活。
+func TestMergeConversationsTombstoneBlocksResurrection(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	base := `{"id":"c1","title":"要删的","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}`
+	if _, err := s.MergeConversations(ConversationChange{Upserts: []json.RawMessage{json.RawMessage(base)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 墓碑写在条目之后：删除意图生效
+	tomb := int64(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).UnixMilli())
+	result, err := s.MergeConversations(ConversationChange{Tombstones: map[string]int64{"c1": tomb}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsStr(result.Order, "c1") {
+		t.Fatalf("墓碑应删掉 c1，实际 %v", result.Order)
+	}
+
+	// 一台还没同步到的设备拿旧快照提交：不得复活
+	result, err = s.MergeConversations(ConversationChange{
+		Upserts:    []json.RawMessage{json.RawMessage(base)},
+		Tombstones: map[string]int64{"c1": tomb},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsStr(result.Order, "c1") {
+		t.Fatalf("旧提交不得复活已删会话，实际 %v", result.Order)
+	}
+}
+
+// 墓碑早于条目 updatedAt（删完又被编辑过）：编辑优先，不删。
+func TestMergeConversationsOldTombstoneKeepsEditedConversation(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	base := `{"id":"c1","title":"旧","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}`
+	if _, err := s.MergeConversations(ConversationChange{Upserts: []json.RawMessage{json.RawMessage(base)}}); err != nil {
+		t.Fatal(err)
+	}
+	// 先记录一条更早的墓碑，再用更新的内容提交
+	oldTomb := int64(time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC).UnixMilli())
+	edited := `{"id":"c1","title":"删完又被编辑","updatedAt":"2026-02-01T00:00:00.000Z","messages":[]}`
+	result, err := s.MergeConversations(ConversationChange{
+		Upserts:    []json.RawMessage{json.RawMessage(edited)},
+		Tombstones: map[string]int64{"c1": oldTomb},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsStr(result.Order, "c1") {
+		t.Fatalf("墓碑早于 updatedAt 时不应删，实际 %v", result.Order)
+	}
+	got, _ := s.Load()
+	if !containsText(got[ConversationKey], "删完又被编辑") {
+		t.Fatalf("更新后的内容应保留：%s", got[ConversationKey])
+	}
+}
+
+// 整表写（旧客户端 / APK）必须走同一内核：不在本次提交里的会话不能被删掉。
+func TestMergeAndSaveWholeArrayKeepsUnseenEntries(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	a := JSONArray(t, `{"id":"conv-a","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}`)
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &a}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 另一台设备只知道自己那条，整表提交
+	b := JSONArray(t, `{"id":"conv-b","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}`)
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &b}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Load()
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(got[ConversationKey]), &list); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(list))
+	for _, item := range list {
+		ids = append(ids, StringField(item, "id"))
+	}
+	if !containsStr(ids, "conv-a") || !containsStr(ids, "conv-b") {
+		t.Fatalf("整表写也应保留未提交的条目，实际 %v", ids)
+	}
+}
+
+// 整表写 + 墓碑：删除必须由墓碑表达，不能靠「不在提交里」。
+func TestMergeAndSaveWholeArrayDeletesByTombstone(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	both := JSONArray(t, `{"id":"keep","messages":[]}`, `{"id":"gone","messages":[]}`)
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &both}); err != nil {
+		t.Fatal(err)
+	}
+	// 只提交 keep，同时给 gone 一条墓碑
+	onlyKeep := JSONArray(t, `{"id":"keep","messages":[]}`)
+	tomb := `{"gone": 1767225600000}`
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &onlyKeep, ConvTombstoneKey: &tomb}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Load()
+	if containsText(got[ConversationKey], `"gone"`) {
+		t.Fatalf("墓碑应删掉 gone：%s", got[ConversationKey])
+	}
+	if !containsText(got[ConversationKey], `"keep"`) {
+		t.Fatalf("keep 应保留：%s", got[ConversationKey])
+	}
+}
+
+// 墓碑单位必须是毫秒：纳秒会让「墓碑不早于条目」恒真，把全部会话删光。
+func TestParseConversationTombstonesUsesMillis(t *testing.T) {
+	got := parseConversationTombstones(`{"c1": 1767225600000}`)
+	if got["c1"] != 1767225600000 {
+		t.Fatalf("墓碑应保持毫秒，实际 %d", got["c1"])
+	}
+	// 与 convEntry 的口径对齐：同一天的时间比较必须成立
+	fields := map[string]json.RawMessage{"updatedAt": json.RawMessage(`"2026-01-01T00:00:00.000Z"`)}
+	if convUpdatedAtMillis(fields) != 1767225600000 {
+		t.Fatalf("updatedAt 解析口径应与墓碑一致，实际 %d", convUpdatedAtMillis(fields))
+	}
+}
+
+// 测试辅助：把若干 JSON 对象拼成数组串；JSONArray 失败即 fail。
+func JSONArray(t *testing.T, items ...string) string {
+	t.Helper()
+	var out []json.RawMessage
+	for _, item := range items {
+		if !json.Valid([]byte(item)) {
+			t.Fatalf("非法 JSON：%s", item)
+		}
+		out = append(out, json.RawMessage(item))
+	}
+	text, err := marshalCompact(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+// StringField 取对象里的字符串字段，用于断言。
+func StringField(item map[string]any, key string) string {
+	if v, ok := item[key].(string); ok {
+		return v
+	}
+	return ""
 }

@@ -656,7 +656,8 @@ func (s *Store) ImportBackup(incoming map[string]string, mode string) (int, erro
 	}
 	s.mu.Unlock()
 
-	if err := s.saveLocked(); err != nil {
+	// 导入以备份为准（replace 就是清盘语义），不合并会话。
+	if err := s.saveLocked(false); err != nil {
 		// 缓存里已经是导入后的状态而磁盘还是旧数据，放着不管的话下一次任意保存
 		// 会把这份半成品冲盘；失效让缓存从磁盘重建。
 		s.Invalidate()

@@ -5,6 +5,15 @@
 
 const USER_PROFILE_KEY = 'elaina_user_profile';
 
+/** 头像 dataURL 的合法形状：全串锚定 + base64 字符集。只校验前缀时 `…;base64,x" onerror="…`
+ *  能通过，而这个值会拼进 `src="…"` 与 CSS `url("…")`，等于逃出属性变成事件处理器。 */
+const SAFE_AVATAR_DATAURL_RE = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+
+function isSafeAvatarDataUrl(raw) {
+    const s = String(raw || '').trim();
+    return Boolean(s) && s.length <= 400000 && SAFE_AVATAR_DATAURL_RE.test(s);
+}
+
 function loadUserProfile() {
     try {
         const raw = Store.getItem(USER_PROFILE_KEY);
@@ -12,8 +21,8 @@ function loadUserProfile() {
         state.userProfile = {
             name: (o && typeof o.name === 'string') ? o.name.trim().slice(0, 12) : '',
             // 头像是本模块自己经 canvas 产出的 dataURL（见 pickProfileAvatar），
-            //   不接收任意外部字符串
-            avatar: (o && typeof o.avatar === 'string' && /^data:image\/[a-z]+;base64,/.test(o.avatar)) ? o.avatar : '',
+            //   不接收任意外部字符串；读回时仍按全串形状复核（Store 里的值可被导入/同步改写）
+            avatar: (o && typeof o.avatar === 'string' && isSafeAvatarDataUrl(o.avatar)) ? o.avatar.trim() : '',
             impression: (o && typeof o.impression === 'string') ? o.impression.trim().slice(0, 120) : ''
         };
     } catch (e) {

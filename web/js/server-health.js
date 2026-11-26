@@ -62,6 +62,8 @@ async function probeServerOnce() {
             const response = await fetch(serverProbeTarget(), {
                 method: 'GET',
                 cache: 'no-store',
+                // APK 上探针打的是 __nodeBase 绝对地址，绕过了 fetch 拦截层，凭据得自己补。
+                headers: (typeof window.__nodeAuthHeaders === 'function') ? window.__nodeAuthHeaders() : undefined,
                 signal: controller ? controller.signal : undefined
             });
             const payload = await response.json().catch(() => null);

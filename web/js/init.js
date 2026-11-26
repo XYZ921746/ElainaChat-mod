@@ -17,7 +17,12 @@ function startMultiDeviceSync() {
         window.Store.subscribeRemote((keys) => {
             const has = (k) => keys.indexOf(k) >= 0;
             try {
-                if (has('elaina_open_conversations') || has('elaina_open_categories')) {
+                if (has('elaina_open_conversations') || has('elaina_open_categories')
+                    || has('elaina_open_conv_tombstones')) {
+                    // 别的设备删了会话：墓碑同步过来后本地也要跟着剔除，否则那条会一直留在侧栏。
+                    if (has('elaina_open_conv_tombstones') && typeof applyConversationTombstonesToState === 'function') {
+                        applyConversationTombstonesToState();
+                    }
                     const keepId = state.currentConversationId;
                     // 保留本机未提交的改动：远端补丁里可能还没有它们，整份替换会把刚打的字丢掉。
                     const localPending = typeof Store._hasConvPending === 'function' && Store._hasConvPending();
@@ -119,6 +124,9 @@ async function init() {
     }
     loadCharacterCard();
     loadConversations();
+    // 墓碑过滤要紧随会话加载：离线删除后重启时服务端列表里还带着那条，
+    // 只发墓碑不本地过滤，它会在界面上复活一次再消失。
+    if (typeof applyConversationTombstonesToState === 'function') applyConversationTombstonesToState();
     loadFavorites();
     loadMemoryCore();
     // 记忆权威在服务端 SQLite（M2b）：页面从零开始，canonical 由 recoverStagedMemoryCore 拉取，

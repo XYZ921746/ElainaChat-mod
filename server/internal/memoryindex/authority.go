@@ -36,7 +36,7 @@ func (s *Store) LoadItems() ([]ItemOut, error) {
 	if !s.available() {
 		return nil, sql.ErrConnDone
 	}
-	rows, err := s.db.Query(`SELECT ` + itemColumns + ` FROM memory_items ORDER BY id`)
+	rows, err := s.dbHandle().Query(`SELECT ` + itemColumns + ` FROM memory_items ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (s *Store) CountItems() (int, error) {
 		return 0, sql.ErrConnDone
 	}
 	var n int
-	err := s.db.QueryRow(`SELECT COUNT(*) FROM memory_items`).Scan(&n)
+	err := s.dbHandle().QueryRow(`SELECT COUNT(*) FROM memory_items`).Scan(&n)
 	return n, err
 }
 
@@ -89,7 +89,7 @@ func (s *Store) MergeCore(core Core, dropIDs []string, reason string) (Core, Imp
 	result.Skipped = len(converted.skipped)
 	// 不设条目总量上限：条目的生杀只在用户手里的 dropIDs，超量拒绝保存等于替用户丢数据。
 
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return Core{}, result, err
 	}
@@ -145,7 +145,7 @@ func (s *Store) ImportCore(core Core, replace bool, reason string) (ImportResult
 	converted := coreToItems(core)
 	result.Skipped = len(converted.skipped)
 
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return result, err
 	}
@@ -233,7 +233,7 @@ func (s *Store) DeleteItems(ids []string, reason string) (int, error) {
 	if err := checkText("reason", reason, maxReasonChars); err != nil {
 		return 0, fmt.Errorf("%w：%w", ErrInvalid, err)
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return 0, err
 	}
@@ -297,7 +297,7 @@ func clearItemsTx(s *Store, tx *sql.Tx) error {
 
 func (s *Store) getMetaFlag(key string) (string, bool, error) {
 	var value string
-	err := s.db.QueryRow(`SELECT value FROM schema_meta WHERE key = ?`, key).Scan(&value)
+	err := s.dbHandle().QueryRow(`SELECT value FROM schema_meta WHERE key = ?`, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
@@ -308,7 +308,7 @@ func (s *Store) getMetaFlag(key string) (string, bool, error) {
 }
 
 func (s *Store) setMetaFlag(key, value string) error {
-	_, err := s.db.Exec(`INSERT INTO schema_meta (key, value) VALUES (?, ?)
+	_, err := s.dbHandle().Exec(`INSERT INTO schema_meta (key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
 }
@@ -393,7 +393,7 @@ func (s *Store) ImportItemsDump(raw []byte, replace bool, reason string) (Import
 		return result, err
 	}
 	// 导出里是行不是类目：直接按行 upsert，绕过 core 转换。
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return result, err
 	}
@@ -429,7 +429,7 @@ func (s *Store) ResetAll() (int, error) {
 	if !s.available() {
 		return 0, sql.ErrConnDone
 	}
-	tx, err := s.db.Begin()
+	tx, err := s.dbHandle().Begin()
 	if err != nil {
 		return 0, err
 	}

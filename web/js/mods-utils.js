@@ -247,10 +247,12 @@
         dialogs: () => typeof host().showCustomAlert === 'function',
         theme: () => Boolean(host().theme),
         achievements: () => Boolean(host().achievements),
-        /** 有桌面壳桥（WebView2 宿主）：开原生透明置顶窗的能力，纯浏览器为 false */
-        desktopWindow: () => Boolean(host().desktopWindow),
-        /** 能打开宿主设置面板 */
-        appUi: () => Boolean(host().appUi),
+        /** 有桌面壳桥（WebView2 宿主）：开原生透明置顶窗的能力，纯浏览器为 false。
+         *  ElainaHost 暴露的键名是 shellBridge（不是 desktopWindow），探错键会恒为 false，
+         *  插件据此会误判「宿主不支持」而关掉自己的入口。 */
+        desktopWindow: () => Boolean(host().shellBridge),
+        /** 能打开宿主设置面板（ElainaHost 暴露的键名是 openAppSettings） */
+        appUi: () => typeof host().openAppSettings === 'function',
         /** 能注册 Agent 工具（桥 + 工具注册表都在） */
         agentTools: () => Boolean(host().agentTools),
         conversations: () => Boolean(host().state),

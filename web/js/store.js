@@ -10,6 +10,9 @@
         'elaina_open_settings',
         'elainachat_open_api_secrets',   // API Key（用户选择存进 data/）
         'elaina_open_conversations',
+        // 会话删除墓碑：{ id: 删除时间戳(ms) }。服务端按 id+updatedAt 合并会话时，
+        // 「不在本次提交里」不再等于「删掉了」—— 必须靠墓碑区分「删除」与「这台设备还没见过」。
+        'elaina_open_conv_tombstones',
         'elaina_open_categories',
         'elaina_open_favorites',
         'elaina_open_liked_quotes',      // 点赞已移除；保留该键只为旧数据仍能备份/同步
@@ -143,10 +146,21 @@
         // 先拿服务端权威值逐键比对基线，只重放「服务端仍停在基线」的键。
         // 不做这层比对时，一台设备留下的陈旧暂存会在另一台设备写入新值之后把它覆盖回去 ——
         // 暂存是"待写队列"，它比的是自己离开时的服务端，而不是别人的最新写入。
+        // 后端可以给同步值（桌面）或 Promise（APK：带凭据的跨源请求不能走同步 XHR）。
         var snapshot = null;
         try { snapshot = backend.loadAllSync(); } catch (e) { snapshot = null; }
+        if (snapshot && typeof snapshot.then === 'function') {
+            // 异步快照：读不到权威就先不重放（下次触发再试），与同步分支同语义。
+            snapshot.then(function (data) { if (data) applyStagedSnapshot(staged, keys, data, base); })
+                .catch(function () { /* 读不到权威：保留暂存，下次再试 */ });
+            return;
+        }
         if (!snapshot) return;   // 读不到权威就先不重放，下次再试
+        applyStagedSnapshot(staged, keys, snapshot, base);
+    }
 
+    /** 拿到服务端权威快照后，逐键比对基线并重放（同步与异步两条路径共用）。 */
+    function applyStagedSnapshot(staged, keys, snapshot, base) {
         var send = {};
         for (var i = 0; i < keys.length; i++) {
             var k = keys[i];
@@ -171,9 +185,11 @@
         }
         if (!Object.keys(send).length) return;
 
+        var replayHeaders = { 'Content-Type': 'application/json', 'X-Store-Client': clientId };
+        if (typeof window.__nodeAuthHeaders === 'function') replayHeaders = window.__nodeAuthHeaders(replayHeaders);
         fetch((base || '') + '/api/store', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Store-Client': clientId },
+            headers: replayHeaders,
             body: JSON.stringify({ data: send }),
         }).then(function (res) {
             if (!res.ok) return; // 服务端仍在拒绝：保留暂存，下次再试
@@ -449,7 +465,9 @@
         }
 
         function fetchStore(base) {
-            return fetch(base + '/api/store', { cache: 'no-store' }).then(function (res) {
+            var init = { cache: 'no-store' };
+            if (typeof window.__nodeAuthHeaders === 'function') init.headers = window.__nodeAuthHeaders();
+            return fetch(base + '/api/store', init).then(function (res) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 return res.json();
             }).then(function (json) {
@@ -487,22 +505,13 @@
         return {
             // Go 会省略空集合（删除最后一个对话/卡片后 GET 不再返回该键），所以加载只能 replace，不能 merge。
             replaceOnLoad: true,
-            // replayStagedPatch 要同步拿到服务端当前值与暂存基线比对；APK 没有 Web 后端那条同步通路，按同一形状提供。
-            // 只服务重放比对，不承担引导加载（native 引导仍走异步 loadAll —— 缓存兜底与首屏宽限都在那条路上）。
-            // 服务未就绪（__nodeBase 空）或请求失败时返回 null，重放顺延到下一次触发。
+            // 重放比对要读服务端当前值。这里**不能**用同步 XHR：本机服务要凭据，而带
+            // Authorization 的跨源请求需要预检 —— Fetch 规范禁止同步 XHR 触发预检，
+            // 浏览器会直接抛错，暂存就永远重放不出去。所以返回 Promise，由 replayStagedPatch 接。
             loadAllSync: function () {
                 var nodeBase = window.__nodeBase;
                 if (!nodeBase) return null;
-                try {
-                    var xhr = new XMLHttpRequest();
-                    xhr.open('GET', nodeBase + '/api/store', false);
-                    xhr.send(null);
-                    if (xhr.status !== 200) return null;
-                    var res = JSON.parse(xhr.responseText || '{}');
-                    return (res && res.data) || {};
-                } catch (e) {
-                    return null;
-                }
+                return fetchStore(nodeBase).catch(function () { return null; });
             },
             loadAll: function () {
                 // 结果三种形态：对象 = 拿到服务端数据；null = 服务已明确不可用；undefined = 宽限期到、服务还没给。
@@ -571,9 +580,13 @@
                     return Promise.resolve();
                 }
                 var body = JSON.stringify({ data: patch });
+                var headers = { 'Content-Type': 'application/json', 'X-Store-Client': clientId };
+                if (typeof window.__nodeAuthHeaders === 'function') {
+                    headers = window.__nodeAuthHeaders(headers);
+                }
                 return fetch(base + '/api/store', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json', 'X-Store-Client': clientId },
+                    headers: headers,
                     body: body,
                     // sendBeacon 设不了 X-Store-Client，且跨源 JSON 会预检；用 fetch + keepalive 覆盖小包。
                     keepalive: body.length <= 60000,

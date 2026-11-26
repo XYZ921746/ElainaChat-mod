@@ -161,7 +161,15 @@ async function caseStreamAndCot(c) {
     const requestLayerSrc = readFileSync(path.join(ROOT, 'web', 'js', 'request-json.js'), 'utf8');
     c.ok(/postProviderChat\(proxyBody, resolvedOpts\.timeoutMs, resolvedOpts\.onDelta, resolvedOpts\.signal\)/.test(core),
         '★ callChatAPI 把 onDelta / signal 一路透传到网关');
-    c.ok(/createRequestAbort\(timeoutMs, signal\)/.test(relaySrc), '网关请求响应外部 abort（停止按钮）');
+    c.ok(/signal\.addEventListener\('abort', abortFromExternal/.test(relaySrc), '网关请求响应外部 abort（停止按钮）');
+    // 超时语义必须是空闲续期：一次性 setTimeout 计时到点会把健康推进的长回复掐成 AbortError，
+    // 上层按「用户停止」静默吞掉（不落消息、不报错）。逐块续期与超时转 REQUEST_TIMEOUT 一并钉住。
+    c.ok(/armIdleTimer\(\);\s*\/\/ 空闲续期/.test(relaySrc)
+        && /const armIdleTimer = \(\) =>/.test(relaySrc),
+        '★ 流式读循环逐块续期（空闲超时，不是整请求上限）');
+    c.ok(/if \(timedOut && !\(signal && signal\.aborted\)\)/.test(relaySrc)
+        && /new ClientApiError\('REQUEST_TIMEOUT'/.test(relaySrc),
+        '★ 内部超时转 REQUEST_TIMEOUT（不被上层误判为用户停止）');
     c.ok(core.includes(String.raw`text\/event-stream`) || /text\/event-stream/.test(core), '页面按 SSE 帧读网关流式响应');
 
     c.ok(/async function postProviderChat\(body, timeoutMs, onDelta, signal\)/.test(core),

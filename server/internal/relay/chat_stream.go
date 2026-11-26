@@ -43,8 +43,12 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 		writeProviderFailure(w, status, 0, "", message)
 		return
 	}
-	// 超时按是否开思考分开给：开思考时首字可能等几分钟（与页面 CHAT_TIMEOUT_* 同量级）。
+	// 超时与非流式 doChatRequest 同口径：开思考时首字可能等几分钟（与页面 CHAT_TIMEOUT_* 同量级），
+	// 页面对长尾请求显式给的 timeoutMs 在两条路径上都要生效（钳制在 clampTimeout 里）。
 	timeout := chatTimeoutFor(req.Thinking)
+	if req.TimeoutMs > 0 {
+		timeout = clampTimeout(req.TimeoutMs)
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), TimeoutMax)
 	defer cancel()
 	stopWatch := watchDisconnect(r, cancel)
@@ -57,11 +61,20 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 	started := time.Now()
 	var upstream *http.Response
 	var reqText string
+	var requestSent bool
 	streamReady := false
 	for attempt := 0; attempt < 4; attempt++ {
 		blob := mustJSONBytes(body)
 		reqText = string(blob)
-		upstream, _, err = h.do(ctx, target, http.MethodPost, headers, blob, timeout, allowInternal, false)
+		upstream, requestSent, err = h.do(ctx, target, http.MethodPost, headers, blob, timeout, allowInternal, false)
+		// TLS 握手失败回退：与非流式路径同口径。请求已发出时不重试（重发会产生第二条
+		// 相同的 POST），只在确定没发出去时用 TLS 1.2 再试一次。
+		if err != nil && retryableTLS(err, requestSent) {
+			upstream, _, err = h.do(ctx, target, http.MethodPost, headers, blob, timeout, allowInternal, true)
+			if err == nil {
+				h.log.Infof("Chat", "TLS 握手失败，已用 TLS 1.2 重试成功 %s", target.Host)
+			}
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) && r.Context().Err() != nil {
 				return
@@ -88,6 +101,12 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 		h.traceExchange(http.MethodPost, target, reqText, upstream.StatusCode, time.Since(started), string(raw))
 		payload, _ := decodeJSONObject(raw)
 		if isSuccessStatus(upstream.StatusCode) {
+			// HTTP 200 + 业务错误码（base_resp / code 字段）：与非流式路径同口径写成失败信封，
+			// 不能顺着 2xx 解析成空文本的 done 帧 —— 半截错误对用户就是「空回复」。
+			if bizStatus, bad := chatBusinessFailure(payload); bad {
+				writeChatUpstreamFailure(w, bizStatus, payload, raw)
+				return
+			}
 			result := parseChatPayload(format, payload)
 			writeChatSSEHeaders(w)
 			writeChatFrame(w, chatStreamFrame{Type: "done", FinishReason: result.FinishReason, Final: &result})

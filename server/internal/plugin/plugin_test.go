@@ -302,3 +302,72 @@ func TestHasRiskyCapability(t *testing.T) {
 		t.Fatal("坏 JSON 应安全降级为不高危")
 	}
 }
+
+// 插件往「已声明为 static 的目录」里写可渲染文件必须被拒：那类目录由宿主按
+// mime:auto 以真实 Content-Type 发出，写进去的 .html/.js 就是在应用源上执行 ——
+// 而这只要求 fs-write（非高危能力），等于绕过 exec 的能力清单拿到同源执行。
+func TestWriteFileRejectsRenderableInStaticDir(t *testing.T) {
+	mods := t.TempDir()
+	writeFile(t, filepath.Join(mods, "demo", "manifest.json"), `{
+		"id": "demo", "entry": "index.js",
+		"server": {"entry": "server.mjs", "routes": ["/api/demo"],
+			"static": [{"url": "/pub", "dir": "public"}],
+			"capabilities": ["route-register", "fs-write"]}
+	}`)
+	writeFile(t, filepath.Join(mods, "demo", "server.mjs"), `
+		export function register(ctx) {
+			ctx.route('GET', '/api/demo/write', async (req, res) => {
+				const results = {};
+				for (const name of ['evil.html', 'evil.js', 'ok.txt', 'evil.svg']) {
+					try {
+						await ctx.fs.writeFile('public/' + name, 'x');
+						results[name] = 'written';
+					} catch (e) {
+						results[name] = 'rejected';
+					}
+				}
+				ctx.json(res, 200, results);
+			});
+		}
+	`)
+	host, _ := newHost(t, mods)
+	if status := host.Status(); len(status.Mods) != 1 || !status.Mods[0].OK {
+		t.Fatalf("插件应装载成功：%+v", status.Mods)
+	}
+	rec := doPlugin(host, http.MethodGet, "/api/demo/write", nil)
+	if rec.Code != 200 {
+		t.Fatalf("路由应可访问：%d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, name := range []string{"evil.html", "evil.js", "evil.svg"} {
+		if !strings.Contains(body, `"`+name+`":"rejected"`) {
+			t.Errorf("静态目录里写 %s 应被拒绝：%s", name, body)
+		}
+	}
+	if !strings.Contains(body, `"ok.txt":"written"`) {
+		t.Errorf("非可渲染类型应照常可写：%s", body)
+	}
+}
+
+// 插件自报的 exec 超时必须被钳住：execFn 在 VM 锁内同步跑 cmd.Run，
+// vm.Interrupt 打不断 Go 阻塞，插件写 timeoutMs: 3600000 就能把该插件的全部路由占死。
+func TestExecTimeoutIsClamped(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want time.Duration
+	}{
+		{0, execTimeoutMin},                     // 0 / 负数被抬到下限
+		{500 * time.Millisecond, execTimeoutMin}, // 太短：几乎必然失败
+		{30 * time.Second, 30 * time.Second},     // 正常值原样
+		{time.Hour, execTimeoutMax},              // 插件想独占 VM 锁一小时
+		{24 * time.Hour, execTimeoutMax},
+	}
+	for _, c := range cases {
+		if got := clampExecTimeout(c.in); got != c.want {
+			t.Errorf("clampExecTimeout(%v) = %v，应为 %v", c.in, got, c.want)
+		}
+	}
+	if execTimeoutMax > 10*time.Minute {
+		t.Errorf("上限过大（%v）：一条命令不该把插件的 VM 锁占这么久", execTimeoutMax)
+	}
+}

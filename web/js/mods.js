@@ -33,7 +33,10 @@
 
     /** 已注入的 <script>，避免重复注入 */
     const loadedScripts = new Set();
-    const { injectScript, SCRIPT_LOAD_TIMEOUT_MS } = window.ElainaModsLoader({ loadedScripts });
+    /* 脚本元素 → 所属插件目录：WeakMap 在闭包里，插件脚本改不到元素归属。
+     * 超时只是不再等脚本，请求仍可能稍后执行 —— 注册归属必须按元素查，不能读当时的 loadingDir。 */
+    const modScriptDirs = new WeakMap();
+    const { injectScript, SCRIPT_LOAD_TIMEOUT_MS } = window.ElainaModsLoader({ loadedScripts, scriptDirs: modScriptDirs });
 
     /* 第三方代码的单次时间上限：脚本请求可能被拖住，初始化函数也可能返回永不 resolve 的 Promise；
      * 没有上限时前者会让整轮 loadAll 卡在一个 URL 上，后者会让「设置 → 插件」永远停在"加载中"。 */
@@ -224,6 +227,7 @@
         getRegistry: () => registry, getLoadingDir: () => loadingDir,
         getPendingRegistrations: () => pendingRegistrations,
         getRegByDir: () => regByDir, getDirByReg: () => dirByReg,
+        scriptDirs: modScriptDirs,
         getModRoot: () => MOD_ROOT,
         isAppReady: () => appReadyFired,
         markAppReadyState: () => { appReadyFired = true; },
