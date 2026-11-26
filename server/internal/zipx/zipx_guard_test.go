@@ -173,7 +173,8 @@ func TestIsUnsafeEntryName(t *testing.T) {
 	}
 }
 
-// 穿越 / 绝对路径条目在解压时静默跳过（不写盘也不进 blocked），合法条目照常解出。
+// 穿越 / 绝对路径条目在解压时不写盘，但要进 blocked 清单：调用方拿它计数「跳过几个」，
+// 不计入的话用户看到「已安装 N 个文件、跳过 0 个」，看不出危险条目被剔了。
 func TestReadRejectsTraversalAndAbsolutePaths(t *testing.T) {
 	blob := buildRawZip(t, []Entry{
 		{Name: "ok.json", Data: []byte("{}")},
@@ -194,8 +195,8 @@ func TestReadRejectsTraversalAndAbsolutePaths(t *testing.T) {
 	if len(files) != 1 || files[0].Name != "ok.json" {
 		t.Fatalf("应只解出 ok.json，实际 %v", names(files))
 	}
-	if len(blocked) != 0 {
-		t.Errorf("穿越条目是跳过不是拦下（blocked 语义只留给危险扩展名）：%v", blocked)
+	if len(blocked) != 4 {
+		t.Errorf("四个不安全条目都应进 blocked（供调用方如实计数），实际 %d：%v", len(blocked), blocked)
 	}
 }
 

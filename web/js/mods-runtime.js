@@ -9,6 +9,9 @@
 
     window.ElainaModsLoader = function (deps) {
         const loadedScripts = deps && deps.loadedScripts ? deps.loadedScripts : new Set();
+        /* 脚本元素 → 插件目录：闭包里的 WeakMap 是注册归属的权威，元素上的 data-mod-dir 只供排查时看。
+         * 插件脚本能改自己的 DOM 属性，但改不到这张表。 */
+        const scriptDirs = deps && deps.scriptDirs ? deps.scriptDirs : new WeakMap();
         const SCRIPT_LOAD_TIMEOUT_MS = 15000;
     /** 尝试次数（首次 + 2 次重试）：请求失败并不等于插件坏了（文件被系统扫描占用、长连接被对端关掉），
      *  一次抖动就被 autoDisableBroken 写盘停用会误报「加载失败 · 已自动停用」；有限次后照旧停用并给出原因。 */
@@ -16,8 +19,9 @@
     /** 每次重试前的等待（毫秒），逐次加长：给占用文件的进程一点时间松手 */
     const SCRIPT_RETRY_DELAYS = [400, 1200];
 
-    /** 注入一个 <script>，resolve 于 load / reject 于 error（瞬时失败会重试） */
-    function injectScript(src, attempt = 1) {
+    /** 注入一个 <script>，resolve 于 load / reject 于 error（瞬时失败会重试）。
+     *  dir 记进 scriptDirs：超时只是不再等它，请求仍可能稍后执行，注册归属必须按脚本元素查。 */
+    function injectScript(src, attempt = 1, dir = '') {
         if (loadedScripts.has(src)) return Promise.resolve();
         return new Promise((resolve, reject) => {
             const el = document.createElement('script');
@@ -27,6 +31,10 @@
                 ? src + (src.includes('?') ? '&' : '?') + 'retry=' + attempt
                 : src;
             el.setAttribute('data-mod-script', '1');
+            if (dir) {
+                scriptDirs.set(el, dir);
+                el.setAttribute('data-mod-dir', dir);   // 仅排查用；注册归属以 scriptDirs 为准
+            }
             // 超时即失败：服务端/系统把文件占住时 onload/onerror 可能都不触发，没有这道闸整轮 loadAll 会永远停在这个 URL 上
             let settled = false;
             const timer = setTimeout(() => {
@@ -53,7 +61,7 @@
                 console.warn('[Mod] 脚本加载失败，' + wait + 'ms 后重试（第 '
                     + (attempt + 1) + '/' + SCRIPT_LOAD_ATTEMPTS + ' 次）：' + src);
                 setTimeout(() => {
-                    injectScript(src, attempt + 1).then(resolve, reject);
+                    injectScript(src, attempt + 1, dir).then(resolve, reject);
                 }, wait);
             });
             document.head.appendChild(el);
@@ -353,10 +361,20 @@
 
     function autoDisableBroken(id, entry) {
         try { setModEnabled(id, false); } catch (e) { /* 写盘失败也要继续收回注册项 */ }
+        // 先通知插件本体再摘注册项：插件自建的 DOM / 定时器 / rAF / Audio 不在贡献表里，
+        // 只摘注册项等于把它留在「界面还在跑、卡片说已停用」的半启用状态（D20）。
+        // 回调失败也要继续往下走 —— 停用流程本身不能因为插件再次抛错而中断。
+        try {
+            const api = entry && entry.api;
+            if (api && typeof api.setEnabled === 'function') {
+                guardModAsync(id, '插件 setEnabled(false) 回调（自动停用）', () => api.setEnabled(false));
+            }
+        } catch (e) { /* 同上 */ }
         try { deactivateContributions(id); } catch (e) { /* 同上 */ }
         if (entry) {
             entry.autoDisabled = true;      // 供设置界面区分「用户关的」与「坏了自己关的」
             entry.enabledBefore = true;     // 它本来是要启用的，只是失败了
+            entry.state = 'error';
             // 原因单独存一个键，不塞进 enabled 那个键（那是开关语义，混进原因会让"0/1"的解析变得脆弱）
             try {
                 Store.setItem(MOD_FAILED_KEY_PREFIX + id, JSON.stringify({

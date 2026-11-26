@@ -119,12 +119,16 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 	var dataFiles []zipx.File
 	var packageFiles []zipx.File
 	var memoryDump []byte
-	preview := s.packages.Restore(nil, true)
+	// zipx.Read 在 zip 分支拦下的条目（穿越/黑名单扩展名）：Restore 的 Skipped 要算上它们，
+	// 否则「跳过 N 个」永远比实际少，用户看不出危险文件被剔了。
+	var dropped []string
+	preview := s.packages.Restore(nil, nil, true)
 	if zipx.IsZip(raw) {
 		source = "zip"
 		// 只解压一遍：数据路径按黑名单从结果里筛出（SplitDataFiles），插件/技能
 		// 扫描用全量。全量解压两次会把峰值内存翻倍，几百 MB 的备份足以撑爆进程。
-		files, _, err := zipx.Read(raw, zipx.Options{AllowScripts: true})
+		files, branchDropped, err := zipx.Read(raw, zipx.Options{AllowScripts: true})
+		dropped = branchDropped
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"ok": false, "message": "这个文件不是有效的 zip 备份：" + err.Error(),
@@ -145,7 +149,7 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 				memoryDump = f.Data
 			}
 		}
-		preview = s.packages.Restore(packageFiles, true)
+		preview = s.packages.Restore(packageFiles, dropped, true)
 	} else {
 		parsed, err := store.ParseLegacyJSON(raw)
 		if err != nil {
@@ -202,6 +206,46 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 		s.store.RestoreVoiceSamples(dataFiles)
 	}
 
+	// store 半边一旦落盘就必须广播 —— 包括后面记忆导入失败而提前返回的路径：
+	// 那些路径下 store 已经改了，不广播的话其它页面仍持旧缓存，下一次保存会把导入结果整份覆盖回去。
+	broadcastImportedStore := func() {
+		if len(data) == 0 {
+			return
+		}
+		afterState, err := s.store.Load()
+		if err != nil {
+			return
+		}
+		patch := map[string]*string{}
+		for k, v := range afterState {
+			if k == store.MemoryKey {
+				continue // 记忆权威在 SQLite，走 memory-change 通道，不进 store 补丁
+			}
+			if old, existed := beforeState[k]; !existed || old != v {
+				value := v
+				patch[k] = &value
+			}
+		}
+		for k := range beforeState {
+			if _, exists := afterState[k]; !exists && k != store.MemoryKey {
+				patch[k] = nil
+			}
+		}
+		// 与 handleStorePost 同口径：密钥表不进广播（SSE 订阅者可能是局域网设备）。
+		for k := range patch {
+			if k == store.SecretsKey {
+				delete(patch, k)
+			}
+		}
+		if len(patch) == 0 {
+			return
+		}
+		storePayload := storeChangePayload{Type: "store-change", Keys: sortedKeys(patch), Data: patch}
+		if encoded, err := json.Marshal(storePayload); err == nil {
+			s.storeHub.broadcast(encoded, "")
+		}
+	}
+
 	// 记忆导入：v4 dump 优先，其次旧备份的六类目 JSON 转换；向量是派生的，清空等页面重建。
 	// 内容级错误已在上面的预校验挡掉，走到这里还失败就只剩存储层问题（磁盘满 / 库锁），
 	// 此时 store 半边已生效，必须如实按 500 报而不是 400。
@@ -211,6 +255,7 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 		if len(memoryDump) > 0 {
 			res, err := s.memory.ImportItemsDump(memoryDump, replace, "backup-import")
 			if err != nil {
+				broadcastImportedStore()
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": "记忆导入失败（数据已替换，请重试导入恢复记忆）：" + err.Error()}, nil)
 				return
 			}
@@ -219,6 +264,7 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 			core, _ := memoryindex.ParseCore(legacyCore)
 			res, importErr := s.memory.ImportCore(core, replace, "backup-import")
 			if importErr != nil {
+				broadcastImportedStore()
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": "记忆导入失败（数据已替换，请重试导入恢复记忆）：" + importErr.Error()}, nil)
 				return
 			}
@@ -243,7 +289,7 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 
 	var pkg *pkgResult
 	if hasPackages {
-		res := s.packages.Restore(packageFiles, false)
+		res := s.packages.Restore(packageFiles, dropped, false)
 		errs := res.Errors
 		if errs == nil {
 			errs = []string{}
@@ -300,32 +346,7 @@ func (s *Server) handleDataImport(w http.ResponseWriter, r *http.Request) {
 	// 用户继续聊天，下一次保存就把旧会话表整份写回，刚导入的数据被静默回滚。
 	// 广播导入后的落盘真值而不是备份原文（merge 模式下部分键的落盘值与备份内容不同）；
 	// 导入前存在、导入后消失的键按删除下发，replace 模式清盘靠这一条才能传导到其它页面。
-	if len(data) > 0 {
-		afterState, err := s.store.Load()
-		if err == nil {
-			patch := map[string]*string{}
-			for k, v := range afterState {
-				if k == store.MemoryKey {
-					continue // 记忆权威在 SQLite，走 memory-change 通道，不进 store 补丁
-				}
-				if old, existed := beforeState[k]; !existed || old != v {
-					value := v
-					patch[k] = &value
-				}
-			}
-			for k := range beforeState {
-				if _, exists := afterState[k]; !exists && k != store.MemoryKey {
-					patch[k] = nil
-				}
-			}
-			if len(patch) > 0 {
-				storePayload := storeChangePayload{Type: "store-change", Keys: sortedKeys(patch), Data: patch}
-				if encoded, err := json.Marshal(storePayload); err == nil {
-					s.storeHub.broadcast(encoded, "")
-				}
-			}
-		}
-	}
+	broadcastImportedStore()
 
 	body := map[string]any{
 		"ok": true, "mode": mode, "keys": keys, "source": source, "message": message,

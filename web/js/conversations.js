@@ -133,6 +133,9 @@ async function deleteConversation(convId) {
     const idx = state.conversations.findIndex(c => c.id === convId);
     if (idx < 0) return;
     state.conversations.splice(idx, 1);
+    // 服务端对会话按 id 合并，「不在本次提交里」不再等于删除 —— 必须显式留一条墓碑，
+    // 否则别的设备下次同步会把这条会话带回来（表现为「删了又自己回来」）。
+    if (typeof markConversationsDeleted === 'function') markConversationsDeleted([convId]);
     // 日记 + 收藏一起清（见 purgeConversationDependents 的说明）
     await purgeConversationDependents([convId]);
     saveConversations();

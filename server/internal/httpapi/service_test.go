@@ -23,16 +23,23 @@ import (
 
 func newServiceTestServer(t *testing.T) *Server {
 	t.Helper()
+	return newServiceTestServerWithToken(t, "test-token-0123456789abcdef")
+}
+
+// newServiceTestServerWithToken 让用例自己挑 token（空串 = 模拟旧包未注入）。
+func newServiceTestServerWithToken(t *testing.T, token string) *Server {
+	t.Helper()
 	root := t.TempDir()
 	cfg := &config.Config{
-		AppRoot:     root,
-		WebRoot:     filepath.Join(root, "web"),
-		DataDir:     filepath.Join(root, "data"),
-		ModsDir:     filepath.Join(root, "mods"),
-		SkillsDir:   filepath.Join(root, "skills"),
-		Host:        "127.0.0.1",
-		Port:        4199,
-		ServiceMode: true,
+		AppRoot:      root,
+		WebRoot:      filepath.Join(root, "web"),
+		DataDir:      filepath.Join(root, "data"),
+		ModsDir:      filepath.Join(root, "mods"),
+		SkillsDir:    filepath.Join(root, "skills"),
+		Host:         "127.0.0.1",
+		Port:         4199,
+		ServiceMode:  true,
+		ServiceToken: token,
 	}
 	log := logx.Discard()
 	authStore := auth.NewStore(cfg.DataDir, filepath.Join(cfg.WebRoot, ".local-auth.json"), log)
@@ -45,12 +52,20 @@ func newServiceTestServer(t *testing.T) *Server {
 	return s
 }
 
+// serviceRequest 发一条带正确 Origin 与正确凭据的请求（即「本应用页面」发出的请求）。
 func serviceRequest(s *Server, method, path, origin string) *httptest.ResponseRecorder {
+	return serviceRequestWithToken(s, method, path, origin, "test-token-0123456789abcdef")
+}
+
+func serviceRequestWithToken(s *Server, method, path, origin, token string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, nil)
 	req.RemoteAddr = "127.0.0.1:45678"
 	req.Host = "127.0.0.1:4199"
 	if origin != "" {
 		req.Header.Set("Origin", origin)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	rec := httptest.NewRecorder()
 	s.ServeHTTP(rec, req)
@@ -59,11 +74,78 @@ func serviceRequest(s *Server, method, path, origin string) *httptest.ResponseRe
 
 func TestServiceModeRejectsForeignOrigin(t *testing.T) {
 	s := newServiceTestServer(t)
-	if rec := serviceRequest(s, http.MethodGet, "/api/ping", ""); rec.Code != http.StatusForbidden {
+	if rec := serviceRequestWithToken(s, http.MethodGet, "/api/ping", "", "test-token-0123456789abcdef"); rec.Code != http.StatusForbidden {
 		t.Errorf("缺少 Origin 应被拒绝：%d %s", rec.Code, rec.Body.String())
 	}
-	if rec := serviceRequest(s, http.MethodGet, "/api/ping", "https://evil.example"); rec.Code != http.StatusForbidden {
+	if rec := serviceRequestWithToken(s, http.MethodGet, "/api/ping", "https://evil.example", "test-token-0123456789abcdef"); rec.Code != http.StatusForbidden {
 		t.Errorf("陌生 Origin 应被拒绝：%d", rec.Code)
+	}
+}
+
+// Origin 是客户端自己写的请求头：同机任意 App 都能带一个正确的 Origin 连上来。
+// 所以只认 Origin 等于没有鉴权 —— 凭据必须是只有本应用页面拿得到的 token。
+func TestServiceModeRejectsMissingOrWrongToken(t *testing.T) {
+	s := newServiceTestServer(t)
+	// 正确的 Origin + 没有凭据 = 同机其它 App 的典型请求。
+	if rec := serviceRequestWithToken(s, http.MethodGet, "/api/store", serviceOrigin, ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("缺 token 应被拒绝（Origin 不足以证明身份）：%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := serviceRequestWithToken(s, http.MethodGet, "/api/store", serviceOrigin, "wrong-token"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("错 token 应被拒绝：%d", rec.Code)
+	}
+	// 敏感端点同样拦得住：密钥表与命令执行是这条边界最要紧的两处。
+	for _, path := range []string{"/api/store", "/api/data/export", "/api/logs/tail"} {
+		if rec := serviceRequestWithToken(s, http.MethodGet, path, serviceOrigin, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s 缺 token 应被拒绝：%d", path, rec.Code)
+		}
+	}
+	// 带对 token 就应当通过（证明拒绝来自凭据判定，不是端点本身不可用）。
+	if rec := serviceRequest(s, http.MethodGet, "/api/store", serviceOrigin); rec.Code != http.StatusOK {
+		t.Errorf("带对 token 应可用：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 凭据只认 Authorization 头：查询串会进访问日志、Referer 与浏览器历史，等于把 token 写成明文。
+func TestServiceModeIgnoresTokenInQueryString(t *testing.T) {
+	s := newServiceTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/store?token=test-token-0123456789abcdef", nil)
+	req.RemoteAddr = "127.0.0.1:45678"
+	req.Host = "127.0.0.1:4199"
+	req.Header.Set("Origin", serviceOrigin)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("查询串里的 token 不应被接受（会泄进日志与 Referer）：%d", rec.Code)
+	}
+}
+
+// 旧包 / 构建漏注入 token 时不能把应用锁死：退回 Origin 单判据，并在启动日志告警（见 main.go）。
+func TestServiceModeFallsBackWhenTokenNotInjected(t *testing.T) {
+	s := newServiceTestServerWithToken(t, "")
+	if rec := serviceRequestWithToken(s, http.MethodGet, "/api/ping", serviceOrigin, ""); rec.Code != http.StatusOK {
+		t.Errorf("未注入 token 时应退回 Origin 判据（不能把应用锁死）：%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := serviceRequestWithToken(s, http.MethodGet, "/api/ping", "https://evil.example", ""); rec.Code != http.StatusForbidden {
+		t.Errorf("退回时 Origin 判据仍要生效：%d", rec.Code)
+	}
+}
+
+// CORS 预检必须放行 Authorization，否则浏览器连带凭据的请求都发不出去（预检先被拦）。
+func TestServiceModeCORSAllowsAuthorizationHeader(t *testing.T) {
+	s := newServiceTestServer(t)
+	req := httptest.NewRequest(http.MethodOptions, "/api/store", nil)
+	req.RemoteAddr = "127.0.0.1:45678"
+	req.Host = "127.0.0.1:4199"
+	req.Header.Set("Origin", serviceOrigin)
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "authorization")
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS 预检应返回 204：%d", rec.Code)
+	}
+	if !strings.Contains(strings.ToLower(rec.Header().Get("Access-Control-Allow-Headers")), "authorization") {
+		t.Fatalf("预检必须放行 Authorization：%q", rec.Header().Get("Access-Control-Allow-Headers"))
 	}
 }
 
@@ -138,6 +220,7 @@ func TestServiceModeStoreRoundTrip(t *testing.T) {
 	req.RemoteAddr = "127.0.0.1:45678"
 	req.Host = "127.0.0.1:4199"
 	req.Header.Set("Origin", serviceOrigin)
+	req.Header.Set("Authorization", "Bearer test-token-0123456789abcdef")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Store-Client", "native-test")
 	rec := httptest.NewRecorder()
@@ -227,6 +310,8 @@ func TestServiceModePasswordStillGuardsShareLogin(t *testing.T) {
 		req.RemoteAddr = "127.0.0.1:45678"
 		req.Host = "127.0.0.1:4199"
 		req.Header.Set("Origin", "https://localhost")
+		// 登录请求同样来自本应用页面，凭据照常带上。
+		req.Header.Set("Authorization", "Bearer test-token-0123456789abcdef")
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		s.ServeHTTP(rec, req)

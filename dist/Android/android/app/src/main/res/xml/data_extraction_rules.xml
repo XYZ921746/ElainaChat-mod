@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ 的备份/迁移规则（与 res/xml/backup_rules.xml 同口径，两份都要有：
+  11 及以下读 backup_rules，12 起读这份；漏一份就在那一档系统上不设防）。
+
+  disableIfNoEncryptionCapabilities="true"：设备没有可用的加密能力时干脆不备份，
+  而不是退化成明文上云 —— 这份数据里有 API Key 与全部聊天记录。
+-->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <exclude domain="file" path="elaina-data" />
+        <exclude domain="file" path="mods" />
+        <exclude domain="file" path="skills" />
+        <exclude domain="file" path="agent-workspace" />
+        <exclude domain="file" path="store.json" />
+        <exclude domain="file" path="store.cache.json" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <!-- 设备间直传（换机）同样排除：走应用内导出更可控，且用户看得见导了什么 -->
+    <device-transfer>
+        <exclude domain="file" path="elaina-data" />
+        <exclude domain="file" path="mods" />
+        <exclude domain="file" path="skills" />
+        <exclude domain="file" path="agent-workspace" />
+        <exclude domain="file" path="store.json" />
+        <exclude domain="file" path="store.cache.json" />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

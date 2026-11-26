@@ -412,15 +412,24 @@ async function caseSceneBackgrounds(c) {
         c.ok(Array.isArray(galMf.after) && galMf.after.includes('scene-backgrounds'),
             '★ galgame 的 manifest.after 声明了 scene-backgrounds', JSON.stringify(galMf.after));
 
-        const l2dDir = modDirById('live2d');
+        // 真实 manifest.id 是 live2d-models（目录名带版本号）：写 'live2d' 恒为 null，
+        // 下面这段断言就永远不执行。
+        const l2dDir = modDirById('live2d-models');
         if (l2dDir) {
             const l2dMf = JSON.parse(readFileSync(path.join(MODS, l2dDir, 'manifest.json'), 'utf8'));
             c.ok(!(Array.isArray(l2dMf.after) && l2dMf.after.includes('scene-backgrounds')),
                 '★ live2d **不**声明依赖 scene-backgrounds（背景可选，不装也能用）',
                 JSON.stringify(l2dMf.after));
-            const l2dSrc = readFileSync(path.join(MODS, l2dDir, 'index.js'), 'utf8');
-            c.ok(/ElainaSceneBackgrounds/.test(l2dSrc),
-                '★ live2d 用全局接口取背景（运行期探测，资源包不在就降级）');
+        }
+        // 背景的消费方是 galgame 的 Live2D 舞台（index-live2d.js）：
+        // live2d-models 只是模型资源包，不碰背景。按 id 反查后再读全部分片。
+        const galDirName = modDirById('galgame');
+        if (galDirName) {
+            const galDir = path.join(MODS, galDirName);
+            const galAll = readdirSync(galDir).filter((f) => f.endsWith('.js'))
+                .map((f) => readFileSync(path.join(galDir, f), 'utf8')).join('\n');
+            c.ok(/ElainaSceneBackgrounds/.test(galAll),
+                '★ live2d 舞台用全局接口取背景（运行期探测，资源包不在就降级）');
         }
         const galBg = path.join(MODS, modDirById('galgame') || 'galgame', 'img', 'bg');
         const stillThere = existsSync(galBg) ? readdirSync(galBg).filter((f) => /\.(jpe?g|png)$/i.test(f)) : [];
@@ -1451,7 +1460,9 @@ const serverOut = () => (srv ? srv.bootLog : '');
 // 「星屑之日」生日模块（已从宿主摘出、改为插件）：插件源码不随仓库分发（应用内上传安装），本地没有 mods/birthday/ 时第 5 节整节跳过，第 1~4 节查宿主那一侧照常跑。
 
 async function caseBirthday(c) {
-    const MOD = path.join(ROOT, 'mods', 'birthday');
+    // 目录名带版本号（birthday-1.1.0）：写死 'birthday' 会让整节断言永远跳过。
+    const birthdayDir = modDirById('birthday');
+    const MOD = path.join(ROOT, 'mods', birthdayDir || 'birthday');
     const read = (p) => readFileSync(p, 'utf8');
     const stripComments = stripCommentsOf;
 
@@ -1551,9 +1562,12 @@ async function caseBirthday(c) {
             '★★ 插件主题的注入样式带 :not([data-theme="dark"]) 守卫（否则会盖掉深色块）');
     }
 
-    if (!existsSync(path.join(MOD, 'manifest.json'))) {
+    if (!birthdayDir || !existsSync(path.join(MOD, 'manifest.json'))) {
+        // 显式记一条 PASS 而不是静默 return：跳过要能在报告里看出来，
+        // 否则「用例跑了」与「用例被跳过」在汇总里一模一样。
         console.log('\n=== 5. 插件 mods/birthday 就位：跳过 ===');
-        console.log('  本地没有 mods/birthday/ —— 插件已改为应用内安装，源码不再随仓库分发。');
+        console.log('  本地没有 id=birthday 的插件 —— 插件已改为应用内安装，源码不再随仓库分发。');
+        c.ok(true, '（环境性跳过）本地没有 birthday 插件，第 5 节未执行');
         return;
     }
     console.log('\n=== 5. 插件 mods/birthday 就位（清单 / 入口 / 样式）===');

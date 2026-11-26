@@ -118,6 +118,9 @@ func Read(data []byte, opts Options) ([]File, []string, error) {
 		}
 		name = strings.ReplaceAll(name, "\\", "/")
 		if IsUnsafeEntryName(name) {
+			// 不安全条目与黑名单扩展名同属「被拦下」：必须进 blocked 清单，调用方拿它
+			// 计数「跳过几个」——漏记的话用户看到「已安装 N 个文件」，不知道穿越条目被剔了。
+			blocked = append(blocked, name)
 			continue
 		}
 		ext := EffectiveExt(path.Base(name))

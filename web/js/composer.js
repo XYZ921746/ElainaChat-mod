@@ -395,6 +395,8 @@ function commitUserMessage(conversation, message, beforeLoad) {
 
 function processVoiceInput(text) {
     if (composerImageProcessing) return;
+    // 与 handleTextSubmit 同一条忙判定：回复进行中再发会共享同一批模块级单例状态。
+    if (activeReplyAborts.size > 0) return;
     if (!text.trim()) return;
     if (!claimMessageSubmission(text, 'voice')) return;
 
@@ -419,6 +421,8 @@ function processVoiceInput(text) {
 
 function handleInitialTextSubmit() {
     if (composerImageProcessing) return;
+    // 同 handleTextSubmit：回复进行中 Enter 不得再发（共享模块级流式状态）。
+    if (activeReplyAborts.size > 0) return;
     if (state.notesMode || state.diaryMode || state.memoryPageMode) return;
     const text = document.getElementById('initialTextInput').value.trim();
     const image = pendingComposerImage;
@@ -459,6 +463,10 @@ function handleComposerButtonClick() {
 
 function handleTextSubmit() {
     if (composerImageProcessing) return;
+    // 回复进行中不再发：Enter 绕过了发送键的「停止」二态，放行的话两轮回复会共享
+    // 模块级的流式缓冲与回合追踪（streamedReplyText / activeTurnTrace），表现为
+    // 两段回复交错、trace 落到另一轮的锚点上。
+    if (activeReplyAborts.size > 0) return;
     if (state.notesMode || state.diaryMode || state.memoryPageMode) return;
     const text = elements.textInput.value.trim();
     const image = pendingComposerImage;

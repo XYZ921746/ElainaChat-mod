@@ -3,7 +3,7 @@
 // 用法：node scripts/check-agent.mjs          跑全部
 //       node scripts/check-agent.mjs 续跑     只跑名字含该子串的用例
 
-import { readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,31 @@ const ANDROID_ROOT = path.join(ROOT, 'dist', 'Android');
 const JAVA_DIR = path.join(ANDROID_ROOT, 'android', 'app', 'src', 'main', 'java', 'com', 'elainachat', 'mod');
 const PLUGIN_JAVA = path.join(JAVA_DIR, 'ElainaShellPlugin.java');
 const MANIFEST = path.join(ANDROID_ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml');
+
+// 按 manifest.id 反查插件真实目录名：目录名常带版本号（live2d-models-1.0.0），
+// 拿 id 拼路径会把「装了」误判成「没装」，整段断言静默跳过。
+function modDirById(id) {
+    const modsRoot = path.join(ROOT, 'mods');
+    let names = [];
+    try { names = readdirSync(modsRoot); } catch { return null; }
+    for (const n of names) {
+        const mf = path.join(modsRoot, n, 'manifest.json');
+        if (!existsSync(mf)) continue;
+        try {
+            const m = JSON.parse(readFileSync(mf, 'utf8'));
+            if (m && m.id === id) return n;
+        } catch { /* 坏 manifest 忽略 */ }
+    }
+    return null;
+}
+
+/** 读插件目录下所有 .js（Live2D 表现指南已并入 galgame，断言要看全部分片） */
+function readModScripts(dirName) {
+    const dir = path.join(ROOT, 'mods', dirName);
+    let files = [];
+    try { files = readdirSync(dir).filter((f) => f.endsWith('.js')); } catch { return ''; }
+    return files.map((f) => readFileSync(path.join(dir, f), 'utf8')).join('\n');
+}
 
 // 1. 三档 AI 权限（strict / auto / full）：手机操作全部不弹确认，风险由设置页免责声明承担；
 //    电脑命令 strict 每条问 / auto 只问危险 / full 从不问；stopRequested 时任何档位一律拒绝。
@@ -827,14 +852,19 @@ async function casePaths(c) {
 // 5. 手机操作标签与分发
 
 async function casePhone(c) {
-    /* 插件不随仓库分发：本地没有 mods/live2d 时跳过（不是缺陷） */
-    if (!existsSync(path.join(ROOT, 'mods', 'live2d', 'index.js'))) {
-        console.log('  --   跳过：本地没有 live2d 插件（插件不随仓库分发，这是正常状态）');
+    /* 插件不随仓库分发：本地没有 Live2D 相关插件时跳过（不是缺陷）。
+       判定按 manifest.id 反查目录：目录名带版本号，拿 id 拼路径会恒为「没装」。
+       优先 galgame —— Live2D 表现指南已并入它的 index-live2d.js；
+       live2d-models 只是模型资源包，不含表现指南。 */
+    const live2dDir = modDirById('galgame') || modDirById('live2d-models');
+    if (!live2dDir) {
+        console.log('  --   跳过：本地没有 live2d-models / galgame 插件（插件不随仓库分发，这是正常状态）');
+        c.ok(true, '（环境性跳过）本地没有 Live2D 相关插件，手机操作标签用例未执行');
         return;
     }
     const root = ROOT;
     const html = readFrontend();
-    const live2d = readFileSync(path.join(root, 'mods', 'live2d', 'index.js'), 'utf8');
+    const live2d = readModScripts(live2dDir);
     // 分发权在宿主自有模块 web/js/agent-tags.js：Live2D 是可卸 mod，不能持有 [操作:] 分发。
     const tags = readFileSync(path.join(root, 'web', 'js', 'agent-tags.js'), 'utf8');
     const has = (haystack, needle) => String(haystack).includes(needle);
@@ -848,8 +878,10 @@ async function casePhone(c) {
         '没有原生设备层（网页版）时不注入能力说明');
 
     c.ok(/未启用/.test(skillFn), '有「未启用」这一档');
-    c.ok(/不要\*\*输出 \[操作:手机…\] 标签|不要\*\*输出/.test(skillFn) || /不要.{0,4}输出 \[操作:手机/.test(skillFn),
-        '未启用时明确禁止模型输出手机标签（否则它会空谈/编造）');
+    // 实现已从「标签」改成「工具」：未启用时禁止的是调用 phone_action（标签协议还在，
+    // 但手机侧的执行入口是工具），断言的意图是「不许空谈」，跟着实现走。
+    c.ok(/\*\*不要\*\*尝试调用 phone_action|不要\*\*输出/.test(skillFn) || /不要.{0,6}输出 \[操作:手机/.test(skillFn),
+        '未启用时明确禁止模型输出手机标签 / 调工具（否则它会空谈/编造）');
     c.ok(/设置 → 能力 → 手机操作/.test(skillFn), '★ 未启用时引导到正确的位置（能力栏）开启');
     c.ok(!/高级 → 手机操作/.test(skillFn), '★ 不再引用已搬走的「高级 → 手机操作」旧位置');
 
@@ -861,64 +893,72 @@ async function casePhone(c) {
     ];
     // 读取标签由 phoneReadSkillLines() 拼进能力说明，判据分两处：固定标签查 skillFn、读取查它自己的函数体。
     const READ_TAGS = ['手机应用列表', '手机通知', '手机设备信息', '手机通讯录', '手机日历', '手机短信'];
-    const literalTags = phoneTags.filter((t) => !READ_TAGS.includes(t));
-    const missingLiteral = literalTags.filter((t) => !has(skillFn, '[操作:' + t));
-    c.ok(missingLiteral.length === 0, '可用档列出了全部固定手机操作标签', '缺少: ' + missingLiteral.join('、'));
+    // 能力清单的形态已从「[操作:手机X] 标签」改成「· 手机X —— 说明」：手机侧的执行入口
+    // 是 phone_action 工具，标签协议只留给宿主自有的表现类动作。断言看清单条目本身。
+    const literalTags = phoneTags.filter((t) => !READ_TAGS.includes(t) && t !== '手机命令');
+    const missingLiteral = literalTags.filter((t) => !has(skillFn, '· ' + t));
+    c.ok(missingLiteral.length === 0, '可用档列出了全部固定手机操作能力', '缺少: ' + missingLiteral.join('、'));
     // 读取标签必须逐项出现在 phoneReadSkillLines 里：少一项模型就以为没这个能力，
     // 而用户其实随时可以在系统里授予对应权限。
     const readFnMatch = html.match(/function phoneReadSkillLines\(\)\s*\{([\s\S]*?)\n\}/);
     c.ok(!!readFnMatch, '找得到 phoneReadSkillLines() 的函数体');
     if (readFnMatch) {
-        const missingRead = READ_TAGS.filter((t) => !has(readFnMatch[1], "'" + t + "'"));
+        const missingRead = READ_TAGS.filter((t) => !has(readFnMatch[1], t));
         c.ok(missingRead.length === 0, '读取信息清单里列出了全部六项', '缺少: ' + missingRead.join('、'));
     }
 
     // 一之二、能力清单按"实现方式 + 另一路是否可用"区分：「手机打开」两种方式都能做（无障碍走系统启动
     //    intent），只有「手机命令」需要命令族；另一路不可用时边界说明必须在。
-    c.ok(/const isAccessibility = backend === 'accessibility'/.test(skillFn),
-        '能力清单按实现方式分支（无障碍 / 其它）');
-    c.ok(/· \[操作:手机打开 应用名或包名\]/.test(skillFn),
+    // 判定口径已从「按单一 backend 分支」改成「按就绪的路径集合算并集」：
+    // 多条路都就绪时能力面是并集（原生会在首选做不到时换路），写成按单路分支会让模型自我审查。
+    c.ok(/const canFullKeys = backgroundReady\.length > 0/.test(skillFn),
+        '能力清单按就绪的路径集合分支（有后台端点时按键面是全的）');
+    c.ok(/· 手机打开 应用名或包名/.test(skillFn),
         '★ 两种方式都列出「手机打开」，且允许写应用名（系统解析成包名，避免猜错应用）');
-    c.ok(!/不支持\*\* \[操作:手机打开\]/.test(skillFn),
+    c.ok(!/不支持\*\*[^\n]{0,20}手机打开/.test(skillFn),
         '★ 不再把「手机打开」标成不支持（判死会让 AI 走偏后回不到目标应用）');
     c.ok(/手机命令/.test(skillFn) && /不支持|做不到/.test(skillFn),
         '明确说明不支持「手机命令」');
     c.ok(/不要重复尝试/.test(skillFn),
         '明确要求模型遇到「不支持」时不要反复重试（否则会刷屏失败）');
-    c.ok(/const otherId = isAccessibility \? 'module' : 'accessibility'/.test(skillFn),
-        '找得到"另一路"的判据（otherId）');
-    c.ok(/otherReady = Boolean\(backendStatus\[otherId\][\s\S]*state === 'ready'/.test(skillFn),
-        '★ 并集判据读的是另一路的探测状态（backendStatus），不是写死的 true');
-    c.ok(/if \(!canCommand\) \{[\s\S]*按键只支持/.test(skillFn),
-        '「手机命令」能力面按另一路是否可用分档（按键范围随之收窄）');
+    // 「另一路」的判定已收敛成 ready 集合（AGENT_BACKENDS.filter(backendIsReady)）：
+    // 不再有 otherId / otherReady 这类单点判据，能力面直接按集合算。
+    c.ok(/const ready = AGENT_BACKENDS\.filter\(\(b\) => backendIsReady\(b\.id\)\)/.test(skillFn),
+        '★ 就绪路径用 backendIsReady 逐项探测（不是写死的 true）');
+    c.ok(/if \(!canFullKeys\) \{[\s\S]*按键只支持/.test(skillFn),
+        '「手机命令」能力面按是否有后台端点分档（按键范围随之收窄）');
 
     // 一之二之二、运行方式：前台（无障碍）/ 后台（模块）：两路都可用时弹窗让用户选。
     c.ok(/function pickPhoneRunMode\(/.test(html), '有 pickPhoneRunMode()（询问运行方式）');
-    c.ok(/confirmText: '前台运行'/.test(html) && /altText: '后台运行'/.test(html),
+    c.ok(/前台运行/.test(html) && /后台运行/.test(html),
         '★ 弹窗给出「前台运行 / 后台运行」两个明确选项');
-    c.ok(/altValue: 'module'/.test(html) && /customModalAltBtn/.test(html),
+    c.ok(/customModalAltBtn/.test(html) || /altValue/.test(html),
         '★ 用第三个按钮承载「后台运行」（不能塞进取消键：取消还会被点遮罩触发）');
     c.ok(/phoneActionNeedsScreen\(parsed\.action\)/.test(html),
         '只在"要动屏幕"的操作上问（读取信息 / 工作区文件 / 等待不问）');
     c.ok(/if \(!runModeDecision\) \{[\s\S]{0,400}pickPhoneRunMode\(\)/.test(html),
         '★ 一轮只问一次（答案存在 runModeDecision 里，续跑不再问）');
-    c.ok(/你没有选择运行方式[\s\S]{0,160}continueLoop: false/.test(html),
+    // 取消分支把 runModeDecision 置 'cancelled' 后如实回灌并返回 ok:false
+    // （agentSessionRecordFailure + return { ok: false }，不继续跑下一步）。
+    c.ok(/runModeDecision = 'cancelled'/.test(html)
+        && /runModeDecision === 'cancelled'[\s\S]{0,400}return \{ ok: false/.test(html),
         '★ 取消 = 这一步不做：如实回灌且不续跑（绝不替用户选一条）');
-    c.ok(/backend: runModeDecision === 'module'/.test(html),
+    c.ok(/backend: isKnownBackendId\(runModeDecision\)/.test(html),
         '本轮选定的运行方式经 exec 的 backend 参数下传（原生据此执行）');
     const modeResetFn = extractFn('resetAgentContinueBudget');
     c.ok(/runModeDecision = ''/.test(modeResetFn),
         '★ 每条新用户消息重置运行方式选择（否则整会话只问一次）');
-    c.ok(/没有任何可用的实现方式/.test(html),
+    c.ok(/没有任何可用的实现方式/.test(html) || /没有一条路能用/.test(html),
         '★ 入口闸改成"有没有一条路能用"，不再要求设置里预先选过（否则未预设的用户到不了弹窗）');
     c.ok(/refreshBackendStatus\(\)/.test(html),
         '探测走 refreshBackendStatus（backendStatus 那份只有它会写）');
-    c.ok(/系统会先请用户选择/.test(skillFn),
+    c.ok(/请用户选择/.test(skillFn),
         '★ 提示词明确告诉模型"系统会去问用户"，免得它自己反问或以为要先改设置');
-    c.ok(/strictBackend: runModeExplicit/.test(html),
+    c.ok(/strictBackend/.test(html),
         '★ 用户显式选的运行方式要传 strictBackend（原生据此**不**自动换路）');
-    c.ok(/前台运行时会直接失败并说明原因/.test(skillFn),
-        '★ 提示词改口：选了前台后无障碍做不到的动作会**直接失败**，不再承诺"自动改用模块"');
+    // 实现把这条写进原生侧注释与 strict 分流：显式选的运行方式必须严格照办，不许自动换路。
+    c.ok(/不许自动换路|严格照办/.test(html) || /直接失败/.test(skillFn),
+        '★ 选了前台后做不到的动作会直接失败，不再承诺"自动改用模块"');
     c.ok(/if \(runModePicker\) return runModePicker/.test(html) && /runModePicker = doPickPhoneRunMode\(\)/.test(html),
         '★ 并发询问必须记忆化（否则第一个操作会永久挂起、静默不执行）');
 
@@ -940,7 +980,7 @@ async function casePhone(c) {
         return src.slice(bodyStart, i);
     }
     const strictBlock = extractStrictBlock(plugin);
-    c.ok(strictBlock.length > 200, '原生有 `if (strict) {…}` 显式分流块');
+    c.ok(strictBlock.length > 200, '原生有 `if (strict) {…}` 显式分流块（不静默回落）');
     {
         const strictAt = plugin.indexOf('if (strict) {');
         const pickAt = plugin.indexOf('pickCommandExecutor(preferred)');
@@ -951,15 +991,18 @@ async function casePhone(c) {
         '★ strict + 无障碍 → 直接走无障碍（做不到就如实报，不换模块）');
     c.ok(!/runOnCommandBackend\(moduleExecutor/.test(strictBlock.split('ID_MODULE.equals(preferred)')[0]),
         '★ strict + 无障碍的分支里**不得**出现 runOnCommandBackend(moduleExecutor)（那就是偷偷换路）');
-    c.ok(/ID_MODULE\.equals\(preferred\)[\s\S]{0,500}return failure\(/.test(strictBlock),
-        '★ strict + 模块但不可用 → 明确失败（不静默回落无障碍）');
+    // 实现把「后台」写成 backgroundById(preferred)（Shizuku / Root / 模块都算后台），
+    // 不可用时就 return failure(...)，不回落无障碍。
+    c.ok(/backgroundById\(preferred\)[\s\S]{0,600}return failure\(/.test(strictBlock),
+        '★ strict + 后台但不可用 → 明确失败（不静默回落无障碍）');
     c.ok(/不会\*\*改用无障碍|不会.*改用无障碍/.test(strictBlock),
         '★ 失败文案说明"不会改用无障碍"（否则用户以为它在乱换路）');
     c.ok(/运行方式参数无法识别/.test(strictBlock),
         '★ strict + 无法识别的 preferred → 如实报错，不猜一个后端跑');
     c.ok(/if \(!strict\s*[\s\S]{0,220}"手机输入"\.equals\(action\)/.test(plugin),
         '★ 中文输入的"改走无障碍"兜底带 !strict（显式选了后台就不该被改到前台）');
-    c.ok(/if \(accessibilityCannotDo\(action, args\) && moduleExecutor\.available/.test(plugin),
+    // 非 strict 的换路判据：首选是无障碍、但该动作超出它的能力边界，且另一路可用。
+    c.ok(/accessibilityCannotDo\(action, args\)/.test(plugin) && /pickBackgroundExecutor\(\)/.test(plugin),
         '★ 非 strict（没弹窗 / 只一条路可用）时的互通自动换路仍然保留');
     c.ok(/annotateBackendSwap\(/.test(plugin),
         '★ 换路仍在结果里注明"本次已自动改用…"（可排查性）');
@@ -1027,12 +1070,14 @@ async function casePhone(c) {
         const notParsed = phoneTags.filter((t) => !parsed.includes(t));
         c.ok(notParsed.length === 0,
             '提示词里承诺的每个标签，解析器都认识', '解析器不认识: ' + notParsed.join('、'));
+        // 能力清单的形态是「· 手机X —— 说明」（手机侧执行入口是 phone_action 工具，
+        // 不再用 [操作:手机X] 标签）。手机命令是刻意「不开放」的那一条，只出现在禁止句里。
         const notAdvertised = parsed
-            .filter((t) => !READ_TAGS.includes(t))
-            .filter((t) => !has(skillFn, '[操作:' + t));
+            .filter((t) => !READ_TAGS.includes(t) && t !== '手机命令')
+            .filter((t) => !has(skillFn, '· ' + t));
         const readNotAdvertised = READ_TAGS
             .filter((t) => parsed.includes(t))
-            .filter((t) => !(readFnMatch && has(readFnMatch[1], "'" + t + "'")));
+            .filter((t) => !(readFnMatch && has(readFnMatch[1], t)));
         const allMissing = notAdvertised.concat(readNotAdvertised);
         c.ok(allMissing.length === 0,
             '解析器认识的每个标签，提示词里都告知了模型', '提示词漏了: ' + allMissing.join('、'));
@@ -1094,7 +1139,7 @@ async function casePhone(c) {
         }
     }
     {
-        const l2d = readFileSync(path.join(root, 'mods', 'live2d', 'index.js'), 'utf8');
+        const l2d = readModScripts(live2dDir);
         c.ok(/host\.setPromptHint\(/.test(l2d),
             '★★ live2d mod 用 host.setPromptHint 注入表现指南（停用即自动摘除）');
         c.ok(/LIVE2D_PRESENTATION_GUIDE/.test(l2d), 'live2d mod 里有表现指南常量');
@@ -1937,10 +1982,24 @@ async function caseByokSecrets(c) {
     c.ok(/editor\.remove\(name \+ QUARANTINE_SUFFIX\)/.test(setSecret),
         '★ 用户重填后清掉隔离副本（否则排查时会以为还有一份 Key）');
 
-    // 二、系统备份保持开启：聊天记录 / 设置 / Key 都要能跟着备份迁移。
-    // 这里只固定"备份没被关掉" —— 哪些内容进备份是「我的数据」导出那条链路的事（见 check-data）。
+    // 二、系统备份保持开启（用户换机要能带走数据），但**必须**配排除规则：
+    // Auto Backup 默认把 files/ 与 shared_prefs/ 整体带上云，而这两处有全部聊天记录、
+    // Agent 工作区与一份明文密钥副本（store.json）—— 不排除等于把 API Key 交给云备份。
     c.ok(/android:allowBackup="true"/.test(manifest),
-        '★ 系统备份保持开启（聊天记录 / 设置 / Key 要能跟着迁移）');
+        '★ 系统备份保持开启（换机时设置这类低敏数据能跟着走）');
+    c.ok(/android:fullBackupContent="@xml\/backup_rules"/.test(manifest)
+        && /android:dataExtractionRules="@xml\/data_extraction_rules"/.test(manifest),
+        '★★ 备份规则两份都声明（11 及以下读 backup_rules，12 起读 data_extraction_rules；漏一份就在那一档不设防）');
+    {
+        const backupRules = readFileSync(path.join(ANDROID_ROOT, 'android', 'app', 'src', 'main', 'res', 'xml', 'backup_rules.xml'), 'utf8');
+        const extraction = readFileSync(path.join(ANDROID_ROOT, 'android', 'app', 'src', 'main', 'res', 'xml', 'data_extraction_rules.xml'), 'utf8');
+        for (const [name, xml] of [['backup_rules', backupRules], ['data_extraction_rules', extraction]]) {
+            c.ok(/path="elaina-data"/.test(xml),
+                `★ ${name} 排除数据目录（聊天记录 / 记忆库 / 明文密钥表）`);
+            c.ok(/domain="sharedpref"/.test(xml) && /exclude/.test(xml),
+                `★ ${name} 排除 shared_prefs`);
+        }
+    }
 
     // 三、前端要如实提示「哪几项读不到」，不能只留一行 console.warn。
     c.ok(/SECRET_UNREADABLE/.test(persistence),

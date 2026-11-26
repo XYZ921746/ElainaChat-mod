@@ -60,11 +60,15 @@ func providerKeyFrom(raw any, id string) string {
 // overlay 只活在内存：只删覆盖层的话，进程重启后 resolver 回落磁盘，已删除的 Key 复活；
 // APK 端的回填（读磁盘表补 Keystore）也会把刚删的 Key 原样写回去。
 // 表里本来没有对应条目时是空操作；表解析失败不当错误 —— 没有可清的东西，别打断同步。
+// 整段持有写锁：Load 与落盘之间若插进另一个 SecretsKey 写者（保存设置 / 并发写密钥），
+// 整键替换会把它的写入回滚。写锁内直接改缓存再 saveLocked，与 MergeAndSave 同路径但不留窗口。
 func (s *Store) ClearSecretRefs(refs []string) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	values, err := s.Load()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	values, err := s.loadLocked()
 	if err != nil {
 		return err
 	}
@@ -106,8 +110,11 @@ func (s *Store) ClearSecretRefs(refs []string) error {
 		return err
 	}
 	text := string(blob)
-	_, err = s.MergeAndSave(map[string]*string{SecretsKey: &text})
-	return err
+	s.mu.Lock()
+	s.cache[SecretsKey] = text
+	s.mu.Unlock()
+	// 只改密钥表，会话没有变化：不合并（合并会顺带把磁盘上的会话重写一遍）。
+	return s.saveLocked(false)
 }
 
 // removeProviderKey 从 chatProviderKeys 里删掉一个提供商的 Key，两种历史形态都认。

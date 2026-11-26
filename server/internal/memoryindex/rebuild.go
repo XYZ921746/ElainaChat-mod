@@ -61,7 +61,7 @@ func (s *Store) Rebuild(ctx context.Context, req RebuildRequest) (RebuildResult,
 		batchSize = embedBatchSize
 	}
 
-	bucket, hasBucket, err := readBucket(s.db, result.Fingerprint)
+	bucket, hasBucket, err := readBucket(s.dbHandle(), result.Fingerprint)
 	if err != nil {
 		return result, err
 	}

@@ -6,17 +6,20 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"elainachat/server/internal/logx"
 )
 
 func newTestService(sources ...string) *Service {
-	return &Service{
-		TTL:     time.Minute,
-		Timeout: 2 * time.Second,
-		UA:      "test",
-		Sources: sources,
-	}
+	s := New(nil)
+	s.TTL = time.Minute
+	s.Timeout = 2 * time.Second
+	s.UA = "test"
+	s.Sources = sources
+	return s
 }
 
 func TestFetchReturnsRawAndCount(t *testing.T) {
@@ -25,7 +28,7 @@ func TestFetchReturnsRawAndCount(t *testing.T) {
 	}))
 	defer upstream.Close()
 	s := newTestService(upstream.URL)
-	result := s.Get(context.Background(), "")
+	result := s.Get(context.Background(), "", true)
 	if !result.OK || result.Count != 2 {
 		t.Fatalf("应拉到 2 个插件：ok=%v count=%d msg=%s", result.OK, result.Count, result.Message)
 	}
@@ -48,7 +51,7 @@ func TestFallbackToSecondSource(t *testing.T) {
 	}))
 	defer good.Close()
 	s := newTestService(bad.URL, good.URL)
-	result := s.Get(context.Background(), "")
+	result := s.Get(context.Background(), "", true)
 	if !result.OK || result.Source != good.URL {
 		t.Fatalf("应回落到第二个源：ok=%v source=%s", result.OK, result.Source)
 	}
@@ -61,7 +64,7 @@ func TestEmptyPluginsCountsAsFailure(t *testing.T) {
 	}))
 	defer empty.Close()
 	s := newTestService(empty.URL)
-	result := s.Get(context.Background(), "")
+	result := s.Get(context.Background(), "", true)
 	if result.OK {
 		t.Fatalf("空列表应算失败，实际 ok=true")
 	}
@@ -82,12 +85,12 @@ func TestStaleCacheKeepsLastSuccess(t *testing.T) {
 	defer upstream.Close()
 	s := newTestService(upstream.URL)
 	s.TTL = time.Millisecond // 立刻过期，强制走 fetch
-	if first := s.Get(context.Background(), ""); !first.OK {
+	if first := s.Get(context.Background(), "", true); !first.OK {
 		t.Fatalf("首次应成功")
 	}
 	fail = true
 	time.Sleep(5 * time.Millisecond)
-	stale := s.Get(context.Background(), "")
+	stale := s.Get(context.Background(), "", true)
 	if !stale.OK || !stale.Cached {
 		t.Fatalf("拉取失败应沿用上次成功结果：ok=%v cached=%v", stale.OK, stale.Cached)
 	}
@@ -107,15 +110,15 @@ func TestCustomSourceBypassesCache(t *testing.T) {
 	}))
 	defer custom.Close()
 	s := newTestService(builtin.URL)
-	if first := s.Get(context.Background(), ""); first.Count != 1 {
+	if first := s.Get(context.Background(), "", true); first.Count != 1 {
 		t.Fatalf("内置源应有 1 个插件")
 	}
-	got := s.Get(context.Background(), custom.URL)
+	got := s.Get(context.Background(), custom.URL, true)
 	if got.Source != custom.URL || got.Count != 2 {
 		t.Fatalf("自定义源应立刻生效：source=%s count=%d", got.Source, got.Count)
 	}
 	// 自定义源不该污染共享缓存。
-	if again := s.Get(context.Background(), ""); again.Count != 1 {
+	if again := s.Get(context.Background(), "", true); again.Count != 1 {
 		t.Fatalf("共享缓存不该被自定义源覆盖：count=%d", again.Count)
 	}
 }
@@ -126,8 +129,123 @@ func TestNonJSONIsFailure(t *testing.T) {
 	}))
 	defer html.Close()
 	s := newTestService(html.URL)
-	result := s.Get(context.Background(), "")
+	result := s.Get(context.Background(), "", true)
 	if result.OK || !strings.Contains(result.Message, "不是合法 JSON") {
 		t.Fatalf("HTML 应报非 JSON：ok=%v msg=%s", result.OK, result.Message)
+	}
+}
+
+// 拨号期复检：来源不放行内网时，目标解析到内网地址必须在拨号阶段被拒，
+// 不能等入口 ValidateTarget 查过就放行（入口校验与真实拨号之间域名可以换 IP）。
+func TestDialRejectsInternalWhenNotAllowed(t *testing.T) {
+	// 127.0.0.1 上的服务端：allowInternal=false 时拨号期必须拒绝，不发出请求。
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a"}]}`))
+	}))
+	defer upstream.Close()
+	s := newTestService(upstream.URL)
+	result := s.Get(context.Background(), "", false)
+	if result.OK {
+		t.Fatalf("不放行内网时解析到 127.0.0.1 必须被拒，实际 ok=true")
+	}
+	if !strings.Contains(result.Message, "内网地址") {
+		t.Fatalf("失败原因应说明内网地址被拒：%s", result.Message)
+	}
+	// 同一目标在放行口径下应能拉到（证明拒绝是口径判定，不是目标本身不可达）。
+	okResult := s.Get(context.Background(), "", true)
+	if !okResult.OK {
+		t.Fatalf("放行内网时应能拉到：ok=%v msg=%s", okResult.OK, okResult.Message)
+	}
+}
+
+func TestLogsSuccessOnce(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a"}]}`))
+	}))
+	defer upstream.Close()
+	log := logx.Discard()
+	s := newTestService(upstream.URL)
+	s.TTL = 10 * time.Millisecond
+	s.Log = log
+	for i := 0; i < 3; i++ {
+		if result := s.Get(context.Background(), "", true); !result.OK {
+			t.Fatalf("第 %d 次拉取应成功：%s", i+1, result.Message)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	entries := log.Query(logx.Query{Tags: []string{"Market"}, Search: "索引拉取成功"}).Entries
+	if len(entries) != 1 {
+		t.Fatalf("成功日志应只记一次，实际 %d 次", len(entries))
+	}
+}
+
+// 源全失败时默认视图不应出现 WARN/ERROR：失败明细必须留在 DEBUG，
+// 否则每个 TTL 都会把同一条网络错误写进默认日志。
+func TestFailuresStayAtDebug(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer bad.Close()
+	log := logx.Discard()
+	s := newTestService(bad.URL)
+	s.Log = log
+	if result := s.Get(context.Background(), "", true); result.OK {
+		t.Fatal("源失败时应返回 ok:false")
+	}
+	entries := log.Query(logx.Query{Tags: []string{"Market"}}).Entries
+	if len(entries) == 0 {
+		t.Fatal("失败原因应留在 DEBUG 供排障")
+	}
+	for _, entry := range entries {
+		if entry.Level != "DEBUG" {
+			t.Fatalf("默认日志不应出现拉取失败：%s %s", entry.Level, entry.Message)
+		}
+	}
+}
+
+// 应用启动不访问商店源：StartBackground 必须等第一次按需拉取成功后才开始定时刷新。
+// 从不打开商店、也不打开插件页的用户，启动时不该被拉一次索引。
+func TestStartBackgroundWaitsForFirstGet(t *testing.T) {
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a"}]}`))
+	}))
+	defer upstream.Close()
+	s := newTestService(upstream.URL)
+	s.TTL = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.StartBackground(ctx)
+	time.Sleep(50 * time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("启动后不应访问商店源，实际 %d 次", got)
+	}
+	if result := s.Get(ctx, "", true); !result.OK {
+		t.Fatalf("首次按需拉取应成功：%s", result.Message)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("首次按需拉取应只访问一次，实际 %d 次", got)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("TTL 未到不应后台刷新，实际 %d 次", got)
+	}
+}
+
+// client() 每个请求新建一次 Transport（fetchOne 每次调用它），空闲连接必须定时自清：
+// 没有 IdleConnTimeout 时 socket 与读 goroutine 会永久留在各自的池里（与 relay.newClient 同因）。
+func TestClientTransportReclaimsIdleConns(t *testing.T) {
+	s := newTestService()
+	c := s.client(true)
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport 类型不对：%T", c.Transport)
+	}
+	if tr.IdleConnTimeout <= 0 {
+		t.Fatalf("一次性 Transport 必须设置 IdleConnTimeout，实际 %v", tr.IdleConnTimeout)
+	}
+	if tr.DialContext == nil {
+		t.Fatalf("拨号期 SSRF 复检缺失（DialContext 为 nil）")
 	}
 }

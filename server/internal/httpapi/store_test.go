@@ -213,3 +213,60 @@ func TestStoreHubDisconnectsSlowSubscriberOnOverflow(t *testing.T) {
 		t.Fatal("慢订阅者断开不应影响其它订阅者")
 	}
 }
+
+// 密钥表只发给本机：局域网设备凭一个共享访问密码就能连上来，
+// 把全部 API Key 原文交出去等于把计费凭据一起给了。
+func TestStoreGetHidesSecretsFromRemote(t *testing.T) {
+	s, _ := newTestServer(t)
+	secrets := `{"apiKey":"sk-should-not-leak"}`
+	patch, _ := json.Marshal(map[string]any{"data": map[string]any{store.SecretsKey: secrets}})
+	if rec := doRequest(s, http.MethodPost, "/api/store", patch); rec.Code != http.StatusOK {
+		t.Fatalf("写入密钥表失败：%d %s", rec.Code, rec.Body.String())
+	}
+
+	// 本机来源：看得到。
+	local := doRequest(s, http.MethodGet, "/api/store", nil)
+	if !strings.Contains(local.Body.String(), "sk-should-not-leak") {
+		t.Fatalf("本机应能读到密钥表：%s", local.Body.String())
+	}
+
+	// 局域网来源：必须剔除。
+	req := httptest.NewRequest(http.MethodGet, "/api/store", nil)
+	req.RemoteAddr = "192.168.1.77:51000"
+	req.Host = "127.0.0.1:4199"
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("局域网读取应成功（只是不含密钥）：%d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "sk-should-not-leak") {
+		t.Fatalf("密钥表不该发给局域网设备：%s", rec.Body.String())
+	}
+}
+
+// store-change 广播也不能带密钥：SSE 订阅者可能是局域网设备。
+func TestStoreBroadcastDropsSecrets(t *testing.T) {
+	s, _ := newTestServer(t)
+	sub := s.storeHub.add("")
+	defer s.storeHub.remove(sub)
+
+	secrets := `{"apiKey":"sk-broadcast-leak"}`
+	patch, _ := json.Marshal(map[string]any{"data": map[string]any{
+		store.SecretsKey:  secrets,
+		store.SettingsKey: `{"uiTheme":"day"}`,
+	}})
+	if rec := doRequest(s, http.MethodPost, "/api/store", patch); rec.Code != http.StatusOK {
+		t.Fatalf("写入失败：%d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case got := <-sub.ch:
+		if strings.Contains(string(got), "sk-broadcast-leak") {
+			t.Fatalf("广播里不该出现密钥原文：%s", got)
+		}
+		if !strings.Contains(string(got), "uiTheme") {
+			t.Fatalf("非密钥键应照常广播：%s", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("应收到 store-change 广播")
+	}
+}

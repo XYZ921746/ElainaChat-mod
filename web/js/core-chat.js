@@ -34,7 +34,10 @@ function getApiErrorText(payload, rawText = '') {
 function inferApiErrorCode(status, payload, rawText = '') {
     const explicitCode = String(payload?.code || '').trim();
     if (explicitCode) return explicitCode;
-    const providerStatus = Number(payload?.base_resp?.status_code || 0);
+    // 两个字段名都认：网关信封（server/internal/relay/chat.go 的 writeChatUpstreamFailure）用驼峰
+    // baseRespCode，直连服务商拿到的原样响应是下划线 base_resp.status_code。只认后者时，MiniMax
+    // 的业务码会落到下面的 status>=500，把「额度耗尽 / Key 失效」报成「服务暂时不可用」。
+    const providerStatus = Number(payload?.baseRespCode || payload?.base_resp?.status_code || 0);
     const text = getApiErrorText(payload, rawText).toLowerCase();
     // 「模型名不在这个服务上」是自建中转 / 新服务商最高频的问题：不单独给码的话它会落进 UNKNOWN_ERROR，用户只看到"请求失败"，无从下手。
     if (/model_not_found|model.{0,24}not.{0,12}(available|exist|found)|no such model|invalid model/.test(text)) return 'MODEL_NOT_FOUND';

@@ -144,9 +144,9 @@ async function providerProxyRequest(kind, body, timeoutMs, asBytes) {
 }
 
 /* 代理请求的凭据字段：Web 端只发 keyRef，由服务端从密钥表读取，请求体里不再出现 Key；
-   APK 的密钥在 Android Keystore（服务端读不到），__nodeBase 存在时仍带 inline key；
+   APK 的 Keystore 在启动后已同步到服务端（/api/secrets），所以两端都只发 keyRef；
    设置页测试按钮的草稿 Key 还没落盘，forceInline 让它直接走请求体（服务端优先用 inline）。
-   inlineKey 只放进本地重试用的字段，实际请求体里是否发送由 sendInline 决定。 */
+   inlineKey 只放进本地重试用的字段，请求体里是否发送由 forceInline 决定。 */
 function providerKeyPayload(keyRef, inlineKey, forceInline = false) {
     // APK 的 Keystore 在启动后已同步到服务端（/api/secrets），所以两端都只发 keyRef。
     // 只有「还没落盘的草稿 Key」（设置页测试按钮）需要 inline —— 服务端查不到时回 409，本地再带 key 重试一次。
@@ -240,15 +240,40 @@ function providerProxyError(result, fallbackMessage) {
    所以页面侧的解析只需要读 payload.text / reasoning / toolCalls。 */
 async function postProviderChat(body, timeoutMs, onDelta, signal) {
     const { inlineKey, ...wireBody } = body || {};
-    // 外部中止（用户点停止）与内部超时都合成到同一个 signal，逻辑在 request-json.js。
-    const abort = createRequestAbort(timeoutMs, signal);
+    // 空闲超时（与 core-config.js 的契约一致：多久没收到新数据算死，不是整请求上限）：
+    // 计时器每读到一块就续期，长回复只要持续推进就不会被掐。外部中止（用户点停止）与
+    // 内部超时合成到同一个 AbortController，但收尾必须分开 —— 超时是故障要报错，
+    // 用户停止是正常收尾，混在一起就是「长回复静默消失」。
+    const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+    let timedOut = false;
+    let timer = null;
+    const armIdleTimer = () => {
+        if (!controller || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+            timedOut = true;
+            try { controller.abort(); } catch (e) { /* 忽略 */ }
+        }, timeoutMs);
+    };
+    const abortFromExternal = () => { try { controller && controller.abort(); } catch (e) { /* 忽略 */ } };
+    if (controller && signal && typeof signal.addEventListener === 'function') {
+        if (signal.aborted) abortFromExternal();
+        else signal.addEventListener('abort', abortFromExternal, { once: true });
+    }
+    const cleanup = () => {
+        if (timer) clearTimeout(timer);
+        if (signal && typeof signal.removeEventListener === 'function') {
+            signal.removeEventListener('abort', abortFromExternal);
+        }
+    };
     const init = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(wireBody),
-        signal: abort.signal
+        signal: controller ? controller.signal : undefined,
     };
     try {
+        armIdleTimer();   // 等响应头也算空闲：开思考时首字延迟经常超过普通对话的超时
         const response = await fetch('/api/provider/chat', init);
         const contentType = String(response.headers.get('content-type') || '');
         if (!response.ok || !/text\/event-stream/i.test(contentType)) {
@@ -256,7 +281,13 @@ async function postProviderChat(body, timeoutMs, onDelta, signal) {
             try { payload = await response.json(); } catch (e) { payload = null; }
             if (payload && payload.keyUnresolved === true) {
                 const retryKey = String(body && body.inlineKey || '').trim();
-                if (retryKey) return await postProviderChat(Object.assign({}, body, { key: retryKey }), timeoutMs, onDelta, signal);
+                if (retryKey) {
+                    // 换新请求重试前先拆掉本轮的计时器：否则外层的 timedOut 可能在内层
+                    // 请求期间触发，把内层的真实错误改写成一次假的超时。
+                    cleanup();
+                    timedOut = false;
+                    return await postProviderChat(Object.assign({}, body, { key: retryKey }), timeoutMs, onDelta, signal);
+                }
             }
             if (!payload || typeof payload !== 'object') {
                 return { ok: false, status: 0, rawText: '', payload: null };
@@ -274,6 +305,7 @@ async function postProviderChat(body, timeoutMs, onDelta, signal) {
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            armIdleTimer();   // 空闲续期：块间间隔才是"死"的判据，长回复持续推进不算超时
             buffer += decoder.decode(value, { stream: true });
             let index;
             while ((index = buffer.indexOf('\n')) >= 0) {
@@ -304,7 +336,23 @@ async function postProviderChat(body, timeoutMs, onDelta, signal) {
         if (!finalResult) throw new Error('流式响应没有给出最终结果');
         // 组装成与非流式同构的 payload（text / reasoning / toolCalls / finishReason），交给 callChatAPI 统一解析。
         return { ok: true, status: 200, rawText: JSON.stringify(finalResult), payload: finalResult };
+    } catch (error) {
+        // 内部空闲超时是故障，不能以 AbortError 上抛 —— 上层按 error.name === 'AbortError'
+        // 判定「用户点了停止」而静默吞掉（不落消息、不报错）。外部中止保持原样上抛。
+        if (timedOut && !(signal && signal.aborted)) {
+            const seconds = Math.round(Number(timeoutMs) / 1000);
+            const message = '等待 ' + seconds + ' 秒没有收到新的回复内容，连接已按空闲超时断开（timeout）。';
+            if (typeof ClientApiError === 'function') {
+                throw new ClientApiError('REQUEST_TIMEOUT', message, { retryable: true });
+            }
+            const timeoutError = new Error(message);
+            timeoutError.name = 'TimeoutError';
+            timeoutError.code = 'REQUEST_TIMEOUT';
+            timeoutError.retryable = true;
+            throw timeoutError;
+        }
+        throw error;
     } finally {
-        abort.cleanup();
+        cleanup();
     }
 }

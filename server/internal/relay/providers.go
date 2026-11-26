@@ -73,7 +73,10 @@ func writeProviderFailure(w http.ResponseWriter, httpStatus, upstreamStatus int,
 	}
 	// 码同时注记到访问日志：4xx 在日志里本来只有一句 "request failed"，
 	// 缺 Key 与请求体坏分不开 —— 排查要靠翻响应才知道是哪一种。
-	noteResponse(w, "code="+code)
+	// 空码（上游原样透传）不注记：留一个光秃秃的 "code=" 只会让日志多一行噪音。
+	if code != "" {
+		noteResponse(w, "code="+code)
+	}
 	writeProviderJSON(w, httpStatus, payload)
 }
 

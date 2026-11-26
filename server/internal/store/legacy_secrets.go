@@ -24,6 +24,10 @@ var legacySecretNames = []string{
 	"apiKey", "minimaxApiKey", "dashscopeApiKey",
 	"asrApiKey", "mimoApiKey", "mimoTtsApiKey", "openaiTtsApiKey",
 	"searchApiKey_tavily", "searchApiKey_custom",
+	// 视觉模型「独立地址」那条的 Key（真实凭据，与其它 Key 同等敏感）
+	"visionApiKey",
+	// chatProviderKeys 不在这里：它是对象值，由下面的 mergeLegacyChatProviderKeys 专门合并，
+	// 混进这张表会被当成字符串处理，把整个对象压平成一个值。
 }
 
 // MigrateEmbeddedLegacySecrets 把设置包里内嵌的 Key 字段转进密钥表：

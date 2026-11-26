@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -126,26 +128,86 @@ internal static class Program
             return Assembly.Load(ms.ToArray());
         };
 
-        var dir = Path.Combine(Path.GetTempPath(), "MiniBrowser");
+        // 解压到**当前用户私有目录**，而不是 %TEMP%\MiniBrowser：
+        // %TEMP% 对同用户低完整性进程可写，攻击者可以预置一个恶意 WebView2Loader.dll，
+        // 或者在文件被占用时利用「保留现有文件」的分支让程序加载它 —— 那是同用户代码执行。
+        // LocalAppData 下带随机名的子目录 + 只给当前用户 ACL，别人写不进去。
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "ElainaChat", "webview2loader");
         Directory.CreateDirectory(dir);
+        TryRestrictToCurrentUser(dir);
         var loaderPath = Path.Combine(dir, "WebView2Loader.dll");
 
         using (var st = asm.GetManifestResourceStream("MiniBrowser.Lib.WebView2Loader.dll"))
         using (var ms = new MemoryStream())
         {
             st!.CopyTo(ms);
-            // 先写临时文件再替换：若目标文件正被另一个运行中的实例加载锁定，
-            // 就保留现有文件直接用（内容一致），避免 IOException 把启动打崩
-            var tmp = loaderPath + ".tmp";
-            File.WriteAllBytes(tmp, ms.ToArray());
-            try { File.Copy(tmp, loaderPath, true); } catch (IOException) { }
-            try { File.Delete(tmp); } catch (IOException) { }
+            var expected = ms.ToArray();
+            // 已存在且内容一致就复用（另一个实例正加载它时无法覆盖）；不一致则必须重写 ——
+            // 绝不「保留现有文件直接用」：那正好是种植攻击想要的分支。
+            if (!File.Exists(loaderPath) || !ContentMatches(loaderPath, expected))
+            {
+                var tmp = loaderPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllBytes(tmp, expected);
+                // .NET Framework 的 File.Move 没有 overwrite 重载：先删再移。
+                // 删目标不是风险 —— 走到这里说明内容不一致，那个文件本来就可疑。
+                try
+                {
+                    if (File.Exists(loaderPath)) File.Delete(loaderPath);
+                    File.Move(tmp, loaderPath);
+                }
+                catch (IOException)
+                {
+                    // 被运行中的实例占用：放弃预加载，WebView2 会自己找它。
+                    try { File.Delete(tmp); } catch (IOException) { }
+                }
+            }
         }
-        LoadLibrary(loaderPath);
+        // 限定搜索路径：只从系统目录与这个私有目录加载，不从当前工作目录 / PATH 找同名 DLL。
+        LoadLibraryEx(loaderPath, IntPtr.Zero, LoadLibrarySearchDefaultDirs | LoadLibrarySearchSystem32);
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr LoadLibrary(string fileName);
+    private const uint LoadLibrarySearchDefaultDirs = 0x00001000;
+    private const uint LoadLibrarySearchSystem32 = 0x00000800;
+
+    private static bool ContentMatches(string path, byte[] expected)
+    {
+        try
+        {
+            var actual = File.ReadAllBytes(path);
+            if (actual.Length != expected.Length) return false;
+            for (var i = 0; i < actual.Length; i++)
+            {
+                if (actual[i] != expected[i]) return false;
+            }
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>把目录 ACL 收成「只有当前用户可读写」，挡住同机其它账户预置文件。</summary>
+    private static void TryRestrictToCurrentUser(string dir)
+    {
+        try
+        {
+            var info = new DirectoryInfo(dir);
+            var security = info.GetAccessControl();
+            security.SetAccessRuleProtection(true, false);
+            var user = WindowsIdentity.GetCurrent().User;
+            if (user is not null)
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    user, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+            }
+            info.SetAccessControl(security);
+        }
+        catch { /* 无权限改 ACL 时不影响功能：路径本身已在用户私有目录下 */ }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadLibraryEx(string fileName, IntPtr file, uint flags);
 #endif
 }
 

@@ -284,7 +284,14 @@ if (IS_NATIVE_APP) {
     // 局域网共享的凭据，这条转发断了，「设置访问密码」整块就是死的。
     // /api/provider/ 是服务商代理（搜索 / 语音合成 / 语音识别）：音频响应是二进制，
     // 必须由内嵌 Go 服务出，页面这边没有等价实现。
-    const NODE_FIXED_PREFIXES = ['/api/logs/', '/api/client-log', '/api/mods/status', '/api/memory/', '/api/auth/', '/api/provider/', '/api/announcements', '/api/secrets'];
+    // /api/market/ 是商店索引（多源兜底 + 缓存在服务端）；/api/app/update 是版本检查（版本比较在服务端）。
+    // /api/plugins/fetch-install 是市场安装（下载与 zip 完整性检查在服务端）：APK 没有等价的原生实现，
+    // 必须转发，否则市场安装整体 404。
+    const NODE_FIXED_PREFIXES = ['/api/logs/', '/api/client-log', '/api/mods/status', '/api/memory/', '/api/auth/', '/api/provider/', '/api/announcements', '/api/secrets', '/api/market/', '/api/app/update', '/api/plugins/fetch-install'];
+    // 只由内嵌服务实现的端点（APK 没有等价原生实现）：转发不可用（node 掉线 / 未就绪）时
+    // 必须明确回 503。否则请求落到 WebView 静态服务，页面把 index.html 当 200 空数据用，
+    // 报出来的是「商店源不可用」这类伪原因，真正的故障（内嵌服务没起来）被藏掉。
+    const NODE_ONLY_PATHS = ['/api/plugins/fetch-install', '/api/app/update', '/api/market/'];
     // 转发超时：普通请求 30s，上传放宽到 5 分钟（200MB 上限按慢网络也要走得完）；调用方自带 AbortSignal 时透传。
     const NODE_TIMEOUT_MS = 30000;
     const NODE_UPLOAD_TIMEOUT_MS = 300000;
@@ -304,10 +311,18 @@ if (IS_NATIVE_APP) {
         return false;
     }
 
+    /** 与 nodeRouteHit 同规则的段边界匹配，用于「只能由内嵌服务实现」的端点 */
+    function nodeOnlyHit(path) {
+        for (const p of NODE_ONLY_PATHS) {
+            if (path === p || path.startsWith(p.endsWith('/') ? p : p + '/')) return true;
+        }
+        return false;
+    }
+
     /** 连续失败后确认 node 是否真掉线：ping 通 = 只是瞬时抖动，重置计数；ping 不通 = 掉线，停用转发（不清 __nodeBase —— 万一是误判，下次启动还能恢复；本会话内让请求明确走本地实现，而不是每次白等 30s 超时）。 */
     async function markNodeDownIfDead() {
         try {
-            const res = await nativeOrigFetch(window.__nodeBase + '/api/ping', { cache: 'no-store' });
+            const res = await nativeOrigFetch(window.__nodeBase + '/api/ping', withNodeAuth({ cache: 'no-store' }));
             if (res.ok) { nodeFailCount = 0; return; }
         } catch (e) { /* ping 也失败 → 掉线 */ }
         nodeDown = true;
@@ -315,16 +330,38 @@ if (IS_NATIVE_APP) {
         console.warn('[Native] 内嵌服务连续失败且 ping 不通，已停用转发（本次会话走本地实现，重启应用可恢复）');
     }
 
+    /**
+     * 给本机服务的请求补上凭据头。token 由 Java 侧生成、经 ElainaNode.status() 交到页面，
+     * 同机别的 App 拿不到（它读不到另一个 App 的进程内存，也进不了 Capacitor 桥）。
+     * 集中在这一处注入：调用点散在 store.js / backup.js / 各处探针，逐个加必漏。
+     */
+    function withNodeAuth(init) {
+        const token = window.__nodeToken;
+        if (!token) return init || {};
+        const headers = new Headers((init && init.headers) || {});
+        if (!headers.has('Authorization')) headers.set('Authorization', 'Bearer ' + token);
+        return { ...(init || {}), headers };
+    }
+    // 同源其它模块（store.js 的同步 XHR、backup.js、server-health.js）也要补同一个头。
+    // 挂一个函数而不是让他们各自读 __nodeToken：token 为空时「不带头」这一判断只有一处。
+    window.__nodeAuthHeaders = (extra) => {
+        const token = window.__nodeToken;
+        const out = Object.assign({}, extra || {});
+        if (token && !out.Authorization) out.Authorization = 'Bearer ' + token;
+        return out;
+    };
+
     /** 把一条 /api/* 请求原样透传给回环服务。body/headers/method 一律不动（上传是原始 File 字节，转 JSON 就废了） */
     async function forwardToNode(u, options) {
         const opts = options || {};
-        if (opts.signal) return nativeOrigFetch(window.__nodeBase + u, opts);
+        const init = withNodeAuth(opts);
+        if (init.signal) return nativeOrigFetch(window.__nodeBase + u, init);
         const isUpload = u === '/api/live2d/upload' || u.startsWith('/api/live2d/upload');
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(),
             isUpload ? NODE_UPLOAD_TIMEOUT_MS : NODE_TIMEOUT_MS);
         try {
-            return await nativeOrigFetch(window.__nodeBase + u, { ...opts, signal: controller.signal });
+            return await nativeOrigFetch(window.__nodeBase + u, { ...init, signal: controller.signal });
         } finally {
             clearTimeout(timer);
         }
@@ -444,9 +481,29 @@ if (IS_NATIVE_APP) {
         }
         if (u.startsWith('/api/live2d/')) return nativeLive2dFetch(u, options || {});
         // 插件管理（安装 / 列表 / 删除 / 说明）：手机版在这里原生实现；只拦已知前缀，其余照常放行，不然 store.js 等处的真实请求会被误劫持。
+        // /api/plugins/fetch-install 不在这里拦：它由内嵌服务实现（下载与完整性检查在服务端），已进转发清单；
+        // 若在这里被原生分支截走，node 在线时也会拿到「手机端未实现该接口」的 404。
         if (u === '/api/plugins' || u.startsWith('/api/plugins/install')
-            || /^\/api\/plugins\/[^/]+$/.test(u) || /^\/api\/plugins\/[^/]+\/readme$/.test(u)) {
+            || (u !== '/api/plugins/fetch-install' && /^\/api\/plugins\/[^/]+$/.test(u))
+            || /^\/api\/plugins\/[^/]+\/readme$/.test(u)) {
             return nativePluginsFetch(u, options || {});
+        }
+        // 只由内嵌服务实现的端点：转发不可用（node 掉线 / 未就绪）时明确报错，
+        // 别让它们落到 WebView 静态服务上拿回 index.html —— 页面会把 200 的 HTML 当空数据，
+        // 报出的是「商店源不可用」这类伪原因，真正的故障被藏掉。查询串不参与匹配。
+        const barePath = u.split('?')[0];
+        if (u.startsWith('/api/') && nodeOnlyHit(barePath)) {
+            const message = barePath === '/api/plugins/fetch-install'
+                ? '内嵌服务当前不可用，暂时无法从商店安装插件'
+                : (barePath.startsWith('/api/market/')
+                    ? '内嵌服务当前不可用，暂时无法读取商店索引'
+                    : '内嵌服务当前不可用，暂时无法检查更新');
+            return {
+                ok: false,
+                status: 503,
+                json: async () => ({ ok: false, message }),
+                text: async () => JSON.stringify({ ok: false, message }),
+            };
         }
         return nativeOrigFetch(input, options);
     };
@@ -476,6 +533,11 @@ if (IS_NATIVE_APP) {
                 throw new Error('等内嵌服务就绪超时（20s）');
             }
             const base = 'http://127.0.0.1:' + Number(state.port);
+            // token 与 base 同时放行：两者缺一都拿不到数据，晚一步就会有一批 401。
+            window.__nodeToken = typeof state.token === 'string' ? state.token : '';
+            if (!window.__nodeToken) {
+                console.warn('[Native] 内嵌服务没有下发凭据（构建未带 token），本机 API 只靠 Origin 判定');
+            }
             // 先放行数据面：这一步之后 store.js 的 waitNodeBase 立刻拿到 base，首屏不再等插件。
             window.__nodeBase = base;
             window.__nodeRoutePrefixes = [];
@@ -514,7 +576,7 @@ if (IS_NATIVE_APP) {
         while (Date.now() < deadline) {
             let info = null;
             try {
-                const res = await nativeOrigFetch(base + '/api/ping', { cache: 'no-store' });
+                const res = await nativeOrigFetch(base + '/api/ping', withNodeAuth({ cache: 'no-store' }));
                 if (res.ok) info = await res.json();
             } catch (e) { /* 还没 listen 完 / 瞬时失败，继续轮询 */ }
             if (info) {

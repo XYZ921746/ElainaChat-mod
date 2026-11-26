@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -299,5 +300,53 @@ func TestExportWithoutSecretsStillWorks(t *testing.T) {
 	h.Handle(rec, httptest.NewRequest(http.MethodGet, "/api/data/lan/export", nil), 3999)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("无密钥表时导出应照常：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 拨号期复检：入口的 targetIsPrivate 只校验一次解析结果，域名可以在校验与拨号之间换 IP
+// （DNS rebinding 的 TOCTOU）。两条 pull 路径（登录 / 导出）都必须用带复检的客户端 ——
+// 只补一条等于另一条仍是裸 dialer。
+func TestPullPathsUseDialTimeGuard(t *testing.T) {
+	src, err := os.ReadFile("lanshare.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	// 两条出口都必须走 pullClient；出现裸 &http.Client{ 就是漏了一条。
+	if strings.Contains(text, "&http.Client{Timeout: pullTimeout}") {
+		t.Error("导出路径用了裸 http.Client（缺拨号期 SSRF 复检）")
+	}
+	if strings.Contains(text, "&http.Client{Timeout: loginTimout}") {
+		t.Error("登录路径用了裸 http.Client（缺拨号期 SSRF 复检）")
+	}
+	if strings.Count(text, "client := pullClient(") < 2 {
+		t.Errorf("登录与导出两条路径都应使用 pullClient，实际出现 %d 次",
+			strings.Count(text, "client := pullClient("))
+	}
+}
+
+// 拨号器自身的行为：公网与元数据地址都必须拒绝。
+func TestPullClientDialRejectsNonPrivate(t *testing.T) {
+	client := pullClient(time.Second)
+	req, _ := http.NewRequest(http.MethodGet, "http://8.8.8.8:3999/api/data/lan/export", nil)
+	_, err := client.Do(req)
+	if err == nil {
+		t.Fatal("公网地址不该连得上")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "公网") && !strings.Contains(msg, "局域网") && !strings.Contains(msg, "元数据") {
+		t.Fatalf("拒绝原因应说明只允许局域网，实际：%v", err)
+	}
+}
+
+func TestPullClientDialRejectsMetadata(t *testing.T) {
+	client := pullClient(time.Second)
+	req, _ := http.NewRequest(http.MethodGet, "http://169.254.169.254/latest/meta-data", nil)
+	_, err := client.Do(req)
+	if err == nil {
+		t.Fatal("云元数据地址不该连得上")
+	}
+	if !strings.Contains(err.Error(), "元数据") && !strings.Contains(err.Error(), "局域网") {
+		t.Fatalf("拒绝原因应说明被拦下的类型，实际：%v", err)
 	}
 }

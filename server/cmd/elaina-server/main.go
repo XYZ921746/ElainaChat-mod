@@ -223,6 +223,11 @@ func main() {
 	}
 
 	logListening(cfg, log, port, cert != nil, authStore.HasAccessPassword())
+	if cfg.ServiceMode && cfg.ServiceToken == "" {
+		// 没有 token 时服务模式退回「只认 Origin」，而同机任意 App 都能伪造它 ——
+		// 等于本机 API 对整台手机开放。这不是可用性问题而是安全问题，必须在日志里说清楚。
+		log.Warnf("Auth", "ELAINA_SERVICE_TOKEN 未注入：本机 API 只靠 Origin 判定，同机其它应用可访问全部数据")
+	}
 	if !cfg.ServiceMode {
 		openBrowser("http://127.0.0.1:" + strconv.Itoa(port))
 	}

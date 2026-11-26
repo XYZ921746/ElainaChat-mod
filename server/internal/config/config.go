@@ -49,6 +49,15 @@ type Config struct {
 	ServiceMode     bool
 	PortFile        string
 	PluginStateFile string
+
+	// ShellInstance 是桌面壳启动时生成的随机实例标识：壳用 /api/server-info 回显的它
+	// 来确认「端口上这个服务是我刚启动的那个」，而不是本地任意进程占着同一端口冒充的。
+	ShellInstance string
+
+	// ServiceToken 是手机端本机 API 的唯一凭据：安卓的 127.0.0.1 全机共享，同机任何 App
+	// 都能连过来，Origin 头又能由客户端自己写，所以服务模式必须另有凭据。
+	// 由 Java 侧随机生成、经进程环境变量传入（不落盘），再由 Capacitor 桥交给页面。
+	ServiceToken string
 }
 
 // Load 读取环境变量与命令行，返回配置。命令行只认 --reset-cert 这类一次性开关，
@@ -96,6 +105,8 @@ func Load(argv []string) (*Config, error) {
 		ServiceMode:     serviceMode,
 		PortFile:        strings.TrimSpace(os.Getenv("ELAINA_PORT_FILE")),
 		PluginStateFile: strings.TrimSpace(os.Getenv("ELAINA_PLUGIN_STATE_FILE")),
+		ServiceToken:    strings.TrimSpace(os.Getenv("ELAINA_SERVICE_TOKEN")),
+		ShellInstance:   strings.TrimSpace(os.Getenv("ELAINA_SHELL_INSTANCE")),
 	}
 	if serviceMode {
 		// 端口 0 = 让内核挑一个空闲端口，再写进 PortFile。

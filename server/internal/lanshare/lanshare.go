@@ -9,6 +9,7 @@ package lanshare
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -336,12 +337,7 @@ func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
 		cookie = setCookie
 	}
 
-	client := &http.Client{
-		Timeout: pullTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := pullClient(pullTimeout)
 	req, err := http.NewRequest(http.MethodGet, base+"/api/data/lan/export", nil)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "message": "从对方拉取失败：" + err.Error()})
@@ -410,7 +406,7 @@ func (h *Handler) pull(w http.ResponseWriter, r *http.Request) {
 // 所以这里按名字挑出会话 cookie：登录响应会同时清掉旧的无后缀 cookie，
 // 取 cookies[0] 会取到那条删除指令，凭据就丢了。
 func login(base, password string) (status int, detail, cookie string, err error) {
-	client := &http.Client{Timeout: loginTimout}
+	client := pullClient(loginTimout)
 	payload, _ := json.Marshal(map[string]string{"password": password})
 	resp, err := client.Post(base+"/api/auth/login", "application/json", bytes.NewReader(payload))
 	if err != nil {
@@ -514,6 +510,56 @@ func isPrivateAddress(raw string) bool {
 }
 
 // targetIsPrivate 解析域名后每个地址都必须在内网，挡 DNS rebinding 到公网。
+// pullClient 造一个「拨号期逐 IP 复检」的客户端。
+//
+// 入口的 targetIsPrivate 只校验一次解析结果，而域名可以在两次解析之间换 IP
+// （DNS rebinding 的 TOCTOU）：校验时指向 192.168.1.5，拨号时指向 169.254.169.254 或公网。
+// 所以每次真正建立连接时都要按解析出的 IP 再判一次 —— 与 relay / market 同口径。
+// allowInternal 固定 true：这个入口本身就是「从局域网拉」，拒绝内网等于功能不可用。
+func pullClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout}
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			// 不吃环境代理：代理会转发到它自己解析的地址，绕开拨号期判定。
+			Proxy:           nil,
+			IdleConnTimeout: 30 * time.Second,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil {
+					return nil, err
+				}
+				var lastErr error
+				for _, ip := range ips {
+					if security.IsMetadataAddress(ip.IP.String()) {
+						return nil, fmt.Errorf("对方地址解析到云元数据地址 %s（已拒绝）", ip.IP)
+					}
+					// 只放行私网 / 回环：这个入口的语义就是「局域网内另一台设备」。
+					if !isPrivateAddress(ip.IP.String()) {
+						return nil, fmt.Errorf("对方地址解析到公网地址 %s（只允许局域网）", ip.IP)
+					}
+					conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+				}
+				if lastErr == nil {
+					lastErr = fmt.Errorf("对方域名没有解析到任何地址")
+				}
+				return nil, lastErr
+			},
+		},
+	}
+}
+
 func targetIsPrivate(base string) bool {
 	u, err := url.Parse(base)
 	if err != nil {

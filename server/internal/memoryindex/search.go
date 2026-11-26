@@ -36,7 +36,7 @@ func (s *Store) Search(fingerprint string, query []byte, topK int) ([]VectorHit,
 	if topK > maxSearchTopK {
 		topK = maxSearchTopK
 	}
-	bucket, ok, err := readBucket(s.db, fp)
+	bucket, ok, err := readBucket(s.dbHandle(), fp)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func (s *Store) Search(fingerprint string, query []byte, topK int) ([]VectorHit,
 	if bucket.Dims != len(query) {
 		return nil, ErrBadDims
 	}
-	rows, err := s.db.Query(`SELECT id, vec FROM vectors WHERE fingerprint = ? ORDER BY id`, fp)
+	rows, err := s.dbHandle().Query(`SELECT id, vec FROM vectors WHERE fingerprint = ? ORDER BY id`, fp)
 	if err != nil {
 		return nil, err
 	}

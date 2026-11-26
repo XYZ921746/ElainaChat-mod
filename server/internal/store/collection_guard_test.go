@@ -50,8 +50,15 @@ func TestWriteCollectionRecoversEntryAfterReadFailure(t *testing.T) {
 	if err := json.Unmarshal([]byte(got[ConversationKey]), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 {
-		t.Fatalf("回填后应有两条会话，实际 %d：%s", len(list), got[ConversationKey])
+	// 合并语义下「没提交」= 保留（比原来的读失败回填更直接），两条都必须在。
+	ids := map[string]bool{}
+	for _, item := range list {
+		if id, ok := item["id"].(string); ok {
+			ids[id] = true
+		}
+	}
+	if !ids["conv-a"] || !ids["conv-b"] {
+		t.Fatalf("回填后应同时有 conv-a 与 conv-b，实际 %d 条：%s", len(list), got[ConversationKey])
 	}
 	_ = pathA
 }
@@ -60,13 +67,16 @@ func TestWriteCollectionRecoversEntryAfterReadFailure(t *testing.T) {
 func TestWriteCollectionTrashesNormalDelete(t *testing.T) {
 	s, _, pathB := newStoreWithTwoConvs(t)
 
+	// 合并语义下「提交里没有 B」只表示「这台设备没见过 B」，不能当删除。
+	// 删除必须显式留墓碑 —— 前端 deleteConversation 就是这么做的。
 	onlyA := mustJSON(t, []map[string]any{{"id": "conv-a", "title": "A", "messages": []string{}}})
-	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &onlyA}); err != nil {
+	tomb := `{"conv-b":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &onlyA, ConvTombstoneKey: &tomb}); err != nil {
 		t.Fatalf("MergeAndSave: %v", err)
 	}
 
 	if _, err := os.Stat(pathB); !os.IsNotExist(err) {
-		t.Fatalf("正常删除的条目应离开集合目录：%v", err)
+		t.Fatalf("带墓碑的删除应让条目离开集合目录：%v", err)
 	}
 	matches, _ := filepath.Glob(filepath.Join(s.trashDir(), "conversations", "conv-b.json.*"))
 	if len(matches) != 1 {
@@ -104,6 +114,7 @@ func TestWriteCollectionReaddsAllAfterIndexQuarantine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 合并语义下磁盘上已有的条目天然保留，conv-new 作为新条目追加。
 	for _, want := range []string{"conv-a", "conv-b", "conv-new"} {
 		if !strings.Contains(got[ConversationKey], want) {
 			t.Fatalf("回填后应包含 %s：%s", want, got[ConversationKey])
@@ -239,5 +250,101 @@ func TestPruneTrashRemovesExpiredOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(fresh); err != nil {
 		t.Fatalf("保留期内的回收文件不应被清理：%v", err)
+	}
+}
+
+// 同一 id 两边都改时取 updatedAt 较新的那份，而不是「后写的赢」。
+func TestConversationMergePrefersNewerUpdatedAt(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, nil)
+
+	newer := mustJSON(t, []map[string]any{{"id": "conv-x", "title": "新标题", "updatedAt": "2026-06-01T00:00:00Z"}})
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &newer}); err != nil {
+		t.Fatal(err)
+	}
+	// 另一台设备拿着更旧的版本提交：不能把新标题盖回去。
+	older := mustJSON(t, []map[string]any{{"id": "conv-x", "title": "旧标题", "updatedAt": "2026-01-01T00:00:00Z"}})
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &older}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got[ConversationKey], "新标题") {
+		t.Fatalf("应保留 updatedAt 较新的那份：%s", got[ConversationKey])
+	}
+	if strings.Contains(got[ConversationKey], "旧标题") {
+		t.Fatalf("旧版本不该覆盖新版本：%s", got[ConversationKey])
+	}
+}
+
+// 墓碑删除要真的删掉，且不能被另一台设备的整表提交复活。
+func TestConversationTombstoneWinsOverResubmit(t *testing.T) {
+	dir := t.TempDir()
+	s := New(dir, nil)
+
+	both := mustJSON(t, []map[string]any{
+		{"id": "conv-a", "title": "A", "updatedAt": "2026-01-01T00:00:00Z"},
+		{"id": "conv-b", "title": "B", "updatedAt": "2026-01-01T00:00:00Z"},
+	})
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &both}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 用户删掉 conv-b（墓碑比条目新）。
+	onlyA := mustJSON(t, []map[string]any{{"id": "conv-a", "title": "A", "updatedAt": "2026-01-01T00:00:00Z"}})
+	tomb := `{"conv-b":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &onlyA, ConvTombstoneKey: &tomb}); err != nil {
+		t.Fatal(err)
+	}
+	// 另一台设备拿着含 conv-b 的旧整表提交：墓碑必须赢。
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &both}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got[ConversationKey], "conv-b") {
+		t.Fatalf("删掉的会话被旧整表提交复活了：%s", got[ConversationKey])
+	}
+}
+
+// 跨进程的多端覆盖：B 进程（缓存冷启动）提交只含 conv-a 的整表，不能把磁盘上
+// 它没见过的 conv-b 删掉。这是「会话整表 last-write-wins」那条数据丢失的真实复现
+// —— 同一进程内缓存里还留着 conv-b，看不出问题；跨设备/重启后才是真实形态。
+func TestConversationMergeSurvivesColdCacheOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	writer := New(dir, nil)
+	both := mustJSON(t, []map[string]any{
+		{"id": "conv-a", "title": "A", "updatedAt": "2026-01-01T00:00:00Z"},
+		{"id": "conv-b", "title": "B", "updatedAt": "2026-01-01T00:00:00Z"},
+	})
+	if _, err := writer.MergeAndSave(map[string]*string{ConversationKey: &both}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 另一个进程（或另一台设备）冷启动读盘，然后提交它自己那份整表。
+	other := New(dir, nil)
+	if _, err := other.Load(); err != nil {
+		t.Fatal(err)
+	}
+	onlyA := mustJSON(t, []map[string]any{{"id": "conv-a", "title": "A2", "updatedAt": "2026-02-01T00:00:00Z"}})
+	if _, err := other.MergeAndSave(map[string]*string{ConversationKey: &onlyA}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := other.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got[ConversationKey], "conv-b") {
+		t.Fatalf("conv-b 被另一端的整表提交删掉了：%s", got[ConversationKey])
+	}
+	if !strings.Contains(got[ConversationKey], "A2") {
+		t.Fatalf("conv-a 的新内容应生效：%s", got[ConversationKey])
 	}
 }

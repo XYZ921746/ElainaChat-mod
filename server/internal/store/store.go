@@ -30,6 +30,9 @@ const (
 	CharacterCurrentKey = "elaina_open_current_card"
 	CharacterActiveKey  = "elaina_open_character_card"
 	ConversationKey     = "elaina_open_conversations"
+	// ConvTombstoneKey 是会话删除墓碑（{id: 毫秒}）：合并语义下「不在本次提交里」不再表示删除，
+	// 删除必须显式留痕，否则别的设备下次同步会把删掉的会话带回来。
+	ConvTombstoneKey = "elaina_open_conv_tombstones"
 	MemoryKey           = "elaina_open_memory_core"
 	SettingsKey         = "elaina_open_settings"
 
@@ -223,12 +226,16 @@ func (s *Store) loadLocked() (map[string]string, error) {
 func (s *Store) Save() error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.saveLocked()
+	// Save 是「把当前缓存原样落盘」（迁移 / 内部整理），不合并。
+	return s.saveLocked(false)
 }
 
 // saveLocked 是 Save 的内核，要求调用方已持有写锁：ImportBackup 需要把改缓存、
 // 清分类与落盘框进同一段锁里，拆成两次获取会与并发的 Save 交错踩同一批文件。
-func (s *Store) saveLocked() error {
+// mergeConv 表示这次落盘要按 id 合并会话（页面补丁写入）。
+// 导入替换、迁移、备份恢复必须传 false —— 它们的语义就是「以这份为准」，
+// 合并会让「replace 导入清盘」和「正常删除进回收站」两条既有护栏失效。
+func (s *Store) saveLocked(mergeConv bool) error {
 	s.mu.RLock()
 	cache := cloneMap(s.cache)
 	s.mu.RUnlock()
@@ -241,7 +248,7 @@ func (s *Store) saveLocked() error {
 	}
 	s.recoveredDuringSave = false
 	before := s.snapshotCollectionEntries()
-	if err := s.writeClassified(cache); err != nil {
+	if err := s.writeClassified(cache, mergeConv); err != nil {
 		// 进程内已报错的失败写入：新落盘的条目文件是孤儿（索引没更新成功），
 		// 留着会被下一次保存的恢复护栏当成丢失数据回填，等于把用户已收到
 		// 失败答复的补丁悄悄提交。崩溃留下的孤儿没有这份记录，仍走回填。
@@ -291,7 +298,9 @@ func (s *Store) MergeAndSave(patch map[string]*string) (int, error) {
 	keys := len(patch)
 	s.mu.Unlock()
 
-	if err := s.saveLocked(); err != nil {
+	// 页面补丁写入要按 id 合并会话：前端每次提交整表，整表覆盖会让另一台设备的
+	// 新会话被当成「不在提交里」删掉。导入/迁移走 Save，不合并。
+	if err := s.saveLocked(true); err != nil {
 		s.Invalidate()
 		return 0, err
 	}
@@ -1361,7 +1370,7 @@ func (s *Store) rollbackNewCollectionEntries(before map[string]map[string]struct
 	}
 }
 
-func (s *Store) writeClassified(cache map[string]string) error {
+func (s *Store) writeClassified(cache map[string]string, mergeConv bool) error {
 	if raw, ok := cache[MemoryKey]; ok {
 		if !s.writeMemory(raw) {
 			return fmt.Errorf("记忆数据不是合法 JSON")
@@ -1374,11 +1383,152 @@ func (s *Store) writeClassified(cache map[string]string) error {
 		}
 	}
 	if raw, ok := cache[ConversationKey]; ok {
+		if mergeConv {
+			merged, mergeErr := s.mergeConversations(raw, cache[ConvTombstoneKey])
+			if mergeErr != nil {
+				return fmt.Errorf("对话数据不是合法 JSON 数组")
+			}
+			raw = merged
+			// 合并结果必须回写缓存：Load 命中缓存时直接返回 s.cache，不回写的话
+			// 刚被合并保留下来的条目在本次进程内读不到（要等重启或 Invalidate 才出现）。
+			s.mu.Lock()
+			if s.cache != nil {
+				s.cache[ConversationKey] = merged
+			}
+			s.mu.Unlock()
+		}
 		if !s.writeCollection(raw, s.convDir, "conv", "") {
 			return fmt.Errorf("对话数据不是合法 JSON 数组")
 		}
 	}
 	return nil
+}
+
+// mergeConversations 把本次提交的会话与磁盘上已有的按 id 合并，而不是整表覆盖。
+//
+// 为什么不能整表覆盖：前端每次保存提交的是**整份** state.conversations。两台设备（或两个标签页）
+// 同时在线时，A 的整表写回会把 B 刚建、而 A 还没见过的会话当成「不在提交里」删掉
+// （进回收站，界面无恢复入口）；反之 B 的整表写回会把 A 删掉的会话复活。
+//
+// 合并规则：
+//   - 同一 id 两边都有 → 取 updatedAt 较新的那份；都缺时间时以本次提交为准（它是用户刚动的）。
+//   - 只在磁盘上（本次没提交）→ 保留。这条挡的是「A 把 B 新建的会话删掉」。
+//   - 只在本次提交里 → 新增。
+//   - 墓碑（前端显式删除留下的 {id: 毫秒}）→ 删掉，但只有墓碑不早于该条目的 updatedAt 才删。
+//
+// 顺序：以本次提交的顺序为骨架，磁盘上多出来的条目追加在末尾（保持用户看到的相对次序）。
+func (s *Store) mergeConversations(raw, tombstoneRaw string) (string, error) {
+	var incoming []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &incoming); err != nil {
+		return "", err
+	}
+	tombstones := parseConversationTombstones(tombstoneRaw)
+
+	type convEntry struct {
+		raw       json.RawMessage
+		updatedAt int64
+		valid     bool
+	}
+	parse := func(item json.RawMessage) (string, convEntry) {
+		fields := map[string]json.RawMessage{}
+		trimmed := bytes.TrimSpace(item)
+		if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &fields) != nil {
+			return "", convEntry{}
+		}
+		id := ensureID(fields, "conv")
+		if id == "" {
+			return "", convEntry{}
+		}
+		var at int64
+		if rawAt, ok := fields["updatedAt"]; ok {
+			var text string
+			if json.Unmarshal(rawAt, &text) == nil {
+				if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+					at = parsed.UnixNano()
+				} else if parsed, err := time.Parse(time.RFC3339, text); err == nil {
+					at = parsed.UnixNano()
+				}
+			}
+		}
+		return id, convEntry{raw: item, updatedAt: at, valid: true}
+	}
+
+	// 先读磁盘现状。
+	disk := map[string]convEntry{}
+	if entries, err := os.ReadDir(s.convDir); err == nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".json") || name == "index.json" {
+				continue
+			}
+			blob, err := os.ReadFile(filepath.Join(s.convDir, name))
+			if err != nil {
+				continue
+			}
+			if id, parsed := parse(blob); parsed.valid {
+				disk[id] = parsed
+			}
+		}
+	}
+
+	order := make([]string, 0, len(incoming)+len(disk))
+	merged := map[string]convEntry{}
+	for _, item := range incoming {
+		id, next := parse(item)
+		if !next.valid {
+			continue
+		}
+		if deletedAt, gone := tombstones[id]; gone && deletedAt >= next.updatedAt {
+			continue // 用户显式删过，且墓碑不早于这次提交
+		}
+		if prev, ok := disk[id]; ok && prev.updatedAt > next.updatedAt {
+			next = prev // 磁盘上的更新：别用旧值盖掉
+		}
+		if _, seen := merged[id]; !seen {
+			order = append(order, id)
+		}
+		merged[id] = next
+	}
+	// 磁盘上本次没提交的条目：保留。
+	for id, entry := range disk {
+		if _, ok := merged[id]; ok {
+			continue
+		}
+		if deletedAt, gone := tombstones[id]; gone && deletedAt >= entry.updatedAt {
+			continue
+		}
+		order = append(order, id)
+		merged[id] = entry
+	}
+
+	out := make([]json.RawMessage, 0, len(order))
+	for _, id := range order {
+		out = append(out, merged[id].raw)
+	}
+	blob, err := marshalCompact(out)
+	if err != nil {
+		return "", err
+	}
+	return string(blob), nil
+}
+
+// parseConversationTombstones 解析删除墓碑（{id: 毫秒时间戳}）。解析不了就是空表：
+// 合并退化成「按 id 取较新」，仍然不会整表覆盖（只是「删了又回来」会复现）。
+func parseConversationTombstones(raw string) map[string]int64 {
+	out := map[string]int64{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	parsed := map[string]json.Number{}
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return out
+	}
+	for id, num := range parsed {
+		if at, err := num.Int64(); err == nil && at > 0 {
+			out[id] = at * int64(time.Millisecond)
+		}
+	}
+	return out
 }
 
 func (s *Store) writeMisc(cache map[string]string) error {

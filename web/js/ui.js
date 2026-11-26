@@ -421,7 +421,10 @@ async function catDeleteSelected() {
     if (catSelected.size === 0) return;
     const confirmed = await showCustomConfirm(`确认删除选中的 ${catSelected.size} 个对话？`);
     if (!confirmed) return;
+    const deletedIds = Array.from(catSelected);
     state.conversations = state.conversations.filter(c => !catSelected.has(c.id));
+    // 服务端按 id 合并会话：「不在提交里」不等于删除，必须显式留墓碑（否则同步会把它们带回来）。
+    if (typeof markConversationsDeleted === 'function') markConversationsDeleted(deletedIds);
     // 批量删除同样要清日记 + 收藏：与 deleteConversation 共用同一个函数，免得两个入口各自只做一半。
     await purgeConversationDependents(catSelected);
     saveConversations();

@@ -11,6 +11,25 @@ if (window.Element && !Element.prototype.replaceChildren) {
     };
 }
 
+// 兼容旧 WebView（Chromium < 103 无 AbortSignal.timeout）。
+// Agent 续跑的每一步都靠它设死线；缺这个 API 时抛 TypeError，而聊天路径用的是
+// setTimeout 死线 —— 表现为「闲聊正常、AI 一动手就报错」，用户很难联想到 WebView 版本。
+if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout !== 'function') {
+    AbortSignal.timeout = function (ms) {
+        var controller = new AbortController();
+        var delay = Number(ms);
+        if (!isFinite(delay) || delay < 0) delay = 0;
+        setTimeout(function () {
+            try {
+                controller.abort(new DOMException('signal timed out', 'TimeoutError'));
+            } catch (e) {
+                try { controller.abort(); } catch (e2) { /* 忽略 */ }
+            }
+        }, delay);
+        return controller.signal;
+    };
+}
+
 
 // 原生（Capacitor APK）Live2D 模型存储适配：APK 的本机服务不提供模型目录接口，/api/live2d/ 下接口在本机用 Capacitor Filesystem 实现。
 const IS_NATIVE_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());

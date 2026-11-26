@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"elainachat/server/internal/logx"
 )
 
 func TestNormalizeShapes(t *testing.T) {
@@ -165,5 +167,47 @@ func TestServiceTruncatesLongContent(t *testing.T) {
 	}
 	if len([]rune(result.Items[0].Content)) != maxBodyChars {
 		t.Fatalf("正文应截断到 %d 字，实际 %d", maxBodyChars, len([]rune(result.Items[0].Content)))
+	}
+}
+
+func TestServiceLogsSuccessOnce(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"a","title":"t","content":"c"}]`))
+	}))
+	defer upstream.Close()
+	log := logx.Discard()
+	svc := &Service{Sources: []string{upstream.URL}, TTL: 10 * time.Millisecond, Log: log}
+	for i := 0; i < 3; i++ {
+		if result := svc.Get(context.Background()); !result.OK {
+			t.Fatalf("第 %d 次拉取应成功：%+v", i+1, result)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	entries := log.Query(logx.Query{Tags: []string{"Announce"}, Search: "公告拉取成功"}).Entries
+	if len(entries) != 1 {
+		t.Fatalf("成功日志应只记一次，实际 %d 次", len(entries))
+	}
+}
+
+// 源全失败时默认视图不应出现 WARN/ERROR：失败明细必须留在 DEBUG，
+// 否则每个 TTL 都会把同一条网络错误写进默认日志。
+func TestServiceFailuresStayAtDebug(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer bad.Close()
+	log := logx.Discard()
+	svc := &Service{Sources: []string{bad.URL}, Log: log}
+	if result := svc.Get(context.Background()); result.OK {
+		t.Fatal("源失败时应返回 ok:false")
+	}
+	entries := log.Query(logx.Query{Tags: []string{"Announce"}}).Entries
+	if len(entries) == 0 {
+		t.Fatal("失败原因应留在 DEBUG 供排障")
+	}
+	for _, entry := range entries {
+		if entry.Level != "DEBUG" {
+			t.Fatalf("默认日志不应出现拉取失败：%s %s", entry.Level, entry.Message)
+		}
 	}
 }

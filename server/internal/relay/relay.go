@@ -243,6 +243,48 @@ func (h *Handler) ValidateTarget(ctx context.Context, rawURL, remoteAddr string)
 	return status, message
 }
 
+// ValidateTargetURL 是 ValidateTarget 的包级版本，供没有 relay 实例的装配路径使用
+// （测试、以及任何「relay 未注入但仍要校验目标」的场景）。
+// trustAll=false 是更严的一档：只有本机/局域网来源才放行内网目标。
+// 调用方有 relay 实例时应优先用 ValidateTarget，才能与服务商代理的实际放行口径一致。
+func ValidateTargetURL(ctx context.Context, rawURL, remoteAddr string) (int, string) {
+	target, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || target.Host == "" {
+		return http.StatusBadRequest, "目标地址无效"
+	}
+	if target.Scheme != "http" && target.Scheme != "https" {
+		return http.StatusBadRequest, "只支持 http/https"
+	}
+	if denyHosts[strings.ToLower(target.Hostname())] || security.IsMetadataAddress(target.Hostname()) {
+		return http.StatusForbidden, "该地址不允许访问"
+	}
+	allowInternal := security.IsLANAddr(remoteAddr)
+	if !allowInternal && security.IsLoopbackHostname(target.Hostname()) {
+		return http.StatusForbidden, "本机地址只能由本机或局域网设备访问"
+	}
+	if !allowInternal {
+		if ips, err := net.DefaultResolver.LookupIPAddr(ctx, target.Hostname()); err == nil {
+			for _, ip := range ips {
+				if security.IsMetadataAddress(ip.IP.String()) {
+					return http.StatusForbidden, "该地址不允许访问"
+				}
+				if security.IsInternalAddress(ip.IP.String()) {
+					return http.StatusForbidden, "本机与内网地址只能由本机或局域网设备访问"
+				}
+			}
+		}
+	}
+	return 0, ""
+}
+
+// AllowInternalFor 返回该来源是否放行内网目标（与 resolveTarget 的判定同口径）：
+// 主服务监听所有网卡时所有来源都放行，否则只放行本机与局域网来源。
+// 供 market 等端点把同一个口径透传到拨号期复检，避免入口校验与真实拨号之间
+// 的 DNS rebinding TOCTOU。
+func (h *Handler) AllowInternalFor(remoteAddr string) bool {
+	return h.trustAll || security.IsLANAddr(remoteAddr)
+}
+
 // do 返回 requestSent：请求（含请求体）是否已经完整写给上游。调用方据此判断能否安全重试 ——
 // 已发出就意味着上游可能已经处理，重发会产生第二条相同的 POST（AI 请求重复计费、上游重复执行）。
 func (h *Handler) do(ctx context.Context, target *url.URL, method string, headers map[string]string, body []byte, timeout time.Duration, allowInternal, tls12Only bool) (*http.Response, bool, error) {

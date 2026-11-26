@@ -7,8 +7,10 @@
     var DEFAULT_INDEX_URL = 'https://xyz921746.github.io/web/store/index.json';
     /** 自定义商店源的 Store 键（必须在 store.js 的 DATA_KEYS 白名单里，否则写入被丢弃） */
     var URL_KEY = 'elaina_market_url';
-    /** 索引请求超时：源站接住连接却不回包时，fetch 默认要挂到浏览器自己的上限（分钟级），而检查是自动发起的。 */
-    var MARKET_INDEX_TIMEOUT_MS = 8000;
+    /** 索引请求超时：服务端按「Pages → 镜像」逐个兜底，每个源最多 8 秒；页面必须等兜底全部走完，
+        提前掐断会把"某个备用源其实能用"报成"没有可用的商店源"。自动更新检查也走这条路，
+        它不阻塞界面，失败由调用方静默处理。 */
+    var MARKET_INDEX_TIMEOUT_MS = 45000;
 
     var $ = function (id) { return document.getElementById(id); };
 
@@ -258,7 +260,7 @@
     async function refreshMarketList() {
         var box = $('marketList');
         if (!box) return;
-        box.innerHTML = '<div class="text-[11px] text-dim">正在读取商店索引…</div>';
+        box.innerHTML = '<div class="text-[11px] text-dim">正在读取商店索引…（主源不可用时会在备用源间依次重试，最长约 40 秒）</div>';
         try {
             await fetchMarketIndex();
             lastInstalled = await installedMap();
@@ -483,6 +485,8 @@
             }
 
             var done = [];
+            // 装过的插件 id（覆盖安装时要先 forget 再重载，否则旧代码继续跑）
+            var installedIds = [];
             for (var i = 0; i < queue.length; i++) {
                 if (tsk && tsk.stopped) break;   // 用户点过停止：后面的包（含本体）不再装
                 var item = queue[i];
@@ -520,13 +524,16 @@
                     throw new Error((data && data.message) || ('HTTP ' + res.status));
                 }
                 done.push(cur.name || cur.id);
+                if (cur.id) installedIds.push(cur.id);
             }
 
             // 装完必须重扫：否则新插件不在注册表里，开关点了也不生效；重扫还会重新评估依赖。
             var reloaded = false;
             try {
                 if (window.ElainaMods && typeof window.ElainaMods.reload === 'function') {
-                    await window.ElainaMods.reload();
+                    // 传本次装过的 id：覆盖安装时 loadAll 对「已 ready」的插件会直接返回，
+                    // 磁盘上的新文件不会被重新注入 —— 旧代码继续跑，而这里却说"已生效"。
+                    await window.ElainaMods.reload(installedIds);
                     reloaded = true;
                 }
             } catch (e) { /* 加载失败不该把"安装成功"说成失败 */ }
@@ -577,7 +584,7 @@
         return out;
     }
 
-    /** 打开市场：每次重拉索引且不预拉，避免拿到设备间过期的列表。 */
+    /** 打开市场：请求一次索引，服务端按 TTL 决定读缓存还是重拉（首次打开触发按需拉取）。 */
     function openMarket() {
         var overlay = $('marketOverlay');
         if (!overlay) return;
