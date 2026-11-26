@@ -1294,7 +1294,237 @@ async function caseMultiDeviceSync(c) {
 }
 
 
-// 6. 记忆权威：正文以服务端 /api/memory/core 为准，前端保存 = 整类目替换 + dropIds。
+// 6. 会话增量写入：多台设备并发写同一台服务端时不得互相删掉对方的对话。
+//
+// 这里钉的是一个实测到的数据丢失：会话以前按「整份数组」提交，服务端纯覆盖。
+// 两台设备各自新建对话后，后写的一方不知道自己缓存里没有对方的条目，
+// 于是把对方的对话移进了回收站 —— 服务端只回一个成功的 200，用户侧是「对话不见了」。
+// 现在写单位是「按 id 的增量」，这个用例必须能抓住旧行为的复发。
+async function caseConversationIncrementalSync(c) {
+    const ok = (cond, label, extra) => c.ok(cond, label, extra);
+
+    const LOG_DIR = mkdtempSync(path.join(tmpdir(), 'elaina-convsync-'));
+    const DATA_DIR = mkdtempSync(path.join(tmpdir(), 'elaina-convsyncd-'));
+    const PORT = await freePort();
+    const BASE = `http://127.0.0.1:${PORT}`;
+
+    let child = null;
+    let browser = null;
+
+    const postConv = (body, client) => fetch(BASE + '/api/conversations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Store-Client': client },
+        body: JSON.stringify(body),
+    }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => null) }));
+
+    const serverConvIds = async () => {
+        const j = await (await fetch(BASE + '/api/store')).json();
+        return JSON.parse((j.data || {}).elaina_open_conversations || '[]').map((x) => x.id);
+    };
+
+    try {
+        child = await startServer({ port: PORT, dataDir: DATA_DIR, logDir: LOG_DIR });
+        ok(await waitServerUp(BASE), '服务已启动', child.bootLog.slice(-400));
+
+        console.log('\n=== 1. 两台设备各自新建对话（旧行为会互相删掉）===');
+        await postConv({ upserts: [{ id: 'conv-a', title: 'A 的对话', messages: [] }] }, 'device-A');
+        await postConv({ upserts: [{ id: 'conv-b', title: 'B 的对话', messages: [] }] }, 'device-B');
+        let ids = await serverConvIds();
+        ok(ids.includes('conv-a') && ids.includes('conv-b'), '★ 两条会话都在', ids.join(','));
+
+        console.log('\n=== 2. B 再做一次普通保存（旧行为在这一步删掉 conv-a）===');
+        await postConv({ upserts: [{ id: 'conv-b', title: 'B 的对话（改名）', messages: [] }] }, 'device-B');
+        ids = await serverConvIds();
+        ok(ids.includes('conv-a'), '★★ B 的第二次写入没有删掉 A 的对话', ids.join(','));
+
+        console.log('\n=== 3. 同一段对话两边各发一条消息 ===');
+        await postConv({
+            upserts: [{
+                id: 'shared', title: '共享', updatedAt: '2026-01-01T00:00:00.000Z',
+                messages: [{ id: 'm0', role: 'user', text: '起点' }],
+            }],
+        }, 'init');
+        await postConv({
+            upserts: [{
+                id: 'shared', title: '共享', updatedAt: '2026-01-01T00:01:00.000Z',
+                messages: [{ id: 'm0', role: 'user', text: '起点' }, { id: 'm-a', role: 'user', text: 'A 说的话' }],
+            }],
+        }, 'device-A');
+        await postConv({
+            upserts: [{
+                id: 'shared', title: '共享', updatedAt: '2026-01-01T00:02:00.000Z',
+                messages: [{ id: 'm0', role: 'user', text: '起点' }, { id: 'm-b', role: 'user', text: 'B 说的话' }],
+            }],
+        }, 'device-B');
+        const shared = JSON.parse((await (await fetch(BASE + '/api/store')).json()).data.elaina_open_conversations)
+            .find((x) => x.id === 'shared');
+        const msgIds = (shared.messages || []).map((m) => m.id);
+        ok(msgIds.includes('m-a') && msgIds.includes('m-b'), '★ 两边发的消息都留下（消息按 id 取并集）', msgIds.join(','));
+
+        console.log('\n=== 4. 删除必须显式声明，只删指定条目 ===');
+        const del = await postConv({ deletes: ['conv-b'] }, 'device-A');
+        ok((del.body.deleted || []).includes('conv-b'), '响应回传被删的 id', JSON.stringify(del.body.deleted));
+        ids = await serverConvIds();
+        ok(!ids.includes('conv-b'), 'conv-b 已删除', ids.join(','));
+        ok(ids.includes('conv-a'), 'conv-a 未被误删', ids.join(','));
+
+        console.log('\n=== 5. order 里没有的条目不能被丢 ===');
+        await postConv({ upserts: [{ id: 'x1', messages: [] }, { id: 'x2', messages: [] }, { id: 'x3', messages: [] }] }, 'seed');
+        const ord = await postConv({ order: ['x3', 'x1'] }, 'device-A');
+        ok((ord.body.order || []).includes('x2'), '本机不认识的条目仍在', JSON.stringify(ord.body.order));
+        ok(ord.body.order.indexOf('x3') < ord.body.order.indexOf('x1'), '已知条目按 order 排', JSON.stringify(ord.body.order));
+
+        console.log('\n=== 6. 前端：两台真浏览器并发写不丢数据 ===');
+        browser = await launchTestBrowser();
+        const ctxA = await browser.newContext();
+        const ctxB = await browser.newContext();
+        const pageA = await ctxA.newPage();
+        const pageB = await ctxB.newPage();
+        const errs = [];
+        pageA.on('pageerror', (e) => errs.push('A:' + e.message));
+        pageB.on('pageerror', (e) => errs.push('B:' + e.message));
+
+        await pageA.goto(BASE, { waitUntil: 'domcontentloaded' });
+        await waitFor(() => pageA.evaluate(() => typeof window.Store !== 'undefined'
+            && typeof window.Store.stageConversation === 'function'), { timeoutMs: 15000 });
+        await pageB.goto(BASE, { waitUntil: 'domcontentloaded' });
+        await waitFor(() => pageB.evaluate(() => typeof window.Store !== 'undefined'
+            && typeof window.Store.stageConversation === 'function'), { timeoutMs: 15000 });
+
+        // 两台设备几乎同时新建对话并保存（各自只知道自己那条）
+        await Promise.all([
+            pageA.evaluate(() => {
+                state.conversations.unshift({ id: 'ui-a', title: 'A 新建', messages: [], updatedAt: new Date().toISOString() });
+                saveConversations();
+                Store._flushConversations();
+            }),
+            pageB.evaluate(() => {
+                state.conversations.unshift({ id: 'ui-b', title: 'B 新建', messages: [], updatedAt: new Date().toISOString() });
+                saveConversations();
+                Store._flushConversations();
+            }),
+        ]);
+        await waitFor(async () => {
+            const got = await serverConvIds();
+            return got.includes('ui-a') && got.includes('ui-b');
+        }, { timeoutMs: 10000, label: '两台设备的新对话都落盘' }).catch(() => { /* 断言在下面给结论 */ });
+        ids = await serverConvIds();
+        ok(ids.includes('ui-a') && ids.includes('ui-b'), '★★ 并发新建的两条对话都活下来（核心回归）', ids.join(','));
+
+        // B 再保存一次：A 的对话不能消失。
+        // 注意这一步单独不足以钉住旧 bug —— B 这时多半已通过 SSE 收到 A 的条目，
+        // 整表写也会带上它。真正会丢的是「B 在收到之前就写」，见下面第 7 步的确定性用例。
+        await pageB.evaluate(() => {
+            const conv = state.conversations.find((x) => x.id === 'ui-b');
+            if (conv) conv.title = 'B 改名了';
+            saveConversations();
+            Store._flushConversations();
+        });
+        await wait(1200);
+        ids = await serverConvIds();
+        ok(ids.includes('ui-a'), '★★ B 的后续保存没有删掉 A 的对话', ids.join(','));
+
+        // A 侧应该通过 SSE 收到 B 的新对话，无需刷新
+        const aSeesB = await waitFor(() => pageA.evaluate(() => (state.conversations || []).some((x) => x.id === 'ui-b')),
+            { timeoutMs: 10000, label: 'A 收到 B 的对话' }).then(() => true).catch(() => false);
+        ok(aSeesB, '★ A 通过 SSE 自动看到了 B 新建的对话（无需刷新）');
+
+        console.log('\n=== 6b. 本地有未提交改动时，远端变更不得冲掉它 ===');
+        // 真实场景：用户刚发的消息、正在流式输出的回复，都只存在于 state.conversations，
+        // 还没经过 saveConversations 落进缓存。此时别的设备改了同一段对话 ——
+        // 远端合并必须以「含未提交改动的实时状态」为基准做消息级并集，否则用户刚打的字会消失。
+        await pageB.evaluate(() => {
+            const conv = state.conversations.find((x) => x.id === 'ui-b');
+            if (conv) conv.messages.push({ id: 'b-unsent', role: 'user', text: 'B 正在输入、还没提交' });
+            // 故意不调 saveConversations：模拟「尚未提交」
+        });
+        await pageA.evaluate(() => {
+            const conv = state.conversations.find((x) => x.id === 'ui-b');
+            if (conv) {
+                conv.title = 'A 改的标题';
+                conv.messages.push({ id: 'a-msg', role: 'user', text: 'A 发的消息' });
+                conv.updatedAt = new Date(Date.now() + 1000).toISOString();
+            }
+            saveConversations();
+            Store._flushConversations();
+        });
+        await wait(2000);
+        const bKept = await pageB.evaluate(() => {
+            const c = (state.conversations || []).find((x) => x.id === 'ui-b');
+            return c ? (c.messages || []).map((m) => m.id) : [];
+        });
+        ok(bKept.includes('b-unsent'),
+            '★★ 本地未提交的消息没被远端变更冲掉（流式回复/刚打的字不丢）', bKept.join(','));
+        ok(bKept.includes('a-msg'), '★ 同时收到了远端新增的消息', bKept.join(','));
+
+        // B 提交后服务端两条消息都在
+        await pageB.evaluate(() => { saveConversations(); Store._flushConversations(); });
+        await wait(1500);
+        const mergedConv = JSON.parse(
+            (await (await fetch(BASE + '/api/store')).json()).data.elaina_open_conversations,
+        ).find((x) => x.id === 'ui-b');
+        const mergedIds = (mergedConv.messages || []).map((m) => m.id);
+        ok(mergedIds.includes('b-unsent') && mergedIds.includes('a-msg'),
+            '★★ 提交后两条消息都在服务端（消息按 id 取并集）', mergedIds.join(','));
+
+        console.log('页面错误:', errs.length ? errs.slice(0, 2).join(' | ') : '(无)');
+        ok(errs.length === 0, '没有页面错误', errs.slice(0, 2).join(' | '));
+
+        await ctxA.close();
+        await ctxB.close();
+        // 必须真的关掉浏览器再置空：只置空会让浏览器进程活着，Node 等不到退出条件而挂住。
+        await browser.close();
+        browser = null;
+
+        console.log('\n=== 7. 钉住旧 bug：整表覆盖必然丢，增量写入不丢 ===');
+        // 两台设备「各自持有过期缓存」是最常见的真实场景（另一台在后台/断流/刚启动）。
+        // 整表写在这种场景下会丢条目，但要注意它丢在第二次写：
+        // 第一次写时服务端还能靠「读健康护栏」（index 与磁盘对不上 → 重读回填）把条目救回来，
+        // 第二次写时护栏不触发了，条目就真的被移进回收站。这正是实测到的路径，必须连写两次才复现。
+        // 显式对比是必要的：将来有人把 saveConversations 改回整表写，光靠「两台浏览器」那条
+        // 测试是绿的（它们多半已通过 SSE 同步过），只有这里会红。
+        const wholeA = JSON.stringify([{ id: 'w-a', title: 'A 的', messages: [] }]);
+        const wholeB = JSON.stringify([{ id: 'w-b', title: 'B 的', messages: [] }]);
+        const postWhole = (raw, client) => fetch(BASE + '/api/store', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Store-Client': client },
+            body: JSON.stringify({ data: { elaina_open_conversations: raw } }),
+        }).then((r) => r.status);
+        await postWhole(wholeA, 'legacy-a');
+        await postWhole(wholeB, 'legacy-b');
+        // 第二次整表写（B 的普通保存）：这一步才是真正丢数据的地方
+        await postWhole(JSON.stringify([{ id: 'w-b', title: 'B 改名', messages: [] }]), 'legacy-b');
+        const wholeIds = await serverConvIds();
+        ok(!wholeIds.includes('w-a'),
+            '整表覆盖（旧路径）连续两次写必然丢掉另一台设备的条目 —— 这就是 bug 本身',
+            wholeIds.join(','));
+
+        // 同样场景走增量端点：两条都在
+        await postConv({ upserts: [{ id: 'inc-a', title: 'A 的', messages: [] }] }, 'inc-a');
+        await postConv({ upserts: [{ id: 'inc-b', title: 'B 的', messages: [] }] }, 'inc-b');
+        // 同样的第二次写
+        await postConv({ upserts: [{ id: 'inc-b', title: 'B 改名', messages: [] }] }, 'inc-b');
+        const incIds = await serverConvIds();
+        ok(incIds.includes('inc-a') && incIds.includes('inc-b'),
+            '★★ 增量写入在同样的连续两次写场景下两条都保住', incIds.join(','));
+
+        // 源码级：saveConversations 不得再整表写会话键（否则上面这条保证立刻失效）
+        const persistenceSrc = readFileSync(path.join(ROOT, 'web/js/persistence.js'), 'utf8');
+        const saveFn = extractFunction(persistenceSrc, 'saveConversations');
+        ok(saveFn && !/Store\.setItem\(\s*['"]elaina_open_conversations['"]/.test(saveFn),
+            '★★ saveConversations 不再整表写 elaina_open_conversations（走 Store.stageConversation）');
+        ok(saveFn && /Store\.stageConversation/.test(saveFn) && /Store\.deleteConversation/.test(saveFn),
+            '★ saveConversations 通过增量 API 提交（改动 + 显式删除）');
+    } finally {
+        if (browser) { try { await browser.close(); } catch { /* ignore */ } }
+        await killServer(child);
+        await wait(300);
+        try { rmSync(LOG_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+        try { rmSync(DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+}
+
+// 7. 记忆权威：正文以服务端 /api/memory/core 为准，前端保存 = 整类目替换 + dropIds。
 //    页面对 Store 键零读写：服务端不可用 / 写入失败时改动只留在页面内存，等恢复后重试。
 async function caseMemoryItemsIndex(c) {
     const ok = (cond, label, extra) => c.ok(cond, label, extra);
@@ -1802,6 +2032,7 @@ const allCases = [
     { name: '单一来源与共用业务代码', fn: caseSingleSource },
     { name: '写闸门与迟到加载', fn: caseStoreWriteGate },
     { name: '多设备实时同步', fn: caseMultiDeviceSync },
+    { name: '会话增量同步', fn: caseConversationIncrementalSync },
     { name: '记忆权威迁移', fn: caseMemoryItemsIndex },
     { name: '旧值转换与向量兜底', fn: caseLegacyConversionAndVector },
 ];

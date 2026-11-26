@@ -501,6 +501,9 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	case pathname == "/api/store" && r.Method == http.MethodPost:
 		s.handleStorePost(w, r)
 		return
+	case pathname == "/api/conversations" && r.Method == http.MethodPost:
+		s.handleConversationsPost(w, r)
+		return
 	case pathname == "/api/store/stream" && r.Method == http.MethodGet:
 		s.handleStoreStream(w, r)
 		return

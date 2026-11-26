@@ -298,6 +298,44 @@ func (s *Store) MergeAndSave(patch map[string]*string) (int, error) {
 	return keys, nil
 }
 
+// MergeConversations 是 POST /api/conversations 的核心：按 id 增量并入会话，
+// 而不是整份数组覆盖（覆盖会让并发写的两台设备互相删掉对方新建的对话）。
+// 写盘复用 saveLocked，因此读健康护栏、回收站留底、失败回滚都与整表写入同一条路径。
+func (s *Store) MergeConversations(change ConversationChange) (ConversationMergeResult, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.mu.Lock()
+	if !s.cacheValid || s.cache == nil {
+		s.mu.Unlock()
+		if _, err := s.loadLocked(); err != nil {
+			return ConversationMergeResult{}, err
+		}
+		s.mu.Lock()
+	}
+	existing := parseConvEntries(s.cache[ConversationKey])
+	s.mu.Unlock()
+
+	_, result := mergeConversations(existing, change)
+	if !result.Changed {
+		// 没有实质变化就不碰磁盘：同一份内容反复提交（自动保存、重连后的重放）
+		// 不该制造写盘与广播。仍返回 canonical 数组，让调用方对齐本地状态。
+		return result, nil
+	}
+
+	s.mu.Lock()
+	s.cache[ConversationKey] = result.Merged
+	s.mu.Unlock()
+
+	if err := s.saveLocked(); err != nil {
+		// 写盘失败必须让缓存作废：内存里已是合并后的值，磁盘上还是旧的，
+		// 留着这份缓存会让下一次 Load 读到与磁盘不一致的数据。
+		s.Invalidate()
+		return ConversationMergeResult{}, err
+	}
+	return result, nil
+}
+
 func (s *Store) Invalidate() {
 	s.mu.Lock()
 	s.cache = nil

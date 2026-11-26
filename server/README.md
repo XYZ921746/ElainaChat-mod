@@ -17,6 +17,12 @@ Go 版服务端，**电脑版与安卓版运行时本体**：启动脚本、Wind
 - `/api/server-info`、`/api/ping`、`/api/auth/*`、`/api/client-log`
 - `/api/store` 与 `/api/store/stream`（SSE）；磁盘布局沿用既有 `data/store.json` 分片格式，含旧数据迁移。
   SQLite 记忆可用时，`GET /api/store` 不再返回 `elaina_open_memory_core`（旧键不能成为第二份权威）
+- `POST /api/conversations`：**会话按 id 增量写入**（契约见 `开发文档.md` 表 A29）。请求
+  `{upserts, deletes, order}`，服务端并集合并而不是整份覆盖；同一对话两边都改过时标量字段按
+  `updatedAt` 取新、消息按 id 取并集（同 id 取正文更长的一份）。删除必须显式声明，不能靠
+  「数组里没有它」推断。变更经 store SSE 广播 `conversation-change`（只带变更条目正文，不推全量）。
+  `POST /api/store` 的整表写保留给导入 / 迁移 / APK 单设备 —— **整表写会让两台设备互相覆盖对方
+  新建的对话**（实测数据丢失路径：连续两次整表写就会把对方的对话移进回收站）
 - `GET|POST /api/memory/core`：**记忆权威**（M2b）。六类目正文存 SQLite（`data/main/memory/index.db`），
   GET 还原 canonical 形状（条目带 id 与全部附加字段），POST 整类目替换 + `dropIds` 显式删除，
   事务内同步 FTS 全文索引并写事件；变更经 store SSE 的 `memory-change` 事件通知其它设备。

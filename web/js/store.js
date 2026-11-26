@@ -659,6 +659,355 @@
         }
     }
 
+    // ── 会话增量写入 ────────────────────────────────────────────────────
+    // 会话以前和别的键一样走「整份数组覆盖」，那会让两台设备并发写时互相删掉
+    // 对方新建的对话（实测：后写的一方把自己缓存里没有的条目移进了回收站）。
+    // 这里把写单位换成「按 id 的增量」：只提交本机改动过的会话与显式删除的 id，
+    // 服务端负责并集合并。读侧不变，仍是整份数组。
+
+    // 待提交的增量：upserts 按 id 覆盖，deletes 是显式删除的 id 集合。
+    var convPending = null;
+    var convFlushTimer = null;
+    var convSaveChain = Promise.resolve();
+    // 上一次提交过的顺序签名：用来判断「顺序真的变了」，避免每次保存都推 order。
+    var lastConvOrder = '';
+
+    function resetConvPending() {
+        convPending = { upserts: Object.create(null), deletes: Object.create(null), order: null };
+    }
+
+    /** 把一条会话的当前值记为待提交（同 id 后写覆盖先写）。 */
+    function stageConversation(conv) {
+        if (!conv || typeof conv !== 'object' || !conv.id) return;
+        if (!convPending) resetConvPending();
+        var id = String(conv.id);
+        convPending.upserts[id] = conv;
+        delete convPending.deletes[id];
+        queueConversationFlush();
+    }
+
+    /** 显式删除一条会话。必须是显式调用：靠「数组里没有它」推断会误删别的设备新建的条目。 */
+    function deleteConversationById(id) {
+        if (!id) return;
+        if (!convPending) resetConvPending();
+        var key = String(id);
+        delete convPending.upserts[key];
+        convPending.deletes[key] = true;
+        queueConversationFlush();
+    }
+
+    /** 记录侧栏顺序（可选）。服务端会把本机不认识的条目追加在后面，不会丢。
+        只在顺序真的变了时才记：每次保存都提交 order 会让「还没同步到别人新对话的设备」
+        把自己的顺序推上去，把别人的新对话挤到列表末尾。
+        首次调用只记基线不提交：那时本地列表刚加载完，服务端的顺序才是权威，
+        把本地顺序推上去只会让「本机还没收到的新对话」被排到末尾。 */
+    function setConversationOrder(ids) {
+        if (!Array.isArray(ids)) return;
+        var signature = ids.map(String).join('\u0001');
+        if (signature === lastConvOrder) return;
+        if (!convPending) resetConvPending();
+        var hasData = Object.keys(convPending.upserts).length > 0 || Object.keys(convPending.deletes).length > 0;
+        if (!lastConvOrder && !hasData) {
+            // 基线：本机还没提交过任何东西，先把当前顺序记下来当作「已知状态」。
+            lastConvOrder = signature;
+            return;
+        }
+        convPending.order = ids.map(String);
+        queueConversationFlush();
+    }
+
+    function queueConversationFlush() {
+        if (convFlushTimer) return;
+        convFlushTimer = setTimeout(function () {
+            convFlushTimer = null;
+            flushConversations();
+        }, 800);
+    }
+
+    function hasConvPending() {
+        return !!convPending
+            && (Object.keys(convPending.upserts).length > 0 || Object.keys(convPending.deletes).length > 0);
+    }
+
+    // 业务层当前会话列表的读取器。远端变更合并时必须以它为准，不能只看 cache：
+    // 用户刚发的消息、正在流式输出的回复都只在 state.conversations 里，
+    // 还没经过 saveConversations 落进 cache。只看 cache 合并会把它们冲掉。
+    var convSource = null;
+
+    /** 业务层注册「当前会话列表」读取器（init.js 启动时调用一次）。 */
+    function setConversationSource(fn) {
+        convSource = typeof fn === 'function' ? fn : null;
+    }
+
+    /** 取本机当前会话列表：优先业务层状态（含未提交改动），退到缓存。 */
+    function localConversationList() {
+        if (convSource) {
+            try {
+                var fromSource = convSource();
+                if (Array.isArray(fromSource)) return fromSource;
+            } catch (e) { /* 读不到就退回缓存 */ }
+        }
+        try {
+            var parsed = JSON.parse(cache['elaina_open_conversations'] || '[]');
+            return Array.isArray(parsed) ? parsed : [];
+        } catch (e) { return []; }
+    }
+
+    /** 把待提交增量拼成请求体；没有 upserts 也没有 deletes 时返回 null。 */
+    function takeConvChange() {
+        if (!hasConvPending()) {
+            // 只有 order 变化也要提交：拖拽排序得让别的设备看到。
+            if (convPending && convPending.order) {
+                var onlyOrder = { order: convPending.order };
+                lastConvOrder = convPending.order.join('\u0001');
+                convPending = null;
+                return onlyOrder;
+            }
+            convPending = null;
+            return null;
+        }
+        var change = {};
+        var upserts = [];
+        for (var id in convPending.upserts) upserts.push(convPending.upserts[id]);
+        if (upserts.length) change.upserts = upserts;
+        var deletes = Object.keys(convPending.deletes);
+        if (deletes.length) change.deletes = deletes;
+        if (convPending.order) {
+            change.order = convPending.order;
+            lastConvOrder = convPending.order.join('\u0001');
+        }
+        convPending = null;
+        return change;
+    }
+
+    /** 把增量就地应用到会话数组（APK 整表写入前的本地合成；服务端有自己的合并实现）。 */
+    function applyChangeToArray(list, change) {
+        var out = list.slice();
+        var byId = Object.create(null);
+        for (var i = 0; i < out.length; i++) {
+            if (out[i] && out[i].id) byId[String(out[i].id)] = i;
+        }
+        var gone = Object.create(null);
+        for (var d = 0; d < (change.deletes || []).length; d++) gone[String(change.deletes[d])] = true;
+        if (Object.keys(gone).length) {
+            out = out.filter(function (c) { return !(c && gone[String(c.id)]); });
+            byId = Object.create(null);
+            for (var j = 0; j < out.length; j++) {
+                if (out[j] && out[j].id) byId[String(out[j].id)] = j;
+            }
+        }
+        for (var u = 0; u < (change.upserts || []).length; u++) {
+            var conv = change.upserts[u];
+            if (!conv || !conv.id) continue;
+            var id = String(conv.id);
+            if (gone[id]) continue;
+            if (Object.prototype.hasOwnProperty.call(byId, id)) out[byId[id]] = conv;
+            else { byId[id] = out.length; out.push(conv); }
+        }
+        if (change.order && change.order.length) {
+            var pos = Object.create(null);
+            for (var o = 0; o < change.order.length; o++) pos[String(change.order[o])] = o;
+            var known = [], unknown = [];
+            for (var k = 0; k < out.length; k++) {
+                if (Object.prototype.hasOwnProperty.call(pos, String(out[k].id))) known.push(out[k]);
+                else unknown.push(out[k]);
+            }
+            known.sort(function (a, b) { return pos[String(a.id)] - pos[String(b.id)]; });
+            out = known.concat(unknown);
+        }
+        return out;
+    }
+
+    /** 把合并后的 canonical 数组写回缓存（本机发起的写入：只对齐缓存，不通知业务层）。
+        自己的保存不该触发整页重渲染 —— 界面本来就是从 state 渲染的，重载一次只是白扔一次
+        滚动位置与输入焦点；而且会反复重置增量基线，导致下一次保存把全部条目重交一遍。 */
+    function adoptMergedConversations(mergedJson) {
+        if (typeof mergedJson !== 'string' || !mergedJson) return;
+        cache['elaina_open_conversations'] = mergedJson;
+        markSynced('elaina_open_conversations', mergedJson);
+    }
+
+    function flushConversations() {
+        convFlushTimer = null;
+        var change = takeConvChange();
+        if (!change) return;
+        // 写闸门未解除时把增量留在内存里等加载完成：空缓存派生出的会话数组会污染服务端。
+        if (!everLoaded) {
+            if (!convPending) resetConvPending();
+            for (var i = 0; i < (change.upserts || []).length; i++) stageConversationQuiet(change.upserts[i]);
+            for (var j = 0; j < (change.deletes || []).length; j++) deleteConversationQuiet(change.deletes[j]);
+            if (change.order) convPending.order = change.order;
+            return;
+        }
+        if (backendKind === 'native') {
+            // APK 单设备：本机服务，没有第二台设备并发写它，仍走整表写入。
+            // 但要先把增量应用到缓存数组上，否则整表写出去的还是旧内容。
+            var list = [];
+            try { list = JSON.parse(cache['elaina_open_conversations'] || '[]'); } catch (e) { list = []; }
+            if (!Array.isArray(list)) list = [];
+            list = applyChangeToArray(list, change);
+            var next = JSON.stringify(list);
+            cache['elaina_open_conversations'] = next;
+            markSynced('elaina_open_conversations', next);
+            queue('elaina_open_conversations', next);
+            return;
+        }
+        var base = window.__nodeBase || '';
+        convSaveChain = convSaveChain.then(function () {
+            return fetch(base + '/api/conversations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Store-Client': clientId },
+                body: JSON.stringify(change),
+                keepalive: JSON.stringify(change).length <= 60000,
+            }).then(function (res) {
+                if (!res.ok) return reportSaveFailed(res);
+                return res.json().then(function (json) {
+                    adoptMergedConversations(json && json.merged);
+                });
+            }).catch(function () {
+                // 服务不可用：增量留在内存里，下次保存时合并重试（不落 localStorage：
+                // 会话正文可能很大，而重试窗口通常只有几秒）。
+                restoreConvChange(change);
+                try { window.dispatchEvent(new CustomEvent('elaina:backend-suspect')); } catch (e) { /* 忽略 */ }
+            });
+        }).catch(function () { /* 单次失败不阻断后续 */ });
+    }
+
+    // 提交失败时把增量放回待提交队列（不覆盖期间新产生的改动）。
+    function restoreConvChange(change) {
+        if (!convPending) resetConvPending();
+        for (var i = 0; i < (change.upserts || []).length; i++) stageConversationQuiet(change.upserts[i]);
+        for (var j = 0; j < (change.deletes || []).length; j++) deleteConversationQuiet(change.deletes[j]);
+        if (change.order && !convPending.order) convPending.order = change.order;
+    }
+
+    function stageConversationQuiet(conv) {
+        if (!conv || !conv.id) return;
+        var id = String(conv.id);
+        if (convPending.deletes[id]) return;   // 期间已显式删除，不要复活
+        convPending.upserts[id] = conv;
+    }
+
+    function deleteConversationQuiet(id) {
+        var key = String(id);
+        delete convPending.upserts[key];
+        convPending.deletes[key] = true;
+    }
+
+    /** 远端条目并进本地条目：标量按 updatedAt 取新，messages 按 id 取并集。
+        与服务端 internal/store/conversations.go 的 mergeConversation 同口径 ——
+        两边各追加过消息时，本地没提交的那几条必须留下。 */
+    function mergeConversationMessages(local, remote) {
+        var localNewer = String(local.updatedAt || '') >= String(remote.updatedAt || '');
+        var base = localNewer ? remote : local;
+        var winner = localNewer ? local : remote;
+        var out = {};
+        for (var k in base) out[k] = base[k];
+        for (var k2 in winner) out[k2] = winner[k2];
+
+        var localMsgs = Array.isArray(local.messages) ? local.messages : null;
+        var remoteMsgs = Array.isArray(remote.messages) ? remote.messages : null;
+        if (localMsgs && remoteMsgs) out.messages = unionMessages(remoteMsgs, localMsgs);
+        else if (localMsgs && !remoteMsgs) out.messages = localMsgs;
+        return out;
+    }
+
+    /** 消息按 id 取并集：first 的顺序在前，second 独有的追加在后；
+        同 id 取正文更长的一份（流式回复单调增长，短的是更早的中间态）。 */
+    function unionMessages(first, second) {
+        var out = [];
+        var byId = Object.create(null);
+        var i;
+        for (i = 0; i < first.length; i++) {
+            var m = first[i];
+            if (m && m.id) {
+                var key = String(m.id);
+                if (Object.prototype.hasOwnProperty.call(byId, key)) continue;
+                byId[key] = out.length;
+            }
+            out.push(m);
+        }
+        for (i = 0; i < second.length; i++) {
+            var n = second[i];
+            if (!n || !n.id) { out.push(n); continue; }
+            var k2 = String(n.id);
+            var at = byId[k2];
+            if (at === undefined) { byId[k2] = out.length; out.push(n); continue; }
+            if (String(n.text || '').length > String((out[at] && out[at].text) || '').length) out[at] = n;
+        }
+        return out;
+    }
+
+    /** 其它设备改了会话：把增量并进本地缓存（本机未提交的改动优先，避免刚打的字被冲掉）。 */
+    function applyRemoteConversations(msg) {
+        // 以业务层当前状态为准（含用户刚发的消息 / 正在流式输出的回复），
+        // 只在它不可用时退回缓存。
+        var list = localConversationList().slice();
+
+        var byId = Object.create(null);
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].id) byId[String(list[i].id)] = i;
+        }
+
+        var touched = false;
+        var items = (msg && msg.items) || {};
+        for (var id in items) {
+            var text = items[id];
+            if (typeof text !== 'string') continue;
+            var parsed;
+            try { parsed = JSON.parse(text); } catch (e) { continue; }
+            if (!parsed || typeof parsed !== 'object') continue;
+            // 本机有未提交改动时不能整条跳过、也不能整条替换：
+            // 跳过会让本地看不到别人刚发的消息；整条替换会把本机还没提交的
+            // 消息（用户刚打的字、正在流式输出的回复）冲掉。
+            // 正确做法是按消息 id 合并 —— 与服务端 mergeMessageLists 同口径。
+            var local = Object.prototype.hasOwnProperty.call(byId, id) ? list[byId[id]] : null;
+            if (local) {
+                parsed = mergeConversationMessages(local, parsed);
+                list[byId[id]] = parsed;
+            } else {
+                byId[id] = list.length;
+                list.push(parsed);
+            }
+            touched = true;
+        }
+
+        var deleted = (msg && Array.isArray(msg.deleted)) ? msg.deleted : [];
+        if (deleted.length) {
+            var gone = Object.create(null);
+            for (var d = 0; d < deleted.length; d++) gone[String(deleted[d])] = true;
+            var before = list.length;
+            list = list.filter(function (c) { return !(c && gone[String(c.id)]); });
+            if (list.length !== before) touched = true;
+        }
+
+        // 服务端给的是权威顺序：已知条目按它排，本机独有的（还没提交的新对话）追加在后。
+        if (msg && Array.isArray(msg.order) && msg.order.length) {
+            var pos = Object.create(null);
+            for (var o = 0; o < msg.order.length; o++) pos[String(msg.order[o])] = o;
+            var known = [], unknown = [];
+            for (var k = 0; k < list.length; k++) {
+                if (Object.prototype.hasOwnProperty.call(pos, String(list[k].id))) known.push(list[k]);
+                else unknown.push(list[k]);
+            }
+            known.sort(function (a, b) { return pos[String(a.id)] - pos[String(b.id)]; });
+            var reordered = known.concat(unknown);
+            if (reordered.length !== list.length) touched = true;
+            else {
+                for (var r = 0; r < reordered.length; r++) {
+                    if (reordered[r] !== list[r]) { touched = true; break; }
+                }
+            }
+            list = reordered;
+        }
+
+        if (!touched) return;
+        var next = JSON.stringify(list);
+        cache['elaina_open_conversations'] = next;
+        markSynced('elaina_open_conversations', next);
+        notifyLocal(['elaina_open_conversations'], { 'elaina_open_conversations': next });
+    }
+
     // 订阅其它设备的改动：开 SSE /api/store/stream，合并后回调让业务层重渲染；只在 Web 有意义，APK 单设备直接返回。
     function subscribeRemote(onChange) {
         if (typeof onChange === 'function') changeListeners.add(onChange);
@@ -698,7 +1047,14 @@
                     }
                     return;
                 }
-                if (msg.type !== 'store-change' || !msg.data) return;
+                if (msg.type !== 'store-change' || !msg.data) {
+                    // 会话增量：只带变更条目的正文，就地并进本地数组，不整表重拉。
+                    if (msg.type === 'conversation-change') {
+                        if (msg.from && msg.from === clientId) return;
+                        applyRemoteConversations(msg);
+                    }
+                    return;
+                }
                 // 服务端已按 clientId 跳过发起方；sendBeacon 那条路带不了 clientId，这里再挡一道。
                 if (msg.from && msg.from === clientId) return;
 
@@ -783,6 +1139,22 @@
         _flush: flush,
         /** 检查脚本用：立即做一次全量加载重试（正常路径由定时器/SSE 首连触发） */
         _loadRetryNow: attemptLoadRetry,
+
+        // 会话按 id 增量写入（多端并发写不互相覆盖）。业务层只经这三个方法改会话：
+        // 整表 setItem('elaina_open_conversations') 仍是合法的兜底路径（导入 / 迁移 / APK），
+        // 但它会整份覆盖，多设备下会丢条目，所以常规保存不要走它。
+        /** 暂存一条会话的改动（同 id 后写覆盖先写，防抖 800ms 后提交） */
+        stageConversation: stageConversation,
+        /** 显式删除一条会话（不能靠数组 diff 推断，那会误删别的设备新建的条目） */
+        deleteConversation: deleteConversationById,
+        /** 记录侧栏顺序（可选） */
+        setConversationOrder: setConversationOrder,
+        /** 立即提交会话增量（检查脚本与关页前用） */
+        _flushConversations: flushConversations,
+        /** 检查脚本用：是否还有未提交的会话增量 */
+        _hasConvPending: hasConvPending,
+        /** 业务层注册「当前会话列表」读取器：远端合并要以含未提交改动的实时状态为准 */
+        setConversationSource: setConversationSource,
     };
 
     // 关页面/切后台时把待推送的补丁发出去；非浏览器环境没有 addEventListener。
@@ -790,6 +1162,8 @@
         window.addEventListener('pagehide', function () {
             unloading = true;
             if (flushTimer) { clearTimeout(flushTimer); flush(); }
+            // 会话增量与整表补丁同一条收尾路径：关页前必须发出去，否则刚打的字留在内存里随进程消失。
+            if (convFlushTimer) { clearTimeout(convFlushTimer); flushConversations(); }
             // 写闸门扣留期间关页：这些补丁从未发出过，落暂存才能在下次启动加载后补发。
             if (!everLoaded) {
                 var held = pending;

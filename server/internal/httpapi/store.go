@@ -145,6 +145,161 @@ func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "keys": keys}, nil)
 }
 
+// conversationChangePayload 是会话增量广播。只带「变了哪些 id」和变更后的条目正文，
+// 不带整个会话数组：改一段对话不该把几 MB 的历史推给所有在线设备。
+type conversationChangePayload struct {
+	Type    string            `json:"type"`
+	Applied []string          `json:"applied"`
+	Deleted []string          `json:"deleted"`
+	Order   []string          `json:"order"`
+	Items   map[string]string `json:"items"`
+	From    string            `json:"from"`
+}
+
+// handleConversationsPost 是会话的按 id 增量写入。
+//
+// 与 POST /api/store 的区别是这个接口不整份覆盖：客户端只交自己改过的会话与
+// 显式删除的 id，服务端把其余条目原样保留。整份覆盖会让两台设备并发写时
+// 互相删掉对方新建的对话（实测：后写的一方把自己缓存里没有的条目移进了回收站）。
+func (s *Server) handleConversationsPost(w *logWriter, r *http.Request) {
+	body, err := readJSON(r, storeMaxBytes)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "提交内容过大或格式无效"}, nil)
+		return
+	}
+	change, oversized := normalizeConversationChange(body)
+	if len(oversized) > 0 {
+		first := oversized[0]
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"ok":   false,
+			"code": "KEY_TOO_LARGE",
+			"message": "「" + first.Key + "」过大（约 " + fmt.Sprintf("%d", first.Size/1024/1024) + "M 字符），" +
+				"本次未保存。请先在设置里导出备份并清理聊天记录，再继续。",
+			"keys": oversized,
+		}, nil)
+		return
+	}
+
+	result, err := s.store.MergeConversations(change)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":      false,
+			"code":    "STORE_WRITE_FAILED",
+			"message": "保存失败（数据还在本机内存里，检查磁盘空间 / 文件权限后重试）：" + err.Error(),
+		}, nil)
+		return
+	}
+
+	from := r.Header.Get("X-Store-Client")
+	if result.Changed {
+		// 只广播变更条目的正文：其它设备据此就地更新，不需要整表重拉。
+		items := map[string]string{}
+		for _, id := range result.Applied {
+			if raw, ok := conversationEntryByID(result.Merged, id); ok {
+				items[id] = raw
+			}
+		}
+		payload := conversationChangePayload{
+			Type:    "conversation-change",
+			Applied: result.Applied,
+			Deleted: result.Deleted,
+			Order:   result.Order,
+			Items:   items,
+			From:    from,
+		}
+		if encoded, err := json.Marshal(payload); err == nil {
+			s.storeHub.broadcast(encoded, from)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"order":    result.Order,
+		"applied":  result.Applied,
+		"deleted":  result.Deleted,
+		"rejected": result.Rejected,
+		"merged":   result.Merged,
+	}, nil)
+}
+
+// conversationEntryByID 从 canonical 会话数组里取某个 id 的条目原文。
+func conversationEntryByID(merged, id string) (string, bool) {
+	var items []json.RawMessage
+	if json.Unmarshal([]byte(merged), &items) != nil {
+		return "", false
+	}
+	for _, item := range items {
+		fields := map[string]json.RawMessage{}
+		if json.Unmarshal(item, &fields) != nil {
+			continue
+		}
+		var got string
+		if json.Unmarshal(fields["id"], &got) == nil && got == id {
+			return string(item), true
+		}
+	}
+	return "", false
+}
+
+// normalizeConversationChange 解析增量请求体。upserts 既接受对象数组，也接受
+// 单条对象（前端改一段对话时不必包一层数组）；deletes / order 只收字符串数组。
+func normalizeConversationChange(body map[string]any) (store.ConversationChange, []oversizedKey) {
+	change := store.ConversationChange{}
+	var oversized []oversizedKey
+
+	encode := func(v any) (string, bool) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return "", false
+		}
+		return string(raw), true
+	}
+
+	switch upserts := body["upserts"].(type) {
+	case []any:
+		for _, item := range upserts {
+			text, ok := encode(item)
+			if !ok {
+				continue
+			}
+			if utf16Len(text) > storeKeyMaxChars {
+				oversized = append(oversized, oversizedKey{Key: "conversation", Size: utf16Len(text)})
+				continue
+			}
+			change.Upserts = append(change.Upserts, json.RawMessage(text))
+		}
+	case map[string]any:
+		if text, ok := encode(upserts); ok {
+			if utf16Len(text) > storeKeyMaxChars {
+				oversized = append(oversized, oversizedKey{Key: "conversation", Size: utf16Len(text)})
+			} else {
+				change.Upserts = append(change.Upserts, json.RawMessage(text))
+			}
+		}
+	}
+
+	change.Deletes = stringList(body["deletes"])
+	change.Order = stringList(body["order"])
+	return change, oversized
+}
+
+// stringList 只收字符串元素，其余静默丢弃（前端可能传 null / 数字，不值得整批拒绝）。
+func stringList(raw any) []string {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		text, ok := item.(string)
+		if !ok || text == "" {
+			continue
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
 // handleStoreStream 是 SSE 长连接。用 EventSource 而不是 WebSocket：
 // 浏览器原生支持自动重连，服务端也不需要再实现一套帧协议。
 func (s *Server) handleStoreStream(w *logWriter, r *http.Request) {

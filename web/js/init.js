@@ -8,17 +8,28 @@ function setHintText(el, text, cls) {
 // 多设备实时同步：订阅服务端 store 变更广播（SSE），按类型重渲染 —— 聊天记录重载会话列表（保留滚动位置与当前选中会话）、人设卡 / 收藏 / 定时任务重载对应 state、设置只更新内存值、主题立即应用、插件开关重载列表；记忆变更走独立的 memory-change 事件（权威在服务端，store 键不承载记忆）。任何一步出错只记日志，绝不影响本地使用。
 function startMultiDeviceSync() {
     if (!window.Store || typeof window.Store.subscribeRemote !== 'function') return;
+    // 告诉 Store 去哪读「本机当前会话列表」：远端变更合并必须看到用户刚发的消息、
+    // 正在流式输出的回复 —— 它们只在 state.conversations 里，还没提交到缓存。
+    if (typeof window.Store.setConversationSource === 'function') {
+        window.Store.setConversationSource(() => state.conversations);
+    }
     try {
         window.Store.subscribeRemote((keys) => {
             const has = (k) => keys.indexOf(k) >= 0;
             try {
                 if (has('elaina_open_conversations') || has('elaina_open_categories')) {
                     const keepId = state.currentConversationId;
-                    loadConversations();
+                    // 保留本机未提交的改动：远端补丁里可能还没有它们，整份替换会把刚打的字丢掉。
+                    const localPending = typeof Store._hasConvPending === 'function' && Store._hasConvPending();
+                    // 缓存里已是「服务端 + 本机未提交改动」的合并结果（见 store.js 的
+                    // applyRemoteConversations），所以这里只刷状态、不重置增量基线。
+                    applyRemoteConversationsToState();
                     // 保持当前选中的会话：不能因为别人改了别的会话就把用户从正在看的对话里踢走。
                     state.currentConversationId = keepId;
                     if (typeof renderFolderList === 'function') renderFolderList();
-                    const conv = state.conversations.find((c) => c.id === state.currentConversationId);
+                    // 本机有未提交的改动时不重载当前对话：正在流式输出的那条消息可能还没提交，
+                    // 重载会把它换成服务端的旧版本，界面上表现为回复闪一下又退回空白。
+                    const conv = localPending ? null : state.conversations.find((c) => c.id === state.currentConversationId);
                     if (conv && typeof loadConversation === 'function') {
                         const scroller = elements.conversationHistory;
                         const keepTop = scroller ? scroller.scrollTop : 0;

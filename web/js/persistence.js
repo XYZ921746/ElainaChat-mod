@@ -4,8 +4,54 @@
 // 统一走 window.Store（见 web/js/store.js）：data/ 是唯一权威存储，内存缓存只是它的投影。
 // 不能用 localStorage：用户删掉 data/ 后数据会从 localStorage 被同步回去。
 
+// 会话按 id 增量写入：只提交改动过的会话，服务端并集合并。
+// 不能整表写 —— 两台设备并发写时，后写的一方会把自己缓存里没有的条目覆盖掉
+// （实测会把对方新建的对话移进回收站）。
+//
+// 这里记「上一次保存时的快照」，靠与当前状态的差集推断本次改了哪几条：
+// 新增与改动的按 id 提交，消失的显式声明删除。这样既不用改动所有调用点
+// （它们只调 saveConversations），又能得到正确的增量。
+let convSavedSnapshot = null;   // Map<id, JSON 串>
+
 function saveConversations() {
-    Store.setItem('elaina_open_conversations', JSON.stringify(state.conversations));
+    const list = Array.isArray(state.conversations) ? state.conversations : [];
+    const now = new Map();
+    for (const conv of list) {
+        if (!conv || !conv.id) continue;
+        now.set(String(conv.id), JSON.stringify(conv));
+    }
+
+    const order = list.filter(c => c && c.id).map(c => String(c.id));
+
+    // 首次保存（或远端合并/导入后基线被清空）：把当前全部当作新增提交。
+    // 服务端按 id 合并，重复提交同一份内容不会产生重复条目。
+    const prev = convSavedSnapshot;
+    if (!prev) {
+        for (const conv of list) {
+            if (conv && conv.id) Store.stageConversation(conv);
+        }
+        Store.setConversationOrder(order);
+        convSavedSnapshot = now;
+        return;
+    }
+
+    for (const conv of list) {
+        if (!conv || !conv.id) continue;
+        const id = String(conv.id);
+        if (prev.get(id) !== now.get(id)) Store.stageConversation(conv);
+    }
+    // 消失的会话显式声明删除：不能靠「数组里没有它」让服务端推断 ——
+    // 本机没同步到的别人新建的会话同样不在数组里，那样会把它删掉。
+    for (const id of prev.keys()) {
+        if (!now.has(id)) Store.deleteConversation(id);
+    }
+    Store.setConversationOrder(order);
+    convSavedSnapshot = now;
+}
+
+/** 丢掉增量基线：远端合并 / 导入之后本地状态整体换了，下一次保存要把全部条目重交一遍。 */
+function resetConversationSaveBaseline() {
+    convSavedSnapshot = null;
 }
 function saveCategories() {
     Store.setItem('elaina_open_categories', JSON.stringify(state.categories));
@@ -548,12 +594,29 @@ function loadConversations() {
     if (convs) {
         try { state.conversations = JSON.parse(convs); } catch (e) { console.error(e); }
     }
+    // 状态被整份换掉了（启动加载 / 别的设备合并 / 导入）：增量基线随之作废，
+    // 否则下一次 saveConversations 的差集会拿旧快照比新状态，多算出一批删除。
+    resetConversationSaveBaseline();
     if (cats) {
         try { state.categories = JSON.parse(cats); } catch (e) { console.error(e); }
     }
     const savedCurrent = Store.getItem('elaina_open_current_conv');
     if (savedCurrent && state.conversations.some(c => c.id === savedCurrent)) {
         state.currentConversationId = savedCurrent;
+    }
+}
+
+/** 远端合并后的重载：缓存里已是「服务端 + 本机未提交改动」的合并结果，
+    所以只刷新界面状态，**不重置增量基线** —— 重置会让本机未提交的改动被当成
+    「新出现的内容」重交一遍（无害但多一次写），更糟的是把它误判成需要删除。 */
+function applyRemoteConversationsToState() {
+    const convs = Store.getItem('elaina_open_conversations');
+    if (convs) {
+        try { state.conversations = JSON.parse(convs); } catch (e) { console.error(e); }
+    }
+    const cats = Store.getItem('elaina_open_categories');
+    if (cats) {
+        try { state.categories = JSON.parse(cats); } catch (e) { console.error(e); }
     }
 }
 
