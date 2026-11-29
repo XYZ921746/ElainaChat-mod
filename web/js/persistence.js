@@ -132,8 +132,7 @@ function getNativeSecretsPlugin() {
     // 原生密钥插件只在 APK 的 Capacitor 里注册；Web 上自然为 undefined，不需再判断平台（D5）。
     return window.Capacitor?.Plugins?.ByokSecrets || null;
 }
-/** Web 密钥表原文（对象）：服务端/页面迁移可能把旧设置包里的 Key 转存在这里，
-    APK 原生通道读不到的名字要从这里补。 */
+/** Web 密钥表原文（对象）：只在“旧服务端 / 旧壳”回退路径里用；新路径页面不读密钥原文。 */
 function readWebSecretsObject() {
     try {
         const parsed = JSON.parse(Store.getItem('elainachat_open_api_secrets') || '{}');
@@ -142,69 +141,103 @@ function readWebSecretsObject() {
         return {};
     }
 }
-/** Web 密钥表 → 内存（只读） */
+/** Web 密钥表 → 内存（只读；旧服务端回退） */
 function readWebApiSecretsIntoState() {
     const parsed = readWebSecretsObject();
     API_SECRET_NAMES.forEach(name => { state.settings[name] = String(parsed?.[name] || ''); });
 }
-/** 多设备同步只重读密钥，不跑迁移：迁移会 persistSettings，同步时重跑会把本地刚排进队列的设置包冲掉。 */
-function reloadApiSecretsFromStore() {
-    if (getNativeSecretsPlugin()) {
-        void loadApiSecrets().then(syncNativeSecretsWithStore).catch(() => { /* 读不到就保留现值，下次同步再试 */ });
-        return;
-    }
-    readWebApiSecretsIntoState();
-    restoreObjectSecrets();
-}
 
-/* 把密钥值归一成可比对的文本：chatProviderKeys 在磁盘上是 JSON 串、在内存里是对象，
-   且两端写入方（页面 JSON.stringify 与 Go marshalCompact）的键序不同，
-   直接比字符串会把"键序不同、内容相同"误判成有变化。顶层键排序后比较消除键序差异。 */
-function canonicalSecretText(value) {
-    if (value && typeof value === 'object') {
-        return JSON.stringify(value, Object.keys(value).sort());
-    }
-    const text = String(value ?? '').trim();
+/** 新路径：页面只拿“哪些 ref 已配置”的存在表，不拿任何 Key 原文。
+    返回 'ok' / 'missing'（旧服务端没有这个端点）/ 'error'（读失败，不能走旧回退去误清磁盘）。 */
+async function loadSecretPresence() {
     try {
-        const parsed = JSON.parse(text);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return JSON.stringify(parsed, Object.keys(parsed).sort());
-        }
-    } catch (e) { /* 非 JSON：按普通字符串比 */ }
-    return text;
+        const res = await fetch('/api/secrets/status', { cache: 'no-store' });
+        if (res.status === 404 || res.status === 405 || res.status === 501) return 'missing';
+        if (!res.ok) return 'error';
+        const json = await res.json();
+        if (!json || json.ok !== true) return 'error';
+        const present = json.present && typeof json.present === 'object' ? json.present : {};
+        replaceSecretPresence(Object.keys(present).filter((ref) => present[ref]));
+        secretKeylessMode = true;
+        secretSyncDisabled = false;
+        return 'ok';
+    } catch (e) {
+        return 'error';
+    }
 }
 
-/* 多设备同步只落到磁盘密钥表，APK 的 Keystore 不会自己跟上（回填只补空）：
-   远端换过的 Key 在本机 Keystore 里还是旧值，下一次快照同步又把旧值推回服务端
-   —— 表现为"桌面换了 Key，手机还在用旧的、还继续计费"。
-   同步落地是一个明确的用户动作，此刻磁盘表就是远端权威，这里做差量写透：
-   - 值不同（含显式空值 ''）→ setSecret 写进 Keystore，换 Key 与删 Key 都随同步生效；
-   - 磁盘表里"没提及"的名字不动（远端没配过的 Key 不会清掉本机的）。
-   非 inline：等启动回填结束后再比对，拿到的是回填后的最新值。 */
-async function syncNativeSecretsWithStore() {
-    const stored = readWebSecretsObject();
-    const changed = {};
+/** 把 state 里的密钥字段重置成“只有本次会话草稿”的形态。 */
+function resetSecretState() {
     API_SECRET_NAMES.forEach((name) => {
-        if (!Object.prototype.hasOwnProperty.call(stored, name)) return;
-        const incoming = stored[name];
-        if (canonicalSecretText(incoming) !== canonicalSecretText(state.settings[name])) {
-            changed[name] = incoming;
+        if (name === 'chatProviderKeys') {
+            state.settings.chatProviderKeys = { ...draftProviderSecrets };
+        } else {
+            state.settings[name] = draftSettingSecrets[name] || '';
         }
     });
-    if (Object.keys(changed).length) {
-        try {
-            await saveApiSecrets(changed);
-            console.info('[BYOK] 已把多设备同步的密钥写透进 Keystore（' + Object.keys(changed).length + ' 项）');
-        } catch (e) {
-            console.warn('[BYOK] 同步密钥写透 Keystore 失败（下次同步重试）', e);
-        }
+}
+
+/** APK：让 Java 直接读 Keystore 并 POST 给本机 Go 服务，页面不经过 Key 值。 */
+async function syncNativeSecretsToNode(nativePlugin) {
+    const base = String(window.__nodeBase || '');
+    if (!base) return false;
+    try {
+        await nativePlugin.syncToNode({ baseUrl: base, token: String(window.__nodeToken || '') });
+        return true;
+    } catch (e) {
+        console.warn('[BYOK] Keystore 同步到本机服务失败', e);
+        return false;
     }
 }
+
+/** 旧平铺 Key 搬 ref：桌面走服务端复制，APK 走原生复制（页面都不取值）。 */
+async function promoteSecretRef(from, to, clearSource = true) {
+    const nativePlugin = getNativeSecretsPlugin();
+    if (nativePlugin && typeof nativePlugin.promoteSecret === 'function') {
+        try {
+            await nativePlugin.promoteSecret({ from, to, clearSource });
+            await syncNativeSecretsToNode(nativePlugin);
+            await loadSecretPresence();
+            return true;
+        } catch (e) {
+            console.warn('[BYOK] 原生密钥迁移失败：' + from + ' → ' + to, e);
+            await loadSecretPresence();
+            // 源已被清掉、目标已在，说明上一次其实搬成功了；按成功处理，避免迁移标记永远不落。
+            return secretRefPresent(to);
+        }
+    }
+    try {
+        const res = await fetch('/api/secrets/promote', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from, to, clearSource }),
+        });
+        await loadSecretPresence();
+        if (!res.ok) return secretRefPresent(to);
+        return true;
+    } catch (e) {
+        await loadSecretPresence();
+        return secretRefPresent(to);
+    }
+}
+
+/** 多设备同步只重读存在表，不跑迁移：迁移会 persistSettings，同步时重跑会把本地刚排进队列的设置包冲掉。 */
+function reloadApiSecretsFromStore() {
+    void loadApiSecrets().catch(() => { /* 读不到就保留现值，下次同步再试 */ });
+}
+
 /* 原生密钥库的回填是异步的：回填没落地时 state.settings 里还是空值，
    这中间任何一次「保存模型设置」都会把空值写回密钥库（等于清空 Key）。
    写入方必须等最近一次回填结束再取值；迁移函数在回填流程内部调用自己，
    带 inline 标记绕开等待，否则就是自己等自己。 */
 let nativeSecretsBackfill = Promise.resolve();
+
+// 新服务端（有 /api/secrets/status）走“页面不持有 Key 原文”的路径；
+// 旧服务端 / 旧壳回退到旧的读取与保存逻辑。保存逻辑据此分流。
+let secretKeylessMode = false;
+// 密钥状态读不到时（网络 / 服务端异常）禁止保存：此时页面不知道磁盘上有什么，
+// 把空表写回去会把用户已有的 Key 误清。
+let secretSyncDisabled = false;
 
 /* Keystore 解不开（SECRET_UNREADABLE）的名字：读取失败 ≠ Key 为空，
    同步给服务端时必须跳过 —— 把它当空值发出去会把磁盘表里还存在的 Key 清掉。 */
@@ -235,6 +268,45 @@ async function loadApiSecrets() {
 }
 
 async function doLoadApiSecrets() {
+    resetSecretState();
+    const nativePlugin = getNativeSecretsPlugin();
+    let nativeSynced = true;
+    if (nativePlugin && typeof nativePlugin.syncToNode === 'function') {
+        nativeSynced = await syncNativeSecretsToNode(nativePlugin);
+    }
+    const presence = await loadSecretPresence();
+    if (presence === 'missing') {
+        // 旧服务端没有 /api/secrets/status：退回旧读取路径，至少不让用户看到“Key 全空”。
+        await legacyLoadPlaintextSecrets();
+        return;
+    }
+    if (presence !== 'ok') {
+        // 读存在表失败时不能走旧回退：旧回退会带着空表全量同步，把磁盘上的 Key 误清。
+        // 也不能把「不知道」当成「没配」：那会让已配置的 TTS / ASR / 嵌入 / 视觉全部误报
+        // 「请先填 Key」。标记为未知，门禁放行、由服务端按 keyRef 给权威结论。
+        console.warn('[BYOK] 密钥存在表读取失败，本次按「不确定」处理（不误判为未配置，也不写盘）');
+        markSecretPresenceUnknown();
+        secretSyncDisabled = true;
+        return;
+    }
+    if (nativePlugin && !nativeSynced) {
+        // 服务端是新的、但 Keystore 没能直接同步：退回旧读取路径把 Key 送到服务端。
+        await legacyLoadPlaintextSecrets();
+        return;
+    }
+    restoreObjectSecrets();
+    // 旧平铺配置的迁移只搬 ref（服务端 / 原生），页面不取值。
+    await migrateLegacySharedMimoCredentials();
+    await migrateLegacySharedAsrKey();
+    await migrateLegacyChatProviderSettings();
+    await migrateLegacyTtsAsrProviders();
+    await loadSecretPresence();
+}
+
+/** 旧服务端 / 旧壳兼容路径：仍把 Key 读进页面。新服务端不会再走这里。 */
+async function legacyLoadPlaintextSecrets() {
+    secretKeylessMode = false;
+    secretSyncDisabled = false;
     const nativePlugin = getNativeSecretsPlugin();
     if (nativePlugin?.getSecret) {
         const unreadable = [];
@@ -286,17 +358,14 @@ async function doLoadApiSecrets() {
             } catch (e) { /* 提示失败不影响启动 */ }
         }
     } else {
-        // Web 版：API Key 按用户选择存进 data/（store.js 持久化到 data/store.json）。
+        // Web 版旧服务端：API Key 仍在 /api/store 的密钥表里。
         readWebApiSecretsIntoState();
     }
     restoreObjectSecrets();
-    // 密钥读完后再跑老配置共用凭据迁移：上面的赋值会把新键覆盖成空值。
-    // 只在 loadApiSecrets 末尾调用一次：loadSettings 会被多设备同步反复调用，放那里会重复落盘。
     await migrateLegacySharedMimoCredentials();
     await migrateLegacySharedAsrKey();
-    migrateLegacyChatProviderSettings();
+    await migrateLegacyChatProviderSettings();
     await migrateLegacyTtsAsrProviders();
-    // 迁移可能补出了新 Key：同步给服务端，代理侧 keyRef 才拿得到。
     await syncSecretsToServer(true);
 }
 
@@ -317,7 +386,7 @@ function restoreObjectSecrets() {
 
 // 老的「单模型配置」（baseUrl/apiKey/model 三个平铺字段）合成第一张提供商卡。
 // 必须在 loadApiSecrets 末尾：apiKey 是密钥通道回填的，早了拿到的是空值；且只在列表为空时跑一次。
-function migrateLegacyChatProviderSettings() {
+async function migrateLegacyChatProviderSettings() {
     const s = state.settings;
     if (!Array.isArray(s.chatProviders)) s.chatProviders = [];
     if (!s.chatProviders.length) {
@@ -334,7 +403,14 @@ function migrateLegacyChatProviderSettings() {
                 models: [],
                 selectedModels: model ? [model] : []
             }];
-            s.chatProviderKeys = { [id]: String(s.apiKey || '') };
+            if (secretKeylessMode) {
+                // 页面不读旧 apiKey：让服务端 / 原生层把它搬到这张卡的 keyRef。
+                if (settingSecretConfigured('apiKey')) {
+                    await promoteSecretRef('setting:apiKey', 'provider:' + id, true);
+                }
+            } else {
+                s.chatProviderKeys = { [id]: String(s.apiKey || '') };
+            }
         }
     }
     // 单一「调用模型」→ 可勾选模型列表（selectedModels）；旧字段 model 只作迁移源。
@@ -398,34 +474,55 @@ async function migrateLegacyTtsAsrProviders() {
             minimax: { baseUrl: '', model: s.minimaxModel, voice: s.minimaxVoice, key: s.minimaxApiKey },
             dashscope: { baseUrl: '', model: s.dashscopeTtsModel, voice: s.dashscopeTtsVoice, key: s.dashscopeApiKey }
         };
-        TTS_PROTOCOL_PRESETS.forEach((preset) => {
+        const legacyKeyNames = {
+            mimo: 'mimoTtsApiKey',
+            'openai-tts': 'openaiTtsApiKey',
+            minimax: 'minimaxApiKey',
+            dashscope: 'dashscopeApiKey'
+        };
+        let migrated = true;
+        for (const preset of TTS_PROTOCOL_PRESETS) {
             const old = legacy[preset.id] || {};
-            const key = String(old.key || '').trim();
-            if (!key) return;
+            const keyName = legacyKeyNames[preset.id];
+            const hasKey = secretKeylessMode
+                ? settingSecretConfigured(keyName)
+                : Boolean(String(old.key || '').trim());
+            if (!hasKey) continue;
             const id = 'prov_tts_' + preset.id;
-            if (list.some((p) => p.id === id)) return;
-            list.push({
-                id,
-                name: preset.name,
-                apiFormat: preset.id,
-                baseUrl: String(old.baseUrl || preset.baseUrl || '').trim(),
-                model: String(old.model || preset.model || '').trim(),
-                voice: String(old.voice || preset.voice || '').trim(),
-                voiceDesignPrompt: String(old.voiceDesignPrompt || '').trim()
-            });
-            s.chatProviderKeys[id] = key;
-        });
+            if (!list.some((p) => p.id === id)) {
+                list.push({
+                    id,
+                    name: preset.name,
+                    apiFormat: preset.id,
+                    baseUrl: String(old.baseUrl || preset.baseUrl || '').trim(),
+                    model: String(old.model || preset.model || '').trim(),
+                    voice: String(old.voice || preset.voice || '').trim(),
+                    voiceDesignPrompt: String(old.voiceDesignPrompt || '').trim()
+                });
+            }
+            if (secretKeylessMode) {
+                if (!providerSecretConfigured(id)
+                    && !await promoteSecretRef('setting:' + keyName, 'provider:' + id, true)) {
+                    migrated = false;
+                }
+            } else {
+                s.chatProviderKeys[id] = String(old.key || '').trim();
+            }
+        }
         s.ttsProviders = list;
         const active = String(s.ttsProvider || '');
         s.defaultTtsProviderId = (list.find((p) => p.apiFormat === active) || list[0] || {}).id || '';
-        s.ttsProviderMigrated = true;
+        if (migrated) s.ttsProviderMigrated = true;
     }
     if (s.asrProviderMigrated !== true) {
         const list = Array.isArray(s.asrProviders) ? s.asrProviders : [];
         const active = String(s.asrProvider || '');
         const preset = ASR_PROTOCOL_PRESETS.find((p) => p.id === active);
+        const keyName = active === 'aliyun' ? 'asrApiKey' : (active === 'mimo' ? 'mimoApiKey' : '');
         const key = active === 'aliyun' ? String(s.asrApiKey || '').trim() : (active === 'mimo' ? String(s.mimoApiKey || '').trim() : '');
-        if (preset && key) {
+        let migrated = true;
+        const hasKey = secretKeylessMode ? settingSecretConfigured(keyName) : Boolean(key);
+        if (preset && hasKey) {
             const id = 'prov_asr_' + preset.id;
             if (!list.some((p) => p.id === id)) {
                 list.push({
@@ -435,12 +532,19 @@ async function migrateLegacyTtsAsrProviders() {
                     baseUrl: String((active === 'aliyun' ? s.dashscopeAsrBaseUrl : s.mimoBaseUrl) || preset.baseUrl || '').trim(),
                     model: String((active === 'aliyun' ? s.dashscopeAsrModel : s.mimoAsrModel) || preset.model || '').trim()
                 });
+            }
+            if (secretKeylessMode) {
+                if (!providerSecretConfigured(id)
+                    && !await promoteSecretRef('setting:' + keyName, 'provider:' + id, true)) {
+                    migrated = false;
+                }
+            } else {
                 s.chatProviderKeys[id] = key;
             }
             s.defaultAsrProviderId = id;
         }
         s.asrProviders = list;
-        s.asrProviderMigrated = true;
+        if (migrated) s.asrProviderMigrated = true;
     }
     // 上面的迁移只认「有旧 API Key」的配置：没填 Key 时 ttsProviders 一直是空，
     // 模型页据此把文字转语音显示为「去我的模型添加」，MiMo 的模型 / 参考音频字段整块隐藏，用户点不到。
@@ -481,7 +585,12 @@ const MIMO_CREDS_MIGRATION_VERSION = 2;
 // 必须在 loadApiSecrets 末尾调用：密钥表里的空值会覆盖 TTS 键。
 async function migrateLegacySharedMimoCredentials() {
     if (state.settings.mimoCredsSplitMigrated === MIMO_CREDS_MIGRATION_VERSION) return;
-    if (!String(state.settings.mimoTtsApiKey || '').trim() && String(state.settings.mimoApiKey || '').trim()) {
+    if (secretKeylessMode) {
+        if (!settingSecretConfigured('mimoTtsApiKey') && settingSecretConfigured('mimoApiKey')) {
+            const ok = await promoteSecretRef('setting:mimoApiKey', 'setting:mimoTtsApiKey', false);
+            if (!ok) return; // 没搬成就不写标记，下次启动重试
+        }
+    } else if (!String(state.settings.mimoTtsApiKey || '').trim() && String(state.settings.mimoApiKey || '').trim()) {
         state.settings.mimoTtsApiKey = state.settings.mimoApiKey;
     }
     if (!String(state.settings.mimoTtsBaseUrl || '').trim() && String(state.settings.mimoBaseUrl || '').trim()) {
@@ -490,11 +599,11 @@ async function migrateLegacySharedMimoCredentials() {
     state.settings.mimoCredsSplitMigrated = MIMO_CREDS_MIGRATION_VERSION;
     // 版本标记写进普通设置，不在 API_SECRET_NAMES 里，不会被密钥库覆盖。
     try { persistSettings(); } catch (e) { /* 落盘失败不阻断启动 */ }
-    // 迁移出的 TTS Key 必须同时写进密钥库，否则下次启动会被空值覆盖，而版本标记已置位不再重迁。
-    // 传整个 state.settings：迁移同时可能改到多个密钥名，少传一个那条迁移就白写。
-    // inline：跑在回填流程内部，等待回填会变成自己等自己。
-    try { await saveApiSecrets(state.settings, { inline: true }); }
-    catch (e) { console.warn('[BYOK] MiMo 凭据迁移写入密钥库失败', e); }
+    // 旧模式：迁移出的 TTS Key 必须同时写进密钥库；新模式的 promote 已经落盘 / 进 Keystore。
+    if (!secretKeylessMode) {
+        try { await saveApiSecrets(state.settings, { inline: true }); }
+        catch (e) { console.warn('[BYOK] MiMo 凭据迁移写入密钥库失败', e); }
+    }
 }
 
 // 兼容老配置「ASR 复用 DashScope Key」：把 dashscopeApiKey 搬到 asrApiKey（仅当 ASR 侧为空）。
@@ -502,13 +611,20 @@ async function migrateLegacySharedMimoCredentials() {
 const ASR_KEY_MIGRATION_VERSION = 1;
 async function migrateLegacySharedAsrKey() {
     if (state.settings.asrKeySplitMigrated === ASR_KEY_MIGRATION_VERSION) return;
-    if (!String(state.settings.asrApiKey || '').trim() && String(state.settings.dashscopeApiKey || '').trim()) {
+    if (secretKeylessMode) {
+        if (!settingSecretConfigured('asrApiKey') && settingSecretConfigured('dashscopeApiKey')) {
+            const ok = await promoteSecretRef('setting:dashscopeApiKey', 'setting:asrApiKey', false);
+            if (!ok) return;
+        }
+    } else if (!String(state.settings.asrApiKey || '').trim() && String(state.settings.dashscopeApiKey || '').trim()) {
         state.settings.asrApiKey = state.settings.dashscopeApiKey;
     }
     state.settings.asrKeySplitMigrated = ASR_KEY_MIGRATION_VERSION;
     try { persistSettings(); } catch (e) { /* 落盘失败不阻断启动 */ }
-    try { await saveApiSecrets(state.settings, { inline: true }); }
-    catch (e) { console.warn('[BYOK] 阿里百炼 ASR Key 迁移写入密钥库失败', e); }
+    if (!secretKeylessMode) {
+        try { await saveApiSecrets(state.settings, { inline: true }); }
+        catch (e) { console.warn('[BYOK] 阿里百炼 ASR Key 迁移写入密钥库失败', e); }
+    }
 }
 
 /* 只落盘调用方明确给出的密钥名，并与已存密钥表合并。
@@ -545,7 +661,114 @@ async function syncSecretsToServer(force = false) {
     } catch (e) { /* 服务不可用 / 超时：下次保存或启动再试 */ }
 }
 
-async function saveApiSecrets(secrets, { inline = false } = {}) {
+async function saveApiSecrets(secrets, opts = {}) {
+    if (secretSyncDisabled) {
+        console.warn('[BYOK] 密钥状态未就绪，跳过本次密钥保存（避免误清）');
+        return;
+    }
+    if (!secretKeylessMode) return legacySaveApiSecrets(secrets, opts);
+    return saveApiSecretsKeyless(opts);
+}
+
+/** 新路径：只提交本次会话里用户刚输入 / 清空的密钥，不再把整份密钥表来回搬。 */
+async function saveApiSecretsKeyless(opts = {}) {
+    const inline = opts.inline === true;
+    const providerDrafts = { ...draftProviderSecrets };
+    const providerClears = [...clearedProviderSecrets];
+    const settingDrafts = { ...draftSettingSecrets };
+    const settingClears = [...clearedSettingSecrets];
+    const hasProvider = Object.keys(providerDrafts).length > 0 || providerClears.length > 0;
+    const hasSetting = Object.keys(settingDrafts).length > 0 || settingClears.length > 0;
+    if (!hasProvider && !hasSetting) return;
+
+    const nativePlugin = getNativeSecretsPlugin();
+    if (nativePlugin) {
+        if (!inline) {
+            try { await nativeSecretsBackfill; } catch (e) { /* 回填失败不拦保存 */ }
+        }
+        if (hasProvider) {
+            if (typeof nativePlugin.setProviderSecret === 'function') {
+                for (const [id, value] of Object.entries(providerDrafts)) {
+                    await nativePlugin.setProviderSecret({ providerId: id, value });
+                }
+                for (const id of providerClears) {
+                    await nativePlugin.setProviderSecret({ providerId: id, value: '' });
+                }
+            } else {
+                // 旧壳没有单条写入：只能读整份 map 合并。新壳不会走到这里。
+                await legacyMergeProviderSecretIntoKeystore(providerDrafts, providerClears);
+            }
+        }
+        for (const [name, value] of Object.entries(settingDrafts)) {
+            await nativePlugin.setSecret({ name, value });
+        }
+        for (const name of settingClears) {
+            await nativePlugin.setSecret({ name, value: '' });
+        }
+    }
+
+    const payload = {};
+    if (hasProvider) {
+        const map = {};
+        Object.entries(providerDrafts).forEach(([id, value]) => { map[id] = value; });
+        providerClears.forEach((id) => { map[id] = ''; });
+        payload.chatProviderKeys = map;
+    }
+    Object.assign(payload, settingDrafts);
+    settingClears.forEach((name) => { payload[name] = ''; });
+
+    const init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ secrets: payload })
+    };
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        init.signal = AbortSignal.timeout(15000);
+    }
+    const res = await fetch('/api/secrets/set', init);
+    if (!res.ok) {
+        const info = await res.json().catch(() => ({}));
+        throw new ClientApiError(info.code || 'SECRET_SAVE_FAILED', info.message || '密钥保存失败');
+    }
+    const json = await res.json();
+    applySecretSaveResult(json.present);
+}
+
+function applySecretSaveResult(present) {
+    const refs = Object.keys(present || {}).filter((ref) => present[ref]);
+    replaceSecretPresence(refs);
+    Object.keys(draftProviderSecrets).forEach((id) => { delete draftProviderSecrets[id]; });
+    clearedProviderSecrets.clear();
+    Object.keys(draftSettingSecrets).forEach((name) => { delete draftSettingSecrets[name]; });
+    clearedSettingSecrets.clear();
+    state.settings.chatProviderKeys = {};
+    API_SECRET_NAMES.forEach((name) => { if (name !== 'chatProviderKeys') state.settings[name] = ''; });
+    // 草稿已落盘：已保存 Key 的输入框清空，占位改成“已保存”；明文不再留在 DOM。
+    // 只清带 data-secret-ref 的已保存字段，添加向导里正在填的草稿 Key 不动。
+    document.querySelectorAll('.secret-input[data-secret-ref]').forEach((el) => {
+        el.value = '';
+        delete el.dataset.secretDirty;
+    });
+    if (typeof refreshSecretInputPlaceholders === 'function') refreshSecretInputPlaceholders();
+    if (typeof updateTavilyHint === 'function') updateTavilyHint();
+}
+
+/** 旧壳兼容：读整份 chatProviderKeys 合并后写回 Keystore。 */
+async function legacyMergeProviderSecretIntoKeystore(providerDrafts, providerClears) {
+    const nativePlugin = getNativeSecretsPlugin();
+    if (!nativePlugin?.getSecret || !nativePlugin?.setSecret) return;
+    let map = {};
+    try {
+        map = JSON.parse(String((await nativePlugin.getSecret({ name: 'chatProviderKeys' }))?.value || '{}')) || {};
+    } catch (e) { map = {}; }
+    if (!map || typeof map !== 'object' || Array.isArray(map)) map = {};
+    Object.entries(providerDrafts).forEach(([id, value]) => { map[id] = value; });
+    providerClears.forEach((id) => { delete map[id]; });
+    await nativePlugin.setSecret({ name: 'chatProviderKeys', value: JSON.stringify(map) });
+}
+
+/** 旧服务端 / 旧壳：整份密钥表写回 Store / Keystore。 */
+async function legacySaveApiSecrets(secrets, { inline = false } = {}) {
     const nativePlugin = getNativeSecretsPlugin();
     if (nativePlugin?.setSecret && !inline) {
         try { await nativeSecretsBackfill; } catch (e) { /* 回填失败不拦保存 */ }

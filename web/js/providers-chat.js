@@ -74,6 +74,7 @@ function buildChatProviderBlock(p) {
     block.setAttribute('data-provider-id', p.id || '');
     const formatLabel = preset.label || 'OpenAI 兼容';
     const selectedCount = Array.isArray(p.selectedModels) ? p.selectedModels.length : 0;
+    const keyPlaceholder = secretInputPlaceholder(providerSecretConfigured(p.id));
     block.innerHTML = `
         <div class="model-provider-head">
             ${provIconHtml(p.id, p.name)}
@@ -94,11 +95,11 @@ function buildChatProviderBlock(p) {
             <input class="cpc-format" type="hidden" value="${escapeHtml(p.apiFormat || 'openai-compatible')}">
             <div class="is-full">
                 <label class="text-xs text-dim mb-1 block">API Base URL</label>
-                <input class="cpc-baseurl modal-input text-sm" type="url" inputmode="url" value="${escapeHtml(p.baseUrl || '')}" placeholder="${escapeHtml(preset.defaultBaseUrl)}">
+                <input class="cpc-baseurl modal-input text-sm" type="url" inputmode="url" autocomplete="off" value="${escapeHtml(p.baseUrl || '')}" placeholder="${escapeHtml(preset.defaultBaseUrl)}">
             </div>
             <div class="is-full">
                 <label class="text-xs text-dim mb-1 block">API Key（本地服务可留空）</label>
-                <input class="cpc-key modal-input text-sm" type="password" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" value="${escapeHtml((state.settings.chatProviderKeys || {})[p.id] || '')}" placeholder="sk-...（只保存在本机）">
+                <input class="cpc-key modal-input text-sm secret-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="" placeholder="${escapeHtml(keyPlaceholder)}" data-secret-ref="provider:${escapeHtml(p.id)}" data-secret-hint="sk-...（只保存在本机）">
             </div>
         </div>
         <div class="cpc-models">
@@ -150,31 +151,29 @@ function filterChatProviderModels(block, query) {
     if (empty) empty.style.display = (q && shown === 0) ? '' : 'none';
 }
 
-// 已配置与可选分两段：加入一个模型只是把它从下面搬到上面，不在同一串 chip 里既勾选又取消。
+// 已配置与可选分两段：候选模型在下面点「＋」搬到上面、点「移除」搬回去；不在同一串 chip 里既勾选又取消。
 function renderChatProviderModels(block, p) {
     const configuredBox = block.querySelector('.cpc-configured-list');
     const availableBox = block.querySelector('.cpc-available-list');
     if (!configuredBox || !availableBox) return;
     const selected = Array.isArray(p.selectedModels) ? p.selectedModels.slice() : [];
+    const candidates = Array.isArray(p.models) ? p.models : [];
     // 已配置但不在候选清单里的模型也要保留（迁移来的老勾选没有候选清单）。
-    const models = Array.from(new Set([
-        ...(Array.isArray(p.models) ? p.models : []),
-        ...selected
-    ]));
+    const models = Array.from(new Set([...candidates, ...selected]));
     configuredBox.innerHTML = selected.length ? selected.map((m) => '<div class="cpc-configured-row" data-model="' + escapeHtml(m) + '">'
         + '<span class="cpc-configured-name" title="' + escapeHtml(m) + '">' + escapeHtml(m) + '</span>'
         + '<div class="cpc-configured-actions">'
         + '<button type="button" class="btn-secondary text-xs cpc-test-model" data-cpc-model="' + escapeHtml(m) + '">检测</button>'
-        + '<button type="button" class="btn-secondary text-xs cpc-remove-model" data-cpc-model="' + escapeHtml(m) + '" title="移除模型（同时从候选清单删除；重新「获取模型」可找回）">移除</button>'
+        + '<button type="button" class="btn-secondary text-xs cpc-remove-model" data-cpc-model="' + escapeHtml(m) + '" title="移出已配置模型；来自候选清单的模型会回到下方可选模型">移除</button>'
         + '</div></div>').join('') : '<p class="cpc-models-empty">还没有已配置模型，从下方可选模型里点「＋」加入。</p>';
 
     const available = models.filter((m) => selected.indexOf(m) === -1);
+    // 可选段只负责「加入」：候选清单属于服务商返回的清单，不在这里逐条删除。
     availableBox.innerHTML = available.length ? available.map((m) => '<div class="cpc-available-row" data-model-name="' + escapeHtml(String(m).toLowerCase()) + '">'
         + '<span class="cpc-available-name" title="' + escapeHtml(m) + '">' + escapeHtml(m) + '</span>'
-        + '<button type="button" class="cpc-forget-model" data-cpc-model="' + escapeHtml(m) + '" title="从候选列表删除" aria-label="从候选列表删除">✕</button>'
         + '<button type="button" class="cpc-enable-model" data-cpc-model="' + escapeHtml(m) + '" title="加入已配置模型" aria-label="加入已配置模型">＋</button>'
         + '</div>').join('')
-        : '<p class="cpc-models-empty">' + (models.length ? '所有模型都已加入。' : '还没有候选模型：点「获取模型」拉取，或手动输入添加。') + '</p>';
+        : '<p class="cpc-models-empty">' + (candidates.length ? '所有模型都已加入。' : '还没有候选模型：点「获取模型」拉取，或手动输入添加。') + '</p>';
     // 「输入即筛选」筛空时的说明；平时不占位。
     const none = document.createElement('p');
     none.className = 'cpc-filter-empty cpc-models-empty';
@@ -396,7 +395,8 @@ function commitChatProviderDetail() {
     if (!state.settings.chatProviderKeys || typeof state.settings.chatProviderKeys !== 'object') {
         state.settings.chatProviderKeys = {};
     }
-    state.settings.chatProviderKeys[prov.id] = block.querySelector('.cpc-key')?.value.trim() || '';
+    // 已保存的 Key 不回填；输入框空着 = 不修改，只有编辑过再清空才删。
+    commitProviderSecretInput(prov.id, block.querySelector('.cpc-key'));
 }
 
 function openChatProviderDetail(id) {
@@ -472,22 +472,26 @@ async function withSettingsTestButton(button, runningText, callback) {
 
 // 块内「测试」：按块内当前值拼草稿发一条极小消息（未保存也能测），maxTokens 给 256 ——
 // 思考型模型给太少会全花在 reasoning 上，思考完还能留下可见的 "OK"，测试不会假红。
-// providerId 与 forceInlineKey 必须带上：网关请求体只在 forceInline 时才随请求直发 Key；
-// 草稿框为空时靠 keyRef 回退到已保存的 Key —— 否则填了 Key 也永远报「需要填写 Key」。
+// 已保存的 Key 不在页面里：框里空着就走 providerId 的 keyRef；
+// 只有用户刚输入、还没落盘的草稿 Key 才随请求体直发。
 async function testChatProviderBlock(block, btn, model, providerId) {
     const target = String(model || '').trim();
+    const keyInput = block.querySelector('.cpc-key');
     const draft = {
         ...state.settings,
         providerId: String(providerId || ''),
-        forceInlineKey: true,
+        forceInlineKey: secretInputDirty(keyInput),
         apiFormat: block.querySelector('.cpc-format')?.value || 'openai-compatible',
         baseUrl: block.querySelector('.cpc-baseurl')?.value.trim() || '',
         model: target,
-        apiKey: block.querySelector('.cpc-key')?.value.trim() || ''
+        apiKey: String(keyInput && keyInput.value || '').trim()
     };
     await withSettingsTestButton(btn, '测试中…', async () => {
         if (!draft.baseUrl) throw new ClientApiError('APP_BAD_URL', '请先填写 API Base URL');
         if (!draft.model) throw new ClientApiError('APP_BAD_URL', '没有可检测的模型');
+        if (!draft.apiKey && !providerSecretConfigured(draft.providerId)) {
+            throw new ClientApiError('APP_KEY_MISSING', '这家提供商还没有填 API Key');
+        }
         const reply = await callChatAPI([
             { role: 'system', content: '这是连接测试。' },
             { role: 'user', content: '只回复 OK' }
@@ -497,15 +501,14 @@ async function testChatProviderBlock(block, btn, model, providerId) {
     });
 }
 
-/** 从这家提供商里移除一个模型：候选清单、默认指向 / 回退链 / 视觉与记忆绑定都要同步让位。 */
+/** 从这家提供商里移除一个模型：只撤出已配置，默认指向 / 回退链 / 视觉与记忆绑定同步让位。
+ *  候选清单归「获取模型」与预设所有：候选里的模型移除后回到下方可选列表；
+ *  手工加入的模型不在候选清单里，移除后即从卡片上消失。 */
 function removeChatProviderModelById(id, model) {
     const s = state.settings;
     const prov = (s.chatProviders || []).find((p) => p.id === id);
     if (!prov) return;
     prov.selectedModels = (Array.isArray(prov.selectedModels) ? prov.selectedModels : []).filter((m) => m !== model);
-    // 「移除」必须同时离开候选清单：手工输入、服务商从未返回过的模型若只删勾选，
-    // 它会以“可选模型”的身份留在卡片里，看起来永远删不掉。
-    prov.models = (Array.isArray(prov.models) ? prov.models : []).filter((m) => m !== model);
     if (s.defaultChatModel && s.defaultChatModel.providerId === id && s.defaultChatModel.model === model) {
         const next = prov.selectedModels[0] || '';
         s.defaultChatModel = next ? { providerId: id, model: next } : { providerId: '', model: '' };
@@ -523,9 +526,8 @@ async function deleteChatProviderById(id) {
     if (!ok) return;
     commitChatProviderDetail();
     s.chatProviders = (s.chatProviders || []).filter((p) => p.id !== id);
-    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
-    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
+    // 置空而不是 delete：空值会作为“显式清空”的草稿发给服务端，服务端才会把已删的 Key 从密钥表清掉。
+    setProviderSecret(id, '');
     if (s.defaultChatModel && s.defaultChatModel.providerId === id) s.defaultChatModel = { providerId: '', model: '' };
     s.fallbackChatModels = (s.fallbackChatModels || []).filter((c) => c.providerId !== id);
     if (s.visionProviderId === id) { s.visionProviderId = ''; s.visionModel = ''; }
@@ -558,11 +560,13 @@ function bindChatProviderSettingsUI() {
                 btn.disabled = true;
                 btn.textContent = '⏳ 获取中…';
                 try {
+                    const keyInput = block.querySelector('.cpc-key');
                     const models = await fetchModelList(
                         block.querySelector('.cpc-baseurl').value,
-                        block.querySelector('.cpc-key').value,
+                        // 已保存的 Key 不回填：空框靠 providerId 走 keyRef，只有刚输入的草稿才 inline。
+                        String(keyInput && keyInput.value || ''),
                         block.querySelector('.cpc-format').value,
-                        { forceInline: true }
+                        { providerId: id, forceInline: secretInputDirty(keyInput) }
                     );
                     if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
                     applyChatProviderEditorToState();
@@ -600,18 +604,6 @@ function bindChatProviderSettingsUI() {
                 const prov = s.chatProviders.find((p) => p.id === id);
                 if (prov) {
                     prov.selectedModels = Array.from(new Set([...(prov.selectedModels || []), model]));
-                }
-                renderChatProviderSettings();
-                await saveSettings({ silent: true });
-                return;
-            }
-            if (ev.target.closest('.cpc-forget-model')) {
-                const model = ev.target.closest('.cpc-forget-model').getAttribute('data-cpc-model');
-                if (!model) return;
-                applyChatProviderEditorToState();
-                const prov = s.chatProviders.find((p) => p.id === id);
-                if (prov) {
-                    prov.models = (Array.isArray(prov.models) ? prov.models : []).filter((m) => m !== model);
                 }
                 renderChatProviderSettings();
                 await saveSettings({ silent: true });

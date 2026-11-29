@@ -297,6 +297,7 @@ document.querySelector('#settingsExtNav .settings-tab-btn')?.addEventListener('c
             .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     }
     document.getElementById('authChangeBtn')?.addEventListener('click', changeAccessPassword);
+    document.getElementById('authClearBtn')?.addEventListener('click', () => { void clearAccessPassword(); });
     document.getElementById('dataExportBtn')?.addEventListener('click', exportDataBackup);
     document.getElementById('overlayEnableBtn')?.addEventListener('click', enableOverlay);
     document.getElementById('overlayCheckBtn')?.addEventListener('click', () => { void refreshOverlayStatus(); });

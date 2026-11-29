@@ -13,6 +13,13 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Arrays;
@@ -30,6 +37,9 @@ public class ByokSecretsPlugin extends Plugin {
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String KEY_ALIAS = "elainachat_open_byok_v1";
     private static final String PREFS_NAME = "elainachat_open_encrypted_secrets";
+    /** 本机服务在服务模式下先校验 Origin 白名单（再校验 token）。原生层就是本应用，
+        直接带上页面同款来源，否则每次直连都会被 403 挡掉。 */
+    private static final String SERVICE_ORIGIN = "https://localhost";
 
     /**
      * 允许存进密钥库的键名白名单。
@@ -166,6 +176,58 @@ public class ByokSecretsPlugin extends Plugin {
         }
     }
 
+    /** 导入备份后，从本机 Go 服务把整份密钥表写回 Keystore（页面不经过值）。 */
+    @PluginMethod
+    public void importFromNode(PluginCall call) {
+        String baseUrl = call.getString("baseUrl", "");
+        String token = call.getString("token", "");
+        if (baseUrl == null || baseUrl.trim().isEmpty()) {
+            call.reject("baseUrl required");
+            return;
+        }
+        final String base = baseUrl.trim().replaceAll("/+$", "");
+        final String bearer = token == null ? "" : token.trim();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(base + "/api/secrets/export").openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(10000);
+                conn.setRequestProperty("Origin", SERVICE_ORIGIN);
+                if (!bearer.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + bearer);
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    call.reject("读取导入的密钥失败：HTTP " + code);
+                    return;
+                }
+                String text;
+                try (InputStream in = conn.getInputStream();
+                     ByteArrayOutputStream buf = new ByteArrayOutputStream()) {
+                    byte[] chunk = new byte[8192];
+                    int n;
+                    while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+                    text = buf.toString(StandardCharsets.UTF_8.name());
+                }
+                JSONObject body = new JSONObject(text);
+                JSONObject secrets = body.optJSONObject("secrets");
+                if (secrets == null) {
+                    call.resolve();
+                    return;
+                }
+                for (String name : ALLOWED_NAMES) {
+                    if (!secrets.has(name)) continue;
+                    writeSecretValue(name, secrets.optString(name, ""));
+                }
+                call.resolve();
+            } catch (Exception error) {
+                call.reject("导入备份密钥失败", error);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "elaina-secrets-import").start();
+    }
+
     @PluginMethod
     public void clearSecrets(PluginCall call) {
         SharedPreferences.Editor editor = preferences().edit();
@@ -175,5 +237,164 @@ public class ByokSecretsPlugin extends Plugin {
         }
         editor.apply();
         call.resolve();
+    }
+
+    // ---- 不把 Key 交给页面的写入 / 迁移 / 同步 ----
+    // 页面只知道「要不要写、写到哪个 providerId」；读旧值、合并 chatProviderKeys 的 JSON、
+    // POST 给本机 Go 服务都在原生层完成，JS 拿不到已保存的 Key 原文。
+
+    private String readSecretValue(String name) throws Exception {
+        String stored = preferences().getString(name, "");
+        if (stored.isEmpty()) return "";
+        return decrypt(stored);
+    }
+
+    private void writeSecretValue(String name, String value) throws Exception {
+        SharedPreferences.Editor editor = preferences().edit();
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) editor.remove(name);
+        else editor.putString(name, encrypt(text));
+        editor.remove(name + QUARANTINE_SUFFIX);
+        editor.apply();
+    }
+
+    private JSONObject readProviderKeyMap() throws Exception {
+        String stored = preferences().getString("chatProviderKeys", "");
+        if (stored.isEmpty()) return new JSONObject();
+        try {
+            return new JSONObject(decrypt(stored));
+        } catch (Exception error) {
+            quarantine("chatProviderKeys", stored);
+            throw error;
+        }
+    }
+
+    private void writeProviderKeyMap(JSONObject map) throws Exception {
+        SharedPreferences.Editor editor = preferences().edit();
+        if (map.length() == 0) editor.remove("chatProviderKeys");
+        else editor.putString("chatProviderKeys", encrypt(map.toString()));
+        editor.remove("chatProviderKeys" + QUARANTINE_SUFFIX);
+        editor.apply();
+    }
+
+    private void setProviderKey(String providerId, String value) throws Exception {
+        String id = providerId == null ? "" : providerId.trim();
+        if (id.isEmpty()) throw new IllegalArgumentException("providerId required");
+        JSONObject map = readProviderKeyMap();
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) map.remove(id);
+        else map.put(id, text);
+        writeProviderKeyMap(map);
+    }
+
+    private String readSecretRef(String ref) throws Exception {
+        String text = ref == null ? "" : ref.trim();
+        if (text.startsWith("setting:")) {
+            String name = text.substring("setting:".length());
+            if (!ALLOWED_NAMES.contains(name)) throw new IllegalArgumentException("Unsupported secret name");
+            return readSecretValue(name);
+        }
+        if (text.startsWith("provider:")) {
+            return readProviderKeyMap().optString(text.substring("provider:".length()), "");
+        }
+        throw new IllegalArgumentException("Unsupported secret ref");
+    }
+
+    private void writeSecretRef(String ref, String value) throws Exception {
+        String text = ref == null ? "" : ref.trim();
+        if (text.startsWith("setting:")) {
+            String name = text.substring("setting:".length());
+            if (!ALLOWED_NAMES.contains(name)) throw new IllegalArgumentException("Unsupported secret name");
+            writeSecretValue(name, value);
+            return;
+        }
+        if (text.startsWith("provider:")) {
+            setProviderKey(text.substring("provider:".length()), value);
+            return;
+        }
+        throw new IllegalArgumentException("Unsupported secret ref");
+    }
+
+    /** 页面填了一个 provider Key：只传 id 与新值，不读其它已保存的 Key。 */
+    @PluginMethod
+    public void setProviderSecret(PluginCall call) {
+        try {
+            setProviderKey(call.getString("providerId", ""), call.getString("value", ""));
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Unable to store provider secret securely", error);
+        }
+    }
+
+    /** 旧平铺 Key → provider/setting：原生层复制，页面不经过值。 */
+    @PluginMethod
+    public void promoteSecret(PluginCall call) {
+        try {
+            String from = call.getString("from", "");
+            String to = call.getString("to", "");
+            boolean clearSource = !Boolean.FALSE.equals(call.getBoolean("clearSource", true));
+            String value = readSecretRef(from);
+            if (value == null || value.trim().isEmpty()) {
+                call.reject("源密钥不存在", "SECRET_NOT_FOUND");
+                return;
+            }
+            writeSecretRef(to, value);
+            // 同一个 ref 的“搬运”没有源可清：清了会把刚写进去的目标一起删掉。
+            if (clearSource && !from.trim().equals(to.trim())) writeSecretRef(from, "");
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("密钥迁移失败", error);
+        }
+    }
+
+    /** 把 Keystore 整份同步给本机 Go 服务（服务模式下的内存覆盖层），页面不经过值。 */
+    @PluginMethod
+    public void syncToNode(PluginCall call) {
+        String baseUrl = call.getString("baseUrl", "");
+        String token = call.getString("token", "");
+        if (baseUrl == null || baseUrl.trim().isEmpty()) {
+            call.reject("baseUrl required");
+            return;
+        }
+        final String base = baseUrl.trim().replaceAll("/+$", "");
+        final String bearer = token == null ? "" : token.trim();
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                JSONObject secrets = new JSONObject();
+                for (String name : ALLOWED_NAMES) {
+                    try {
+                        String value = readSecretValue(name);
+                        if (value != null && !value.trim().isEmpty()) secrets.put(name, value.trim());
+                    } catch (Exception error) {
+                        // 单项解不开不能让整份同步失败：其它 Key 仍要送到服务端。
+                        Log.w("ByokSecrets", "同步时跳过无法解密的密钥 " + name);
+                    }
+                }
+                JSONObject body = new JSONObject();
+                body.put("secrets", secrets);
+                conn = (HttpURLConnection) new URL(base + "/api/secrets").openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(10000);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Origin", SERVICE_ORIGIN);
+                if (!bearer.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + bearer);
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    call.reject("同步密钥到本机服务失败：HTTP " + code);
+                    return;
+                }
+                call.resolve();
+            } catch (Exception error) {
+                call.reject("同步密钥到本机服务失败", error);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }, "elaina-secrets-sync").start();
     }
 }

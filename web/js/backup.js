@@ -15,27 +15,7 @@ function dataApiHeaders(extra) {
     return window.__nodeAuthHeaders(extra);
 }
 
-/**
- * 导出前问一次「要不要把 API Key 一起导出」。
- * 备份包是**明文 zip**：带上密钥就等于把全部服务商凭据写在里面，而这个文件会被放到网盘、
- * U 盘、聊天窗口里。所以默认不含，需要时用户显式选。
- * 返回 true 表示含密钥。
- */
-async function askIncludeSecretsInBackup() {
-    const hasSecrets = API_SECRET_NAMES.some((name) => {
-        const value = state.settings ? state.settings[name] : '';
-        return value !== undefined && value !== null && String(value).trim() !== '';
-    });
-    if (!hasSecrets) return false;
-    if (typeof showCustomConfirm !== 'function') return false;
-    return await showCustomConfirm(
-        '这份备份要不要包含 API Key？\n\n'
-        + '包含：换机 / 重装后不用逐个重填，但备份文件是**明文 zip** —— 谁拿到它，谁就拿到你的全部 Key（可计费）。\n'
-        + '不包含：备份更安全，恢复后需要自己重新填一次 Key。',
-        '导出备份');
-}
-
-/** 导出备份时要随请求带上的密钥表（APK 专用）。
+/** 导出备份时随请求带上的密钥表（APK 专用）。
     手机上 Key 只住在 Android Keystore，不写进 data/ —— 服务端 Load() 里没有它们，
     导出的备份天然缺 Key，换机或重装后必须逐个重填。这里把 Keystore 现值读出来交给服务端
     合并进备份（只在内存里合并，不落盘），备份就与电脑版同形：Key 与供应商在、访问密码不在。
@@ -71,6 +51,19 @@ async function exportSecretsHeader() {
 async function applyImportedSecrets() {
     const nativePlugin = getNativeSecretsPlugin();
     if (!nativePlugin?.setSecret) return;
+    // 新壳：页面不读导入的 Key，由 Java 直接 GET 本机服务的密钥表并写回 Keystore。
+    if (typeof nativePlugin.importFromNode === 'function') {
+        const base = String(window.__nodeBase || '');
+        if (!base) return;
+        try {
+            await nativePlugin.importFromNode({ baseUrl: base, token: String(window.__nodeToken || '') });
+            console.info('[BYOK] 备份里的 Key 已由原生层写回 Keystore');
+        } catch (e) {
+            console.warn('[BYOK] 原生层导入备份密钥失败', e);
+        }
+        return;
+    }
+    // 旧壳回退：仍从 /api/store 读密钥表（新服务端不会再返回）。
     let stored = {};
     try {
         const res = await fetch(dataApiUrl('/api/store'), { cache: 'no-store', headers: dataApiHeaders() });
@@ -161,9 +154,8 @@ async function exportDataBackup() {
     // 不用 <a download> + blob URL：安卓 WebView 不处理 blob: 下载，点下去通常毫无反应。
     if (IS_NATIVE_APP) {
         try {
-            const withSecrets = await askIncludeSecretsInBackup();
             const res = await fetch(dataApiUrl('/api/data/export'), {
-                headers: dataApiHeaders(withSecrets ? await exportSecretsHeader() : undefined),
+                headers: dataApiHeaders(await exportSecretsHeader()),
             });
             if (!res.ok) {
                 let why = '';
@@ -238,9 +230,8 @@ async function exportDataBackup() {
     }
 
     try {
-        const withSecrets = await askIncludeSecretsInBackup();
         const res = await fetch(dataApiUrl('/api/data/export'), {
-            headers: dataApiHeaders(withSecrets ? await exportSecretsHeader() : undefined),
+            headers: dataApiHeaders(await exportSecretsHeader()),
         });
         if (!res.ok) {
             // 插件目录读不到时后端会回 JSON 说明原因；只报 HTTP 状态会让用户以为是网络问题，反复重试。
@@ -467,7 +458,7 @@ function openLanReceiveDialog() {
             '</div>',
             '<div class="mb-4">',
             '<label class="text-[11px] text-dim">对方访问密码</label>',
-            '<input id="lanReceivePwd" class="modal-input w-full text-sm py-1.5" type="password" placeholder="对方设备的访问密码" autocomplete="off">',
+            '<input id="lanReceivePwd" class="modal-input w-full text-sm py-1.5 secret-input" type="text" placeholder="对方设备的访问密码" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">',
             '</div>',
             '<div class="flex items-center justify-end gap-2">',
             '<button type="button" id="lanReceiveCancel" class="btn-secondary text-xs">取消</button>',

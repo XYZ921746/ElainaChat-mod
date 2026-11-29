@@ -499,21 +499,22 @@ function isTtsConfigured(settings = state.settings) {
     const provider = activeTtsProvider();
     if (!provider) return false;
     const cfg = ttsProviderSettings(provider, settings);
+    const hasKey = providerSecretConfigured(provider.id);
     if (provider.apiFormat === 'mimo') {
         // v2.5 三个模型必需的"音色"来源不同：预置音色 / 音色描述 / 参考音频样本
-        if (!String(cfg.mimoTtsApiKey || '').trim()) return false;
+        if (!hasKey) return false;
         const model = String(cfg.mimoTtsModel || 'mimo-v2.5-tts').trim();
         if (model === 'mimo-v2.5-tts-voiceclone') return Boolean(String(cfg.mimoTtsCloneSample || '').trim());
         if (model === 'mimo-v2.5-tts-voicedesign') return Boolean(String(cfg.mimoTtsVoiceDesignPrompt || '').trim());
         return Boolean(String(cfg.mimoTtsVoice || '').trim());
     }
     if (provider.apiFormat === 'openai-tts') {
-        return Boolean(String(cfg.openaiTtsApiKey || '').trim());
+        return hasKey;
     }
     if (provider.apiFormat === 'dashscope') {
-        return Boolean(String(cfg.dashscopeApiKey || '').trim() && String(cfg.dashscopeTtsVoice || '').trim());
+        return hasKey && Boolean(String(cfg.dashscopeTtsVoice || '').trim());
     }
-    return Boolean(String(cfg.minimaxApiKey || '').trim() && String(cfg.minimaxVoice || '').trim());
+    return hasKey && Boolean(String(cfg.minimaxVoice || '').trim());
 }
 
 

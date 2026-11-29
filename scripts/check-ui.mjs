@@ -1654,6 +1654,58 @@ async function caseBirthday(c) {
 //__INSERT_LONG_CASES__
 
 const only = process.argv[2];
+// 密钥输入框：用 text + CSS 掩码，而不是 type=password。
+// 起因是 Chrome 密码管理器会把 password 字段的值当站点密码存进浏览器密码库、随账号同步
+// （API Key 就这样进了云）；`-webkit-text-security` 只影响显示，选中/复制仍是原值。
+// 这条改动有两个必须一起守住的条件：
+//   ① text 类型会被移动端键盘自动大写/纠错 —— API Key 里大小写敏感，错了就连不上；
+//   ② 老引擎不支持 -webkit-text-security 时必须退回 password，不能明文露出来。
+async function caseSecretInputMask(c) {
+    const base = readFileSync(path.join(WEB, 'css', 'base.css'), 'utf8');
+    const init = readFileSync(path.join(WEB, 'js', 'init.js'), 'utf8');
+
+    c.ok(/\.secret-input\s*\{[^}]*text-security:\s*disc/.test(base),
+        '★ .secret-input 用 -webkit-text-security 做显示掩码');
+    c.ok(/CSS\.supports\(\s*'-webkit-text-security'/.test(init),
+        '★ 有特性检测（不支持该属性时不能把 Key 明文露出来）');
+    c.ok(/maskSecretInputsFallback[\s\S]{0,200}type\s*=\s*'password'/.test(init),
+        '★ 不支持的引擎退回 type=password');
+    c.ok(/MutationObserver[\s\S]{0,300}maskSecretInputsFallback/.test(init),
+        '★ 动态插入的密钥输入框也被覆盖（卡片是运行时渲染的）');
+
+    // 所有 secret-input 都必须关掉自动大写/纠错/拼写检查：type=text 才有这个问题。
+    const sources = [];
+    for (const f of readdirSync(path.join(WEB, 'js')).filter((x) => x.endsWith('.js'))) {
+        sources.push({ rel: 'js/' + f, text: readFileSync(path.join(WEB, 'js', f), 'utf8') });
+    }
+    sources.push({ rel: 'index.html', text: readFileSync(path.join(WEB, 'index.html'), 'utf8') });
+
+    const offenders = [];
+    for (const src of sources) {
+        const lines = src.text.split(String.fromCharCode(10));
+        lines.forEach((line, i) => {
+            // 只看真正创建输入框的行（JS 里的选择器/注释也会出现 secret-input）。
+            if (!line.includes('secret-input') || !line.includes('<input')) return;
+            if (!/autocapitalize="off"/.test(line) || !/autocorrect="off"/.test(line) || !/spellcheck="false"/.test(line)) {
+                offenders.push(src.rel + ':' + (i + 1));
+            }
+        });
+    }
+    c.ok(offenders.length === 0,
+        '★ 每个 secret-input 都关了自动大写/纠错/拼写（text 类型键盘会改 Key 的大小写）',
+        offenders.join('、'));
+
+    // API Key 类字段不得回到 type=password（那正是密码管理器入库的入口）。
+    // 访问密码（authNewPwd*）是真正的站点密码，保持 password 是对的。
+    const index = readFileSync(path.join(WEB, 'index.html'), 'utf8');
+    const passwordFields = [...index.matchAll(/id="([^"]+)"[^>]*type="password"/g)]
+        .map((m) => m[1])
+        .filter((id) => !/Pwd|password/i.test(id));
+    c.ok(passwordFields.length === 0,
+        '★ 除访问密码外没有 type=password 字段（API Key 走 password 会被浏览器密码库收走）',
+        passwordFields.join('、'));
+}
+
 const allCases = [
     { name: '主题系统', fn: caseTheme, from: 'check-theme' },
     { name: '日记浏览', fn: caseDiary, from: 'check-diary' },
@@ -1662,6 +1714,7 @@ const allCases = [
     { name: '内置模型列表（双实现）', fn: caseLive2dNativeList, from: 'check-live2d-native-list' },
     { name: '原生响应形状', fn: caseNativeResponse, from: 'check-native-response' },
     { name: '场景背景资源包', fn: caseSceneBackgrounds, from: 'check-scene-backgrounds' },
+    { name: '密钥输入框掩码', fn: caseSecretInputMask, from: 'check-secret-input' },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only) || x.from.includes(only)) : allCases;
 

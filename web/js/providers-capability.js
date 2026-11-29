@@ -182,7 +182,7 @@ const LEGACY_VISION_PROVIDER = '__legacy_vision__';
 
 function legacyVisionModel() {
     const s = state.settings;
-    if (!String(s.visionBaseUrl || '').trim() || !String(s.visionApiKey || '').trim()) return '';
+    if (!String(s.visionBaseUrl || '').trim() || !settingSecretConfigured('visionApiKey')) return '';
     return String(s.visionModel || '').trim();
 }
 
@@ -258,13 +258,21 @@ function resolveVisionConfig() {
     const providers = Array.isArray(s.chatProviders) ? s.chatProviders : [];
     const prov = providerId ? providers.find((p) => p.id === providerId) : null;
     if (prov && model) {
-        const keys = s.chatProviderKeys && typeof s.chatProviderKeys === 'object' ? s.chatProviderKeys : {};
-        return { baseUrl: String(prov.baseUrl || '').trim(), apiKey: String(keys[prov.id] || '').trim(), model };
+        const hasKey = providerSecretConfigured(prov.id);
+        return {
+            baseUrl: String(prov.baseUrl || '').trim(),
+            model,
+            // 已保存的 Key 只给 keyRef，页面不取值；没有 Key 的本地服务仍给占位串。
+            keyRef: hasKey ? 'provider:' + prov.id : '',
+            key: hasKey ? '' : 'sk-no-key'
+        };
     }
+    const hasKey = settingSecretConfigured('visionApiKey');
     return {
         baseUrl: String(s.visionBaseUrl || '').trim(),
-        apiKey: String(s.visionApiKey || '').trim(),
-        model
+        model,
+        keyRef: hasKey ? 'setting:visionApiKey' : '',
+        key: hasKey ? '' : 'sk-no-key'
     };
 }
 
@@ -288,7 +296,7 @@ function stashCurrentSearchKey() {
     if (!input) return;
     // 必须存到切换前那一家：change 事件触发时 sel.value 已是新服务商，用它会覆盖新家的 Key。
     const id = lastSearchProviderId || DEFAULT_SEARCH_PROVIDER;
-    state.settings['searchApiKey_' + id] = String(input.value || '').trim();
+    commitSettingSecretInput('searchApiKey_' + id, input);
 }
 
 function fillSearchProviderFields() {
@@ -296,8 +304,12 @@ function fillSearchProviderFields() {
     const def = SEARCH_PROVIDERS[id] || SEARCH_PROVIDERS[DEFAULT_SEARCH_PROVIDER];
     lastSearchProviderId = SEARCH_PROVIDERS[id] ? id : DEFAULT_SEARCH_PROVIDER;
     if (elements.settingTavilyApiKey) {
-        elements.settingTavilyApiKey.value = state.settings['searchApiKey_' + id] || '';
-        elements.settingTavilyApiKey.placeholder = def.keyHint || '';
+        const name = 'searchApiKey_' + id;
+        elements.settingTavilyApiKey.value = '';
+        delete elements.settingTavilyApiKey.dataset.secretDirty;
+        elements.settingTavilyApiKey.dataset.secretRef = 'setting:' + name;
+        elements.settingTavilyApiKey.dataset.secretHint = def.keyHint || '';
+        elements.settingTavilyApiKey.placeholder = secretInputPlaceholder(settingSecretConfigured(name), def.keyHint || '');
     }
     if (elements.searchKeyLabel) elements.searchKeyLabel.textContent = def.label + ' API Key';
     if (elements.searchKeyHint) {
@@ -344,9 +356,9 @@ function updateCustomAuthRow() {
 function updateTavilyHint() {
     if (!elements.tavilyHint) return;
     const enabled = elements.settingTavilyEnabled ? elements.settingTavilyEnabled.checked : false;
-    // Key 判据看当前服务商那一格（state），不能看输入框——输入框切服务商时会被重填。
+    // Key 判据看当前服务商那一格的存在表，不看输入框，也不读 Key 原文。
     const id = elements.settingSearchProvider?.value || DEFAULT_SEARCH_PROVIDER;
-    const hasKey = Boolean(String(state.settings['searchApiKey_' + id] || '').trim());
+    const hasKey = settingSecretConfigured('searchApiKey_' + id);
     let text;
     if (!enabled) text = '关着的时候 AI 看不到这个能力，也不会发起任何搜索请求。';
     else if (!hasKey) text = '已打开，但还没填 Key —— 现在 AI 仍然搜不了，填上之后立刻可用。';
@@ -361,7 +373,8 @@ async function testTavilyConnection() {
         const id = elements.settingSearchProvider?.value || DEFAULT_SEARCH_PROVIDER;
         const def = SEARCH_PROVIDERS[id] || SEARCH_PROVIDERS[DEFAULT_SEARCH_PROVIDER];
         const key = String(document.getElementById('settingTavilyApiKey')?.value || '').trim();
-        if (!key) {
+        // 输入框不回填已保存的 Key：空框 + 已保存 = 用 keyRef 测，不算“没填”。
+        if (!key && !settingSecretConfigured('searchApiKey_' + id)) {
             showCustomAlert('请先填写 ' + def.label + ' 的 API Key。', '还没填 Key');
             return;
         }
@@ -378,7 +391,7 @@ async function testTavilyConnection() {
         try {
             result = await postProviderProxy('search', {
                 provider: id,
-                ...providerKeyPayload('setting:searchApiKey_' + id, key, true),
+                ...providerKeyPayload('setting:searchApiKey_' + id, key, secretInputDirty(document.getElementById('settingTavilyApiKey'))),
                 query: '连接测试',
                 maxResults: 1,
                 depth: 'basic',

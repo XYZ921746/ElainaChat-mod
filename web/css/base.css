@@ -257,6 +257,10 @@
         .modal-input:focus, .modal-textarea:focus {
             background: rgba(255, 255, 255, 0.8);
                     }
+        /* 密钥输入框用 text + CSS 掩码，不用 password：Chrome 的密码管理器会把 password
+           字段的值当站点密码保存，旁边最近的文本框还会被当成用户名（API Key 就这样进了
+           浏览器密码库并随账号同步）。-webkit-text-security 只影响显示，选中/复制仍是原值。 */
+        .secret-input { -webkit-text-security: disc; }
         /* 多行输入（MCP 配置这类 JSON）：等宽字体 + 固定高度 + 内部滚动，高度基准 rows=8。 */
         textarea.modal-input.is-multiline {
             font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
@@ -3889,5 +3893,101 @@ box-sizing: border-box;}
             margin-top: 10px;
             font-size: 12px;
             line-height: 1.6;
+            color: var(--rd-text-3);
+        }
+
+        /* 锁屏要在首帧门还没放行时就可见：门把 body 下一切都藏起来，锁屏是唯一的例外。
+           这样锁屏期间应用骨架一直藏着，解锁后 init 继续建首屏再统一揭示，不会先闪一下空壳。 */
+        html[data-ui-boot] .elaina-unlock-layer,
+        html[data-ui-boot] .elaina-unlock-layer * { visibility: visible !important; }
+
+        /* 手机端启动锁屏（unlock.js）。层级要压过所有弹窗与 Live2D 通话层：
+           它出现时应用还没建首屏，任何盖住它的东西都等于让用户看见半成品界面。 */
+        .elaina-unlock-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 100100;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: calc(20px + var(--safe-top)) 20px calc(20px + var(--safe-bottom));
+            background: var(--rd-body-bg, var(--pixso-canvas));
+        }
+        .elaina-unlock-card {
+            width: 100%;
+            max-width: 360px;
+            padding: 28px 24px 22px;
+            border-radius: 24px;
+            background: var(--rd-surface, var(--pixso-surface));
+            border: 1px solid var(--rd-border, var(--pixso-line));
+            box-shadow: var(--rd-shadow-2, var(--pixso-shadow));
+            text-align: center;
+        }
+        .elaina-unlock-icon {
+            width: 46px;
+            height: 46px;
+            margin: 0 auto 14px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 22px;
+            background: var(--rd-accent-soft);
+        }
+        .elaina-unlock-title {
+            margin: 0 0 6px;
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--rd-text);
+        }
+        .elaina-unlock-sub {
+            margin: 0 0 18px;
+            font-size: 12px;
+            line-height: 1.7;
+            color: var(--rd-text-3);
+        }
+        .elaina-unlock-input {
+            width: 100%;
+            padding: 12px 14px;
+            border-radius: 13px;
+            outline: none;
+            font-family: inherit;
+            color: var(--rd-text);
+            background: var(--rd-surface-2, var(--pixso-panel));
+            border: 1px solid var(--rd-border, var(--pixso-line));
+            /* 16px 起：更小的字号会让安卓在聚焦输入框时把整页放大，且不会自动缩回。 */
+            font-size: 16px;
+            -webkit-appearance: none;
+            appearance: none;
+        }
+        .elaina-unlock-input::placeholder { color: var(--rd-text-3); }
+        .elaina-unlock-input:focus { border-color: var(--rd-accent-border); box-shadow: 0 0 0 3px var(--rd-accent-soft); }
+        .elaina-unlock-btn {
+            width: 100%;
+            margin-top: 12px;
+            padding: 12px;
+            border: none;
+            border-radius: 999px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 15px;
+            font-weight: 600;
+            color: var(--rd-accent-contrast, #fff9ec);
+            background: var(--rd-accent);
+            transition: opacity var(--motion-fast) var(--ease-out-soft);
+        }
+        .elaina-unlock-btn:active { transform: translateY(1px); }
+        .elaina-unlock-btn:disabled { opacity: .6; cursor: default; }
+        .elaina-unlock-err {
+            min-height: 18px;
+            margin: 10px 0 0;
+            font-size: 12px;
+            line-height: 1.5;
+            color: var(--rd-danger);
+        }
+        .elaina-unlock-forgot {
+            margin: 14px 0 0;
+            font-size: 11px;
+            line-height: 1.65;
             color: var(--rd-text-3);
         }

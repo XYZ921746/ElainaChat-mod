@@ -340,6 +340,7 @@
         var LEGACY = 'store.json';
         var DIR = 'DATA';
         var SETTINGS_KEY = 'elaina_open_settings';
+        var SECRETS_KEY = 'elainachat_open_api_secrets';
 
         function fs() {
             return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem) || null;
@@ -422,13 +423,24 @@
             return Promise.resolve(tryNext(0));
         }
 
+        /** 缓存只做服务未就绪时的界面兜底：密钥由 Keystore 保管，缓存再写一份明文
+            等于把 Keystore 加密绕过去；内存里保留（启动回填还要用），只从落盘副本剔除。 */
+        function stripSecretsForCache(data) {
+            if (!data || !Object.prototype.hasOwnProperty.call(data, SECRETS_KEY)) return data;
+            var out = {};
+            for (var k in data) {
+                if (Object.prototype.hasOwnProperty.call(data, k) && k !== SECRETS_KEY) out[k] = data[k];
+            }
+            return out;
+        }
+
         function writeCacheData(data) {
             var F = fs();
             if (!F) return;
             try {
                 F.writeFile({
                     path: CACHE, directory: DIR, encoding: 'utf8',
-                    data: JSON.stringify(stripVoiceSample(data) || {}),
+                    data: JSON.stringify(stripSecretsForCache(stripVoiceSample(data)) || {}),
                 }).catch(function () { /* 缓存失败不影响服务端权威数据 */ });
             } catch (e) { /* 缓存失败不影响服务端权威数据 */ }
         }
@@ -617,17 +629,18 @@
     function flush() {
         flushTimer = null;
         // 写闸门未解除时扣留：补丁留在 pending，markLoaded 后再发；关页时落暂存（见 pagehide）。
-        if (!everLoaded) return;
+        if (!everLoaded) return saveChain;
         var keys = Object.keys(pending);
-        if (!keys.length) return;
+        if (!keys.length) return saveChain;
         var patch = pending;
         pending = Object.create(null);
         if (unloading) {
             try { backend.save(patch); } catch (e) { /* 持久化失败不影响使用 */ }
-            return;
+            return saveChain;
         }
         saveChain = saveChain.then(function () { return backend.save(patch); })
             .catch(function () { /* 持久化失败不影响使用 */ });
+        return saveChain;
     }
 
     function queue(key, value) {
@@ -911,7 +924,11 @@
         与服务端 internal/store/conversations.go 的 mergeConversation 同口径 ——
         两边各追加过消息时，本地没提交的那几条必须留下。 */
     function mergeConversationMessages(local, remote) {
-        var localNewer = String(local.updatedAt || '') >= String(remote.updatedAt || '');
+        // 按解析后的时刻比，不比字符串：ISO8601 的字符串序只在「同为 UTC 且小数位一致」时
+        // 才等于时间序，带时区偏移的时间戳会被判反（服务端同口径，见 conversations.go）。
+        var localMs = Date.parse(local.updatedAt || '') || 0;
+        var remoteMs = Date.parse(remote.updatedAt || '') || 0;
+        var localNewer = localMs >= remoteMs;
         var base = localNewer ? remote : local;
         var winner = localNewer ? local : remote;
         var out = {};

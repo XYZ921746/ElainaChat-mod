@@ -247,7 +247,7 @@ async function playCachedPcm(record, onStart, onEnd, session) {
 
 async function generateMimoTtsAudio(text, settings = state.settings) {
     const mimoApiKey = String(settings.mimoTtsApiKey || '').trim();
-    if (!mimoApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 MiMo 填好 API Key');
+    if (!mimoApiKey && !providerSecretConfigured(settings.providerId)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 MiMo 填好 API Key');
     const model = String(settings.mimoTtsModel || 'mimo-v2.5-tts').trim() || 'mimo-v2.5-tts';
     // voiceclone 但还没有样本时，先补上软件自带的伊蕾娜日语样本；settings 可能是详情页的**草稿视图**（见 testTtsProviderDraft），补完要同步过去，否则本次请求读到的仍是空样本。
     if (model === 'mimo-v2.5-tts-voiceclone' && !String(settings.mimoTtsCloneSample || '').trim()) {
@@ -319,7 +319,7 @@ async function speakTextMimo(text, onStart, options = {}, cfg = null) {
 // 通用 OpenAI TTS：POST {base}/audio/speech + Bearer，请求体 { model, input, voice, response_format: 'mp3' }，响应是**二进制 mp3**；直接读 arrayBuffer 交给播放器（与 MiniMax 的 { bytes, format } 形状一致）。
 async function generateOpenaiTtsAudio(text, settings = state.settings) {
     const apiKey = String(settings.openaiTtsApiKey || '').trim();
-    if (!apiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 TTS 填好 API Key');
+    if (!apiKey && !providerSecretConfigured(settings.providerId)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 TTS 填好 API Key');
     const result = await postProviderProxyAudio({
         format: 'openai-tts',
         ...ttsKeyPayload(settings, apiKey),
@@ -398,7 +398,7 @@ async function speakTextMinimax(text, onStart, options = {}, cfg = null) {
     const minimaxCfg = cfg || state.settings;
     const minimaxApiKey = String(minimaxCfg.minimaxApiKey || '').trim();
     const voiceId = String(minimaxCfg.minimaxVoice || '').trim();
-    if (!minimaxApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 MiniMax 填好 API Key');
+    if (!minimaxApiKey && !providerSecretConfigured(minimaxCfg.providerId)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家 MiniMax 填好 API Key');
     if (!voiceId) throw new ClientApiError('BAD_REQUEST', '请先在这家 MiniMax 的详情里填自己的克隆音色 ID');
     try {
         session.abortController = new AbortController();
@@ -432,7 +432,7 @@ async function speakTextMinimax(text, onStart, options = {}, cfg = null) {
 async function generateDashscopeTtsAudio(text, settings = state.settings) {
     const dashscopeApiKey = String(settings.dashscopeApiKey || '').trim();
     const voiceId = String(settings.dashscopeTtsVoice || '').trim();
-    if (!dashscopeApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家千问填好 API Key');
+    if (!dashscopeApiKey && !providerSecretConfigured(settings.providerId)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 文字转语音 里给这家千问填好 API Key');
     if (!voiceId) throw new ClientApiError('BAD_REQUEST', '请先在这家千问的详情里填好音色');
     const result = await postProviderProxyAudio({
         format: 'dashscope',

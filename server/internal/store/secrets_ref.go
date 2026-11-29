@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -156,4 +157,206 @@ func secretText(raw any) string {
 		return strings.TrimSpace(text)
 	}
 	return ""
+}
+
+// SecretStatus 返回「哪些 keyRef 当前有可用凭据」，只供页面显示「已保存 / 未配置」。
+// 不回传值：页面没有任何需要读 Key 原文的场景，keyRef 由服务端解析。
+// overlay（APK Keystore 的会话期副本）优先于磁盘：显式清空的墓碑按“没有”处理。
+func (s *Store) SecretStatus(overlay *SecretOverlay) map[string]bool {
+	out := map[string]bool{}
+	if values, ok := s.readStoreFile(); ok {
+		var secrets map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(values[SecretsKey])), &secrets) == nil {
+			for name, raw := range secrets {
+				if name == "chatProviderKeys" {
+					for _, id := range providerKeyIDs(raw) {
+						out["provider:"+id] = true
+					}
+					continue
+				}
+				if secretText(raw) != "" {
+					out["setting:"+name] = true
+				}
+			}
+		}
+	}
+	if overlay != nil {
+		for ref, value := range overlay.Snapshot() {
+			if strings.TrimSpace(value) == "" {
+				delete(out, ref)
+			} else {
+				out[ref] = true
+			}
+		}
+	}
+	return out
+}
+
+// SetSecretRefs 把页面 / 原生层交来的 keyRef 增量写进磁盘密钥表：
+// 非空写入、空值删除，未提及的条目保持原样（与 overlay 的全量 Replace 语义不同）。
+func (s *Store) SetSecretRefs(refs map[string]string) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	values, err := s.loadLocked()
+	if err != nil {
+		return err
+	}
+	var secrets map[string]any
+	if raw := strings.TrimSpace(values[SecretsKey]); raw != "" {
+		if json.Unmarshal([]byte(raw), &secrets) != nil {
+			return errors.New("密钥表不是合法 JSON，拒绝覆盖")
+		}
+	}
+	if secrets == nil {
+		secrets = map[string]any{}
+	}
+	for ref, value := range refs {
+		ref = strings.TrimSpace(ref)
+		value = strings.TrimSpace(value)
+		switch {
+		case strings.HasPrefix(ref, "provider:"):
+			id := strings.TrimSpace(strings.TrimPrefix(ref, "provider:"))
+			if id == "" {
+				continue
+			}
+			setProviderKey(secrets, id, value)
+		case strings.HasPrefix(ref, "setting:"):
+			name := strings.TrimSpace(strings.TrimPrefix(ref, "setting:"))
+			if name == "" || name == "chatProviderKeys" {
+				continue
+			}
+			if value == "" {
+				delete(secrets, name)
+			} else {
+				secrets[name] = value
+			}
+		}
+	}
+	blob, err := marshalCompact(secrets)
+	if err != nil {
+		return err
+	}
+	text := string(blob)
+	s.mu.Lock()
+	s.cache[SecretsKey] = text
+	s.mu.Unlock()
+	return s.saveLocked(false)
+}
+
+// SecretValues 返回整份密钥表（含 overlay），供本机备份导入后写回 Keystore。
+// 只允许本机 / 服务模式调用；普通页面永远不该拿它 —— 正常读取一律走 keyRef 与存在表。
+func (s *Store) SecretValues(overlay *SecretOverlay) map[string]string {
+	out := map[string]string{}
+	if values, ok := s.readStoreFile(); ok {
+		var secrets map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(values[SecretsKey])), &secrets) == nil {
+			for name, raw := range secrets {
+				if name == "chatProviderKeys" {
+					switch value := raw.(type) {
+					case string:
+						out["chatProviderKeys"] = strings.TrimSpace(value)
+					case map[string]any:
+						if blob, err := marshalCompact(value); err == nil {
+							out["chatProviderKeys"] = string(blob)
+						}
+					}
+					continue
+				}
+				if text := secretText(raw); text != "" {
+					out[name] = text
+				}
+			}
+		}
+	}
+	if overlay != nil {
+		providers := map[string]any{}
+		if raw := strings.TrimSpace(out["chatProviderKeys"]); raw != "" {
+			_ = json.Unmarshal([]byte(raw), &providers)
+		}
+		changedProviders := false
+		for ref, value := range overlay.Snapshot() {
+			value = strings.TrimSpace(value)
+			switch {
+			case strings.HasPrefix(ref, "setting:"):
+				name := strings.TrimPrefix(ref, "setting:")
+				if value == "" {
+					delete(out, name)
+				} else {
+					out[name] = value
+				}
+			case strings.HasPrefix(ref, "provider:"):
+				id := strings.TrimPrefix(ref, "provider:")
+				if value == "" {
+					delete(providers, id)
+				} else {
+					providers[id] = value
+				}
+				changedProviders = true
+			}
+		}
+		if changedProviders {
+			if blob, err := marshalCompact(providers); err == nil {
+				out["chatProviderKeys"] = string(blob)
+			}
+		}
+	}
+	return out
+}
+
+// setProviderKey 在 chatProviderKeys 的两种历史形态里写入 / 删除一个提供商的 Key。
+func setProviderKey(secrets map[string]any, id, value string) {
+	raw, exists := secrets["chatProviderKeys"]
+	switch keys := raw.(type) {
+	case string:
+		var parsed map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(keys)), &parsed) != nil || parsed == nil {
+			parsed = map[string]any{}
+		}
+		if value == "" {
+			delete(parsed, id)
+		} else {
+			parsed[id] = value
+		}
+		if blob, err := marshalCompact(parsed); err == nil {
+			secrets["chatProviderKeys"] = string(blob)
+		}
+	case map[string]any:
+		if value == "" {
+			delete(keys, id)
+		} else {
+			keys[id] = value
+		}
+	default:
+		if !exists || value != "" {
+			secrets["chatProviderKeys"] = map[string]any{id: value}
+			if value == "" {
+				secrets["chatProviderKeys"] = map[string]any{}
+			}
+		}
+	}
+}
+
+func providerKeyIDs(raw any) []string {
+	out := []string{}
+	switch value := raw.(type) {
+	case string:
+		var keys map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(value)), &keys) == nil {
+			for id, key := range keys {
+				if secretText(key) != "" {
+					out = append(out, id)
+				}
+			}
+		}
+	case map[string]any:
+		for id, key := range value {
+			if secretText(key) != "" {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }

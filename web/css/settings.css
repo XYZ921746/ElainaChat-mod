@@ -2220,7 +2220,7 @@ html.rd #settingsOverlay #settingsContent .chat-provider-card .cpc-grid .is-full
     html.rd #settingsOverlay #settingsContent .model-provider-head { flex-wrap: wrap; }
 }
 
-/* 模型分两段：已配置在上、可选在下；一行一个模型，加入/移除只搬位置，不在同一串 chip 里又勾又取消。 */
+/* 模型分两段：已配置在上、可选在下；候选模型加入/移除只改两段归属，不在同一串 chip 里又勾又取消。 */
 html.rd #settingsOverlay #settingsContent .cpc-models { margin-top: 18px; }
 html.rd #settingsOverlay #settingsContent .cpc-models-head { margin-bottom: 8px; }
 html.rd #settingsOverlay #settingsContent .cpc-models-title { display: block; color: var(--rd-text); font-size: 12px; font-weight: 600; }
@@ -2274,8 +2274,7 @@ html.rd #settingsOverlay #settingsContent .cpc-available-name {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-html.rd #settingsOverlay #settingsContent .cpc-enable-model,
-html.rd #settingsOverlay #settingsContent .cpc-forget-model {
+html.rd #settingsOverlay #settingsContent .cpc-enable-model {
     flex: none;
     display: grid;
     place-items: center;
@@ -2292,8 +2291,6 @@ html.rd #settingsOverlay #settingsContent .cpc-forget-model {
     cursor: pointer;
 }
 html.rd #settingsOverlay #settingsContent .cpc-enable-model:hover { border-color: var(--rd-accent-border); background: var(--rd-accent-soft); }
-html.rd #settingsOverlay #settingsContent .cpc-forget-model { color: var(--rd-text-3); font-size: 11px; }
-html.rd #settingsOverlay #settingsContent .cpc-forget-model:hover { border-color: var(--rd-danger); color: var(--rd-danger); }
 html.rd #settingsOverlay #settingsContent .cpc-danger-zone { margin-top: 18px; padding-top: 12px; border-top: 1px dashed var(--rd-border); }
 html.rd #settingsOverlay #settingsContent .cpc-danger-zone .cpc-delete { color: var(--rd-danger) !important; }
 

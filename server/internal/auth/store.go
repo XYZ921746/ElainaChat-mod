@@ -212,6 +212,19 @@ func (s *Store) SetPasswordInMemory(next string) error {
 	return nil
 }
 
+// ClearPassword 回到「尚未设置访问密码」状态：内存记录重置为默认，磁盘上的哈希文件删除，
+// 并吊销全部会话（清密码后不该还有旧 token 有效）。
+// 持久形态的 password 字段由调用方从 config.json 删掉 —— 这里只负责内存与哈希文件。
+func (s *Store) ClearPassword() error {
+	for _, path := range []string{s.authPath, s.legacyPath} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	s.adoptAuthRecord(&Auth{IsDefault: true, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	return s.ClearSessions()
+}
+
 // ClearSessions 让所有已签发凭据失效：改密码的语义就是让所有已登录设备重新登录。
 // 实现是递增吊销代数，不是清一张表——token 是自包含的，服务端没有表可清。
 func (s *Store) ClearSessions() error {

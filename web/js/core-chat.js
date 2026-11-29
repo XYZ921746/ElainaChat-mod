@@ -259,8 +259,50 @@ function memoryChatSettings() {
     return chatProviderToSettings(chatProviderById(pair.providerId), pair.model);
 }
 
-// 全部 5 类提供商（对话 / 语音转文字 / 文字转语音 / 嵌入 / 重排序）的 Key 读写统一走这两个助手：
-// 密钥都存 chatProviderKeys 一个通道（API_SECRET_NAMES 与安卓白名单同名），UI 与请求层不许各自直摸。
+// 页面不持有已保存的 Key 原文：只存「哪些 keyRef 有凭据」的存在表（/api/secrets/status）。
+// 只有用户本次会话刚输入、还没提交的草稿才留在 state（明文只存在于用户刚输入的这一小段）。
+const secretPresenceRefs = new Set();
+// 存在表没读到（网络 / 服务端异常）时为 true：此时「不知道有没有 Key」。
+// 不能把它当成「没有」——那会让已配置的 TTS / ASR / 嵌入 / 视觉全部误报「请先填 Key」，
+// 用户去重填还会覆盖掉磁盘上本来好好的凭据。不确定时放行，由服务端按 keyRef 给权威结论。
+let secretPresenceUnknown = false;
+function replaceSecretPresence(refs) {
+    secretPresenceRefs.clear();
+    (Array.isArray(refs) ? refs : []).forEach((ref) => {
+        const text = String(ref || '').trim();
+        if (text) secretPresenceRefs.add(text);
+    });
+    secretPresenceUnknown = false;
+}
+/** 存在表读取失败：保留「不确定」而不是空集，门禁据此放行。 */
+function markSecretPresenceUnknown() {
+    secretPresenceRefs.clear();
+    secretPresenceUnknown = true;
+}
+function secretRefPresent(ref) {
+    return secretPresenceRefs.has(String(ref || ''));
+}
+function providerSecretConfigured(id) {
+    return secretPresenceUnknown || secretRefPresent('provider:' + id);
+}
+function settingSecretConfigured(name) {
+    return secretPresenceUnknown || secretPresenceRefs.has('setting:' + name);
+}
+
+function anyProviderSecretConfigured() {
+    if (secretPresenceUnknown) return true;
+    for (const ref of secretPresenceRefs) {
+        if (String(ref).startsWith('provider:')) return true;
+    }
+    return Object.keys(draftProviderSecrets).length > 0;
+}
+
+const draftProviderSecrets = Object.create(null);
+const clearedProviderSecrets = new Set();
+const draftSettingSecrets = Object.create(null);
+const clearedSettingSecrets = new Set();
+
+// 读到的只是本次会话的草稿；已保存的 Key 不在页面里。
 function getProviderSecret(id) {
     const keys = state.settings.chatProviderKeys;
     return (keys && typeof keys === 'object') ? String(keys[id] || '') : '';
@@ -270,9 +312,66 @@ function setProviderSecret(id, key) {
     const s = state.settings;
     if (!s.chatProviderKeys || typeof s.chatProviderKeys !== 'object') s.chatProviderKeys = {};
     const value = String(key || '').trim();
-    if (value) s.chatProviderKeys[id] = value;
-    // 清空时置空而不是 delete：空值要留在快照里发给服务端，服务端才会把已删的 Key 从磁盘表清掉。
-    else s.chatProviderKeys[id] = '';
+    if (value) {
+        draftProviderSecrets[id] = value;
+        clearedProviderSecrets.delete(id);
+        s.chatProviderKeys[id] = value;
+    } else {
+        delete draftProviderSecrets[id];
+        clearedProviderSecrets.add(id);
+        s.chatProviderKeys[id] = '';
+    }
+}
+
+/** 密钥框写回草稿的唯一判据：有输入就覆盖；编辑过且为空才清空；没碰过保持不动。 */
+function commitProviderSecretInput(id, el) {
+    const typed = String(el && el.value || '').trim();
+    if (typed || secretInputDirty(el)) setProviderSecret(id, typed);
+}
+
+function setSettingSecretDraft(name, value) {
+    const text = String(value || '').trim();
+    if (text) {
+        draftSettingSecrets[name] = text;
+        clearedSettingSecrets.delete(name);
+        state.settings[name] = text;
+    } else {
+        delete draftSettingSecrets[name];
+        clearedSettingSecrets.add(name);
+        state.settings[name] = '';
+    }
+}
+
+function commitSettingSecretInput(name, el) {
+    const typed = String(el && el.value || '').trim();
+    if (typed || secretInputDirty(el)) setSettingSecretDraft(name, typed);
+}
+
+/** 密钥框的占位文案：只提示状态，不回显任何字符。 */
+function secretInputPlaceholder(configured, emptyHint) {
+    return configured ? '已保存，留空不修改' : (emptyHint || 'sk-...（只保存在本机）');
+}
+
+/** 用户是否实际编辑过这个密钥框：没碰过的空框表示“保留已保存的 Key”，
+    只有编辑过之后清空才表示“删掉这个 Key”。 */
+function secretInputDirty(el) {
+    return Boolean(el && el.dataset && el.dataset.secretDirty === '1');
+}
+
+/** 保存成功后刷新占位：输入框已清空，只留「已保存 / 未配置」状态。 */
+function refreshSecretInputPlaceholders() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.secret-input[data-secret-ref]').forEach((el) => {
+        const ref = String(el.getAttribute('data-secret-ref') || '');
+        el.placeholder = secretInputPlaceholder(secretRefPresent(ref), el.getAttribute('data-secret-hint') || '');
+    });
+}
+
+/** 旧服务端回退路径用：空框没编辑过就保留原值。 */
+function secretInputNextValue(el, current) {
+    const typed = String(el && el.value || '').trim();
+    if (typed) return typed;
+    return secretInputDirty(el) ? '' : String(current || '');
 }
 
 // 当前会话实际生效的模型名（顶栏胶囊显示用）：无覆盖或对失效返回 ''，由调用方回落默认模型名。

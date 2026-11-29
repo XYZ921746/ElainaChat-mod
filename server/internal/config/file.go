@@ -169,6 +169,31 @@ func SetConfigPassword(path, password string) error {
 	return writeConfigAtomic(path, text)
 }
 
+// ClearConfigPassword 删除配置里的 password 字段（清除访问密码）。
+// 只删这一个字段、保留其余配置：损坏的现有文件必须报错而不是覆盖。
+func ClearConfigPassword(path string) error {
+	configWriteMu.Lock()
+	defer configWriteMu.Unlock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// 配置本来就不存在：没有 password 可清。
+			return writeConfigAtomic(path, []byte("{}\n"))
+		}
+		return err
+	}
+	doc := map[string]any{}
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return fmt.Errorf("%s: JSON 解析失败，拒绝修改 password", path)
+	}
+	delete(doc, "password")
+	text, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeConfigAtomic(path, append(text, '\n'))
+}
+
 // EnsureSample 在配置文件不存在时写一份默认配置：值就是当前生效的默认设置，开发者按需改。
 func EnsureSample(configPath string) error {
 	if _, err := os.Stat(configPath); err == nil {

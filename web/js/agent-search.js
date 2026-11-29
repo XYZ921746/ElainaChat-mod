@@ -75,8 +75,10 @@ function describeSearchFailure(status, detail, def) {
 async function searchOnProvider(id, query, maxResults, depth) {
     const def = SEARCH_PROVIDERS[id];
     if (!def) return { ok: false, text: '未知的搜索服务商：' + id, status: 0, switchable: false };
-    const key = String(state.settings['searchApiKey_' + id] || '').trim();
-    if (!key) {
+    // 已保存的 Key 不在页面里：有草稿就用草稿，没有就看存在表（服务端按 keyRef 取）。
+    const draftKey = String(state.settings['searchApiKey_' + id] || '').trim();
+    const hasSavedKey = settingSecretConfigured('searchApiKey_' + id);
+    if (!draftKey && !hasSavedKey) {
         return {
             ok: false,
             status: 0,
@@ -103,7 +105,7 @@ async function searchOnProvider(id, query, maxResults, depth) {
     try {
         result = await postProviderProxy('search', {
             provider: id,
-            ...providerKeyPayload('setting:searchApiKey_' + id, key),
+            ...providerKeyPayload('setting:searchApiKey_' + id, draftKey, Boolean(draftKey)),
             query,
             maxResults: capped,
             depth,
@@ -154,7 +156,7 @@ async function searchOnProvider(id, query, maxResults, depth) {
 function alternateSearchProviderId(primaryId) {
     for (const id of Object.keys(SEARCH_PROVIDERS)) {
         if (id === primaryId) continue;
-        if (String(state.settings['searchApiKey_' + id] || '').trim()) return id;
+        if (settingSecretConfigured('searchApiKey_' + id)) return id;
     }
     return '';
 }

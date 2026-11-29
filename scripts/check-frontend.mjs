@@ -193,7 +193,9 @@ async function caseMessageRender(c) {
     c.ok(!/window\.marked/.test(ui) && !/<script src="\/vendor\/marked\//.test(html),
         '★ 不再依赖 marked（它一律把输入当 HTML 解析）');
     c.ok(/window\.katex/.test(ui), '使用 katex 做公式渲染');
-    c.ok(/<script src="\/vendor\/katex\/katex\.min\.js">/.test(html), 'index.html 引入 katex');
+    // katex 必须 defer：同步脚本会卡住 HTML 解析到下载完，而公式渲染有纯文本降级。
+    c.ok(/<script defer src="\/vendor\/katex\/katex\.min\.js">/.test(html),
+        '★ index.html 以 defer 引入 katex（同步脚本会卡首屏解析）');
     c.ok(/katex\.min\.css/.test(html), 'index.html 引入 katex 样式');
 
     c.ok(/function esc\(s\)/.test(view) && /replace\(\/&\/g, '&amp;'\)/.test(view),
@@ -412,6 +414,37 @@ async function caseErrorBoundary(c) {
         '★ 插件页按服务端给的码选措辞（D24）');
 }
 
+// 密钥输入框不能用 type=password：Chrome 的密码管理器会把 password 字段的值当站点密码
+// 保存，旁边最近的文本框还会被当成用户名（API Key 会进浏览器密码库并随账号同步）。
+// 真正的访问密码字段（authNewPwd / authNewPwd2）仍用 password —— 让浏览器保存它属于正常需求。
+async function caseSecretInputs(c) {
+    const files = [HTML_FILE, ...readdirSync(JS_DIR).filter((n) => n.endsWith('.js')).map((n) => path.join(JS_DIR, n))];
+    const passwordIds = [];
+    const tags = [];
+    for (const file of files) {
+        const text = readFileSync(file, 'utf8');
+        for (const m of text.matchAll(/<input\b[^>]*>/g)) {
+            const tag = m[0];
+            tags.push(tag);
+            if (!/\btype\s*=\s*["']password["']/.test(tag)) continue;
+            passwordIds.push((tag.match(/\bid\s*=\s*["']([^"']+)["']/) || [])[1] || '(无 id)');
+        }
+    }
+    // 访问密码字段（设置 / 修改 / 清除 / 局域网接收 / 手机启动解锁）用 password 是正常的：
+    // 它们本来就是让浏览器记住的登录密码。除这些之外的 password 字段一律违规 —— API Key 不能这么存。
+    const ACCESS_PASSWORD_IDS = new Set([
+        'authNewPwd', 'authNewPwd2', 'authClearPwd', 'lanReceivePwd', 'elainaUnlockPwd',
+    ]);
+    c.ok(passwordIds.every((id) => ACCESS_PASSWORD_IDS.has(id)),
+        '只有访问密码字段用 type=password（密钥字段用 text + CSS 掩码）',
+        passwordIds.join(', '));
+    c.ok(tags.some((tag) => /\bclass\s*=\s*["'][^"']*\bsecret-input\b/.test(tag)),
+        '密钥输入框带 secret-input 掩码类');
+    const css = readFileSync(path.join(ROOT, 'web', 'css', 'base.css'), 'utf8');
+    c.ok(/\.secret-input\s*\{[^}]*-webkit-text-security\s*:\s*disc/.test(css),
+        'secret-input 有 -webkit-text-security: disc 掩码');
+}
+
 await runChecks({
     title: '前端结构（DOM 引用 / 内联脚本 / Store 键 / 消息渲染）',
     usage: 'node scripts/check-frontend.mjs',
@@ -424,6 +457,7 @@ await runChecks({
         { name: '检查工具自身（源码抽取）', fn: caseCheckSourceTools },
         { name: 'CSS 分层（基础层不得被覆盖层压掉）', fn: caseCssLayers },
         { name: '前后端错误边界（D24）', fn: caseErrorBoundary },
+        { name: '密钥输入框掩码', fn: caseSecretInputs },
     ],
 });
 

@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -378,9 +380,11 @@ func TestMergeAndSaveWholeArrayDeletesByTombstone(t *testing.T) {
 	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &both}); err != nil {
 		t.Fatal(err)
 	}
-	// 只提交 keep，同时给 gone 一条墓碑
+	// 只提交 keep，同时给 gone 一条墓碑。
+	// 时间戳必须相对「现在」：墓碑有 30 天 TTL（过期即清，否则会永久挡住备份恢复），
+	// 写死一个绝对日期会让这条用例随着日历推移自己失效。
 	onlyKeep := JSONArray(t, `{"id":"keep","messages":[]}`)
-	tomb := `{"gone": 1767225600000}`
+	tomb := fmt.Sprintf(`{"gone": %d}`, time.Now().Add(-time.Hour).UnixMilli())
 	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &onlyKeep, ConvTombstoneKey: &tomb}); err != nil {
 		t.Fatal(err)
 	}
@@ -429,4 +433,161 @@ func StringField(item map[string]any, key string) string {
 		return v
 	}
 	return ""
+}
+
+// updatedAt 必须按解析后的时刻比，不能比字符串。
+// ISO8601 的字符串序只在「同为 UTC 且小数位一致」时才等于时间序：
+// 2026-11-27T09:00:00+08:00（=01:00Z）字符串更大，但实际早于 2026-11-27T02:00:00Z。
+// 按字符串比会让服务端的旧值盖掉客户端的新编辑 —— 用户表现为「改了标题又被改回去」。
+func TestMergeConversationComparesUpdatedAtAsTime(t *testing.T) {
+	server := parseConvFieldsForTest(t, `{"id":"conv-x","title":"旧标题","updatedAt":"2026-11-27T09:00:00+08:00"}`)
+	incoming := parseConvFieldsForTest(t, `{"id":"conv-x","title":"新标题","updatedAt":"2026-11-27T02:00:00Z"}`)
+	merged := mergeConversation(server, incoming)
+	if got := jsonStringValue(merged["title"]); got != "新标题" {
+		t.Fatalf("应保留更晚的那份（客户端 02:00Z 晚于服务端 01:00Z），实际 %q", got)
+	}
+
+	// 反方向：服务端更晚时不能被旧提交盖回去。
+	server2 := parseConvFieldsForTest(t, `{"id":"conv-y","title":"服务端新","updatedAt":"2026-11-27T02:00:00Z"}`)
+	incoming2 := parseConvFieldsForTest(t, `{"id":"conv-y","title":"客户端旧","updatedAt":"2026-11-27T09:00:00+08:00"}`)
+	merged2 := mergeConversation(server2, incoming2)
+	if got := jsonStringValue(merged2["title"]); got != "服务端新" {
+		t.Fatalf("服务端更晚时应保留服务端值，实际 %q", got)
+	}
+}
+
+// parseConvFieldsForTest 把一条会话 JSON 解成字段表（测试专用）。
+func parseConvFieldsForTest(t *testing.T, raw string) map[string]json.RawMessage {
+	t.Helper()
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatalf("用例夹具不是合法 JSON 对象：%v", err)
+	}
+	return fields
+}
+
+// 显式删除必须落墓碑：否则一台离线设备（或旧客户端整表写）的下一次提交会把它复活
+// ——「删除只在本机生效」是用户最难理解、也最容易丢数据的一类故障。
+func TestExplicitDeleteRecordsTombstone(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	base := `{"id":"conv-del","title":"要删的","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}`
+	if _, err := s.MergeConversations(ConversationChange{Upserts: []json.RawMessage{json.RawMessage(base)}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 用户点删除：只发 deletes，不带墓碑键。
+	if _, err := s.MergeConversations(ConversationChange{Deletes: []string{"conv-del"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 墓碑必须已经落盘（不是只在内存里）：换一个 Store 实例读同一目录。
+	reopened := New(s.dataDir, nil)
+	got, err := reopened.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !containsStr([]string{got[ConvTombstoneKey]}, "") {
+		// 仅为可读性：下面才是真断言
+	}
+	var tombs map[string]int64
+	if err := json.Unmarshal([]byte(got[ConvTombstoneKey]), &tombs); err != nil {
+		t.Fatalf("墓碑键应是 JSON 对象：%q", got[ConvTombstoneKey])
+	}
+	if _, ok := tombs["conv-del"]; !ok {
+		t.Fatalf("显式删除应留下墓碑，实际 %v", tombs)
+	}
+
+	// 另一台设备拿旧副本整表写：不得复活。
+	whole := `[{"id":"conv-del","title":"旧副本","updatedAt":"2026-01-01T00:00:00.000Z","messages":[]}]`
+	if _, err := reopened.MergeAndSave(map[string]*string{ConversationKey: &whole}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := reopened.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(after[ConversationKey], "conv-del") {
+		t.Fatalf("已删会话被旧副本整表写复活了：%s", after[ConversationKey])
+	}
+}
+
+// 墓碑 TTL：过期墓碑被清掉，不再永久挡住「从备份恢复一条很久以前删掉的会话」。
+// 30 天与前端 CONV_TOMBSTONE_TTL_MS 同量级，够覆盖任何设备的离线期。
+func TestTombstoneTTLPrunesExpired(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	fresh := time.Now().Add(-time.Hour).UnixMilli()
+	stale := time.Now().Add(-40 * 24 * time.Hour).UnixMilli()
+	both := fmt.Sprintf(`{"fresh": %d, "stale": %d}`, fresh, stale)
+	if _, err := s.MergeAndSave(map[string]*string{ConvTombstoneKey: &both}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tombs map[string]int64
+	if err := json.Unmarshal([]byte(got[ConvTombstoneKey]), &tombs); err != nil {
+		t.Fatalf("墓碑键应是 JSON 对象：%q", got[ConvTombstoneKey])
+	}
+	if _, ok := tombs["fresh"]; !ok {
+		t.Errorf("30 天内的墓碑应保留：%v", tombs)
+	}
+	if _, ok := tombs["stale"]; ok {
+		t.Errorf("超过 30 天的墓碑应清掉（否则永久挡住备份恢复）：%v", tombs)
+	}
+}
+
+// 两台设备各记各的墓碑：整键覆盖会让一方的写入抹掉另一方刚记下的，
+// 后果正是「删掉的对话又回来」。按 id 取并集。
+func TestTombstoneKeyMergesAcrossDevices(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	a := fmt.Sprintf(`{"conv-a": %d}`, time.Now().Add(-time.Hour).UnixMilli())
+	b := fmt.Sprintf(`{"conv-b": %d}`, time.Now().Add(-2*time.Hour).UnixMilli())
+	if _, err := s.MergeAndSave(map[string]*string{ConvTombstoneKey: &a}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MergeAndSave(map[string]*string{ConvTombstoneKey: &b}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tombs map[string]int64
+	if err := json.Unmarshal([]byte(got[ConvTombstoneKey]), &tombs); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tombs["conv-a"]; !ok {
+		t.Errorf("先记的墓碑不该被后一次整键覆盖抹掉：%v", tombs)
+	}
+	if _, ok := tombs["conv-b"]; !ok {
+		t.Errorf("后记的墓碑应写入：%v", tombs)
+	}
+}
+
+// 客户端时钟比服务端快时，会话的 updatedAt 落在「未来」。
+// 墓碑若用服务端 time.Now() 记，就比被删条目旧 —— 挡不住另一台设备的旧副本（删掉的对话自己回来）。
+// 用户是在看到那个状态之后才删的，所以墓碑取 max(now, 条目 updatedAt) 总是正确的。
+func TestTombstoneSurvivesClockSkew(t *testing.T) {
+	s := New(t.TempDir(), nil)
+	future := time.Now().Add(10 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z")
+	conv := fmt.Sprintf(`{"id":"conv-skew","title":"x","updatedAt":%q,"messages":[]}`, future)
+	if _, err := s.MergeConversations(ConversationChange{Upserts: []json.RawMessage{json.RawMessage(conv)}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MergeConversations(ConversationChange{Deletes: []string{"conv-skew"}}); err != nil {
+		t.Fatal(err)
+	}
+	// 另一台设备拿旧副本整表写：不能复活。
+	whole := "[" + conv + "]"
+	if _, err := s.MergeAndSave(map[string]*string{ConversationKey: &whole}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got[ConversationKey], "conv-skew") {
+		t.Fatalf("时钟偏移下删除被旧副本复活了：%s", got[ConversationKey])
+	}
 }

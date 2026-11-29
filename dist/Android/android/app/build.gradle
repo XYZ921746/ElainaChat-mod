@@ -39,9 +39,9 @@ android {
         // 否则"装没装上"从系统设置与界面都看不出来。
         // versionCode 只增不减：回退会让已安装高 versionCode 的设备无法覆盖安装
         // （Android 只认 versionCode 单调递增）。
-        // 当前对应关系：versionCode 28 ↔ versionName 2.2.1。
-        versionCode 28
-        versionName "2.2.1"
+        // 当前对应关系：versionCode 29 ↔ versionName 2.2.2。
+        versionCode 29
+        versionName "2.2.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

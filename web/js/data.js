@@ -66,6 +66,10 @@ function migrateEmbeddedLegacySecrets(parsed) {
     let stored = {};
     try { stored = JSON.parse(Store.getItem('elainachat_open_api_secrets') || '{}') || {}; } catch (e) { stored = {}; }
     if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {};
+    // 更早的单键 Tavily Key 先映射到按服务商分开的名字，否则下面的循环不认识它。
+    if (parsed.tavilyApiKey && !parsed.searchApiKey_tavily) {
+        parsed.searchApiKey_tavily = parsed.tavilyApiKey;
+    }
     let changed = false;
     for (const name of names) {
         if (name === 'chatProviderKeys') continue;

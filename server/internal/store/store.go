@@ -33,8 +33,8 @@ const (
 	// ConvTombstoneKey 是会话删除墓碑（{id: 毫秒}）：合并语义下「不在本次提交里」不再表示删除，
 	// 删除必须显式留痕，否则别的设备下次同步会把删掉的会话带回来。
 	ConvTombstoneKey = "elaina_open_conv_tombstones"
-	MemoryKey           = "elaina_open_memory_core"
-	SettingsKey         = "elaina_open_settings"
+	MemoryKey        = "elaina_open_memory_core"
+	SettingsKey      = "elaina_open_settings"
 
 	maxKeyChars = 120
 	maxValue    = 8 * 1024 * 1024
@@ -75,6 +75,9 @@ type Store struct {
 	convDir   string
 	memoryDir string
 	voiceDir  string
+	// secretsFile 是加密密钥表的落盘位置（见 secrets_cipher.go）。
+	// 只用于启动时一次性回迁：读出明文写进 store.json 后即删除，平时不参与读写。
+	secretsFile string
 
 	cache      map[string]string
 	cacheStamp string
@@ -102,6 +105,7 @@ func New(dataDir string, log *logx.Logger) *Store {
 		dataDir:        dataDir,
 		mainDir:        main,
 		storeFile:      filepath.Join(main, "store.json"),
+		secretsFile:    filepath.Join(main, secretsCipherFile),
 		charsDir:       filepath.Join(main, charactersDir),
 		convDir:        filepath.Join(dataDir, conversations),
 		memoryDir:      filepath.Join(main, memoryDirName),
@@ -293,6 +297,14 @@ func (s *Store) MergeAndSave(patch map[string]*string) (int, error) {
 			delete(s.cache, key)
 			continue
 		}
+		// 墓碑表按 id 取并集，不做整键覆盖：它是多端共享的「删除凭据」，
+		// 整键覆盖会让一台设备的写入抹掉另一台刚记下的墓碑 ——
+		// 后果正是这套机制要防的「删掉的对话又回来」。
+		if key == ConvTombstoneKey {
+			merged := mergeConversationTombstoneJSON(s.cache[key], *value)
+			s.cache[key] = merged
+			continue
+		}
 		s.cache[key] = normalizeCollectionValue(key, *value)
 	}
 	keys := len(patch)
@@ -340,15 +352,48 @@ func (s *Store) MergeConversations(change ConversationChange) (ConversationMerge
 	}
 	s.mu.Unlock()
 
+	// 只有「这次真的删掉了一条存在的会话」才记墓碑：
+	// 冗余的删除（远端已删、本机差集又算出来一次）若也刷新墓碑时间戳，
+	// 会把一条早就删掉的会话的墓碑推到「现在」，之后从备份恢复它就再也进不来。
+	presentAt := make(map[string]int64, len(existing))
+	for _, entry := range existing {
+		presentAt[entry.id] = entry.updatedAt
+	}
+	deletedAt := make(map[string]int64, len(change.Deletes))
+	now := time.Now().UnixMilli()
+	for _, id := range change.Deletes {
+		entryAt, exists := presentAt[id]
+		if !exists {
+			continue
+		}
+		// 墓碑时刻必须「不早于被删条目」：客户端时钟可能比服务端快，条目 updatedAt 落在
+		// 未来（实测：快 10 分钟的机器上，用 time.Now() 记的墓碑比条目旧，挡不住旧副本
+		// 复活 → 删掉的对话自己回来）。用户是在看到那个状态之后才删的，
+		// 所以墓碑取 max(now, 条目时刻) 总是正确的。
+		at := now
+		if entryAt > at {
+			at = entryAt
+		}
+		deletedAt[id] = at
+	}
+
 	_, result := mergeConversations(existing, change)
-	if !result.Changed {
+
+	// 显式删除必须同时落墓碑：它是「别的设备还拿着旧副本」时唯一的删除凭据。
+	// 只在本次请求里删掉条目、不留痕的话，一台离线设备的下一次整表写会把它复活
+	// （整表写分不清「删了」与「还没见过」，只能靠墓碑）。
+	tombstonesRecorded := s.recordConversationTombstones(deletedAt)
+
+	if !result.Changed && !tombstonesRecorded {
 		// 没有实质变化就不碰磁盘：同一份内容反复提交（自动保存、重连后的重放）
 		// 不该制造写盘与广播。仍返回 canonical 数组，让调用方对齐本地状态。
 		return result, nil
 	}
 
 	s.mu.Lock()
-	s.cache[ConversationKey] = result.Merged
+	if result.Changed {
+		s.cache[ConversationKey] = result.Merged
+	}
 	s.mu.Unlock()
 
 	// false：会话在内存里已经合并好了，落盘时不要再走整表合并（那是给旧客户端的适配层）。
@@ -359,6 +404,77 @@ func (s *Store) MergeConversations(change ConversationChange) (ConversationMerge
 		return ConversationMergeResult{}, err
 	}
 	return result, nil
+}
+
+// conversationTombstoneTTL 与前端 CONV_TOMBSTONE_TTL_MS 同一量级（30 天）：
+// 够覆盖任何设备的离线期，又不会让墓碑无限期挡住「从备份恢复一条很久以前删掉的会话」。
+const conversationTombstoneTTL = 30 * 24 * time.Hour
+
+// mergeConversationTombstoneJSON 把两份墓碑 JSON 按 id 取并集（同 id 取更晚的时刻），
+// 并顺手清掉过期项。解析不了的输入当空表：墓碑丢了只会让删除弱一点，
+// 而把整键覆盖掉会让「删了又回来」直接复现。
+func mergeConversationTombstoneJSON(existing, incoming string) string {
+	merged := parseConversationTombstones(existing)
+	for id, at := range parseConversationTombstones(incoming) {
+		if prev, ok := merged[id]; !ok || at > prev {
+			merged[id] = at
+		}
+	}
+	now := time.Now().UnixMilli()
+	for id, at := range merged {
+		if now-at > conversationTombstoneTTL.Milliseconds() {
+			delete(merged, id)
+		}
+	}
+	if len(merged) == 0 {
+		return "{}"
+	}
+	encoded, err := json.Marshal(merged)
+	if err != nil {
+		return incoming
+	}
+	return string(encoded)
+}
+
+// recordConversationTombstones 把「此刻用户显式删除的 id」写进墓碑表（毫秒），
+// 返回是否真的有新增。只增不减：旧的墓碑要继续挡住还没同步到的设备。
+// 同一 id 已有更晚的墓碑时保留更晚的那个（删除时刻取最晚一次，避免被更早的覆盖）。
+func (s *Store) recordConversationTombstones(deletedAt map[string]int64) bool {
+	if len(deletedAt) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cache == nil {
+		return false
+	}
+	current := parseConversationTombstones(s.cache[ConvTombstoneKey])
+	now := time.Now().UnixMilli()
+	// 顺手清掉过期墓碑：不清理的话这张表只增不减，且永久挡住备份恢复。
+	for id, prev := range current {
+		if now-prev > conversationTombstoneTTL.Milliseconds() {
+			delete(current, id)
+		}
+	}
+	changed := false
+	for id, at := range deletedAt {
+		if !safeID.MatchString(id) {
+			continue
+		}
+		if prev, exists := current[id]; !exists || at > prev {
+			current[id] = at
+			changed = true
+		}
+	}
+	if !changed {
+		return false
+	}
+	encoded, err := json.Marshal(current)
+	if err != nil {
+		return false
+	}
+	s.cache[ConvTombstoneKey] = string(encoded)
+	return true
 }
 
 func (s *Store) Invalidate() {
@@ -628,6 +744,9 @@ func (s *Store) readStoreFile() (map[string]string, bool) {
 	}
 	return storeKeysFromObject(obj), true
 }
+
+// 密钥表与其它键一起留在 store.json（读取路径不再有加密分支）。
+// 遗留的 secrets.enc 由启动时的 MigrateCipherToPlaintext 一次性读回明文后删除。
 
 // storeKeysFromObject 只收字符串值（与 localStorage 语义一致），键长/值长超限的丢弃。
 func storeKeysFromObject(obj map[string]any) map[string]string {

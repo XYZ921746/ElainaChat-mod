@@ -51,6 +51,30 @@ func (o *SecretOverlay) Lookup(ref string) (string, bool) {
 	return value, ok
 }
 
+// Tombstone 记一条「页面显式清空」的墓碑：覆盖层保留空值，resolver 据此停止磁盘回落。
+// 与 Set(ref, "") 的区别是 Set 空值表示取消覆盖（回落磁盘），这里表示真的删了。
+func (o *SecretOverlay) Tombstone(ref string) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.values[ref] = ""
+}
+
+// Snapshot 返回当前覆盖层（含显式清空的墓碑，值为 ""）。
+// 只给状态查询用：页面只需要知道哪些 ref 有凭据，不需要值本身。
+func (o *SecretOverlay) Snapshot() map[string]string {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	out := make(map[string]string, len(o.values))
+	for ref, value := range o.values {
+		out[ref] = value
+	}
+	return out
+}
+
 // Count 是当前覆盖的条目数（供状态展示与测试）；墓碑不算 —— 它没有凭据。
 func (o *SecretOverlay) Count() int {
 	o.mu.RLock()

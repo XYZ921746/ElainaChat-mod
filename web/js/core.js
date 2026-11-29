@@ -182,18 +182,22 @@ async function callChatAPI(messages, opts = {}, settings = activeChatSettings())
     // 误导成"没填 Key"（实测：卡片上有 Key 仍报「需要填写 Key」）。
     // 本地判定我们有而服务端没有：chatProviderKeys 里有没有已配置的 Key，决定了指引方向。
     const hasInlineKey = String(settings.apiKey || '').trim() !== '';
-    const hasKeyRef = String(settings.providerId || '').trim() !== '';
+    const hasKeyRef = String(settings.providerId || '').trim() !== ''
+        || String(settings.secretKeyRef || '').trim() !== '';
     if (!hasInlineKey && !hasKeyRef) {
-        const anyConfigured = Object.values(state.settings.chatProviderKeys || {})
-            .some((v) => String(v || '').trim() !== '');
+        const anyConfigured = anyProviderSecretConfigured();
         throw new ClientApiError(anyConfigured ? 'DEFAULT_MODEL_NOT_SET' : 'NO_CHAT_PROVIDER',
             anyConfigured
                 ? '已配置的模型还没有被设为默认：到 设置 → 模型 → 总览 的「当前使用」里选择默认对话模型。'
                 : '还没有可用的对话模型：先在 设置 → 模型 里添加提供商并配置 Key，再设为默认。');
     }
-    if (!String(settings.apiKey || '').trim() && String(settings.dashscopeApiKey || '').trim()
-        && /dashscope\.aliyuncs\.com/i.test(String(settings.baseUrl || ''))) {
-        settings = Object.assign({}, settings, { apiKey: settings.dashscopeApiKey });
+    if (!String(settings.apiKey || '').trim() && /dashscope\.aliyuncs\.com/i.test(String(settings.baseUrl || ''))) {
+        // 老平铺配置把 Key 放在 dashscopeApiKey：新模式只按 setting keyRef 取，不再读原文。
+        if (secretKeylessMode && settingSecretConfigured('dashscopeApiKey')) {
+            settings = Object.assign({}, settings, { secretKeyRef: 'setting:dashscopeApiKey' });
+        } else if (!secretKeylessMode && String(settings.dashscopeApiKey || '').trim()) {
+            settings = Object.assign({}, settings, { apiKey: settings.dashscopeApiKey });
+        }
     }
     const normalized = mergeLeadingSystemMessages(messages);
     if (opts.replyInfo) {
@@ -227,7 +231,7 @@ async function callChatAPI(messages, opts = {}, settings = activeChatSettings())
         ...(resolvedOpts.topP !== undefined && { topP: resolvedOpts.topP }),
         ...(Array.isArray(resolvedOpts.tools) && resolvedOpts.tools.length ? { tools: resolvedOpts.tools } : {}),
         ...(typeof providerKeyPayload === 'function'
-            ? providerKeyPayload(settings.providerId ? 'provider:' + settings.providerId : '', settings.apiKey,
+            ? providerKeyPayload(settings.providerId ? 'provider:' + settings.providerId : String(settings.secretKeyRef || ''), settings.apiKey,
                 // 连接测试的草稿 Key 还没落进密钥表，也不该等它落盘：带 forceInline 让 Key 随本次请求体直发。
                 // 正常对话路径不带 forceInline —— Web 端的 Key 只走 keyRef，请求体不出现明文。
                 settings.forceInlineKey === true)

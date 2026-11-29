@@ -94,24 +94,10 @@ func (s *Server) handleStoreGet(w http.ResponseWriter, r *http.Request) {
 	if s.memory != nil {
 		delete(data, store.MemoryKey)
 	}
-	// 密钥表只发给本机（或手机服务模式 —— 那条路的身份由 serviceToken 证明，不是 RemoteAddr）。
-	// 局域网设备凭一个共享访问密码就能连上来，把全部 API Key 原文交出去等于把计费凭据一起给了；
-	// 密钥的用途是「服务端按 keyRef 取用」，页面没有任何需要读原文的场景（APK 导入后写 Keystore
-	// 是唯一例外，那也在服务模式里）。
-	if !s.isLocalOrService(r) {
-		delete(data, store.SecretsKey)
-	}
+	// 密钥表不下发：页面只需要 /api/secrets/status 的存在表，凭据由服务端按 keyRef 解析。
+	// 局域网设备与页面都不再需要 Key 原文；写入口走 /api/secrets/set（桌面端落盘）。
+	delete(data, store.SecretsKey)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data}, nil)
-}
-
-// isLocalOrService 判断这次请求是否来自「可以看密钥原文」的一方：
-// 本机，或手机服务模式（页面在 https://localhost，RemoteAddr 恒为回环，
-// 真正的身份由 handle 开头的 serviceToken 校验保证）。
-func (s *Server) isLocalOrService(r *http.Request) bool {
-	if s.serviceMode {
-		return true
-	}
-	return isLocal(r)
 }
 
 func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
@@ -121,6 +107,11 @@ func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
 		return
 	}
 	patch, oversized := normalizeStorePatch(body["data"])
+	// 旧前端仍会把整份密钥表塞进 /api/store：转成 keyRef 增量后从 patch 摘掉，不再落明文。
+	if raw, ok := patch[store.SecretsKey]; ok {
+		s.applyLegacySecretsPatch(raw)
+		delete(patch, store.SecretsKey)
+	}
 	// 记忆权威在 SQLite 时，store 键不再是记忆的写入面：旧页面或备份暂存路径写来的
 	// 记忆会在磁盘上造出一份类目副本，下次启动的迁移把它整份盖回库里（回到两份权威）。
 	// 与数据导入的处理一致（见 handleDataImport），这里直接丢弃。

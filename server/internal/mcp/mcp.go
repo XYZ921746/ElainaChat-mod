@@ -132,7 +132,7 @@ func idOf(raw json.RawMessage) (int64, bool) {
 
 func buildInitializeParams(version string) map[string]any {
 	if version == "" {
-		version = "2.2.1"
+		version = "2.2.2"
 	}
 	return map[string]any{
 		"protocolVersion": protocolVersion,

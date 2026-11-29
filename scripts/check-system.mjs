@@ -597,11 +597,220 @@ async function caseBuildOutputsOutside(c) {
 }
 
 const only = process.argv[2];
+
+// D21 正式发布产物必须经 UPX 压缩：两条命令行的档位不一样，而「用错档位」是实测过的坏包来源
+// （安卓 .so 用 --best 或默认档会在 PIE 上产出 checksum error，装上去起不来）。
+// 仓库里没有发布产物（构建产物在仓库外），所以日常检查验「配方对不对」；
+// 发布前用 ELAINA_CHECK_RELEASE=1 打开产物校验（那时产物必须已生成）。
+async function caseReleasePackaging(c) {
+    console.log('\n=== D21 发布产物必须 UPX 压缩 ===');
+    const androidReadme = readFileSync(path.join(ROOT, 'dist', 'Android', 'README.md'), 'utf8');
+    const windowsReadme = readFileSync(path.join(ROOT, 'dist', 'Windows', 'README.md'), 'utf8');
+    const agents = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
+
+    // 安卓侧必须是 --lzma，且必须附 upx -t 校验。
+    c.ok(/upx\s+--lzma/.test(androidReadme),
+        '★ APK 的后端 .so 用 upx --lzma（--best 与默认档在 Android PIE 上产出 checksum error 坏包）');
+    c.ok(/upx\s+-t/.test(androidReadme),
+        '★ APK 侧写了 upx -t 校验（压缩后不校验等于没验）');
+    // 桌面侧必须是 --best。
+    c.ok(/upx\s+--best/.test(windowsReadme),
+        '★ 桌面版 exe 用 upx --best');
+    c.ok(/upx\s+-t/.test(windowsReadme),
+        '★ 桌面侧写了 upx -t 校验');
+    // 规则文本本身要留着这两档差异，否则下一个人会把 --best 套到 .so 上。
+    c.ok(/upx --lzma/.test(agents) && /upx --best/.test(agents),
+        '★ AGENTS.md 记录了「exe --best / so --lzma」的分档');
+    // 反向：文档里不得出现「.so 用 --best」这类写法（会让读者直接踩坑）。
+    c.ok(!/\.so[^\n]{0,80}upx\s+--best/.test(androidReadme + windowsReadme),
+        '文档里没有「.so 用 --best」的写法（那正是坏包成因）');
+
+    if (process.env.ELAINA_CHECK_RELEASE === '1') {
+        console.log('  --- 发布模式：校验实际产物 ---');
+        const candidates = [];
+        const pushIfExists = (rel) => { const p = path.join(ROOT, rel); if (existsSync(p)) candidates.push(p); };
+        pushIfExists(path.join('server', 'bin', 'elaina-server.exe'));
+        pushIfExists(path.join('dist', 'Windows', 'out', 'ElainaChat.exe'));
+        const jniRoot = path.join(ROOT, 'dist', 'Android', 'android', 'app', 'src', 'main', 'jniLibsServer');
+        if (existsSync(jniRoot)) {
+            for (const abi of readdirSync(jniRoot)) {
+                const so = path.join(jniRoot, abi, 'libelaina_server.so');
+                if (existsSync(so)) candidates.push(so);
+            }
+        }
+        c.ok(candidates.length > 0,
+            '发布模式下找到了待校验的后端二进制（产物没生成就跑发布检查，等于没检查）');
+        /** UPX 的标识 "UPX!" 在 PE 头段与 ELF 尾部 stub 里都可能出现，两端各取 64KB 覆盖。 */
+        const isUpxCompressed = (file) => {
+            const buf = readFileSync(file);
+            const head = buf.subarray(0, 65536).toString('latin1');
+            const tail = buf.subarray(Math.max(0, buf.length - 65536)).toString('latin1');
+            return head.includes('UPX!') || tail.includes('UPX!');
+        };
+        for (const file of candidates) {
+            c.ok(isUpxCompressed(file),
+                '★ 产物 ' + path.relative(ROOT, file) + ' 是 UPX 压缩态（发布不带压缩视为未完成）');
+        }
+    } else {
+        c.ok(true, '（日常模式）跳过产物校验；发布前用 ELAINA_CHECK_RELEASE=1 打开');
+    }
+}
+
+// D22 对外发布文本只写用户可见的内容：内部版本序列、本机路径、签名材料位置、仓库管理事务
+// 都不该出现在下载者会读到的地方。开发文档是周期记录，不在判定面内。
+async function casePublicReleaseText(c) {
+    console.log('=== D22 对外发布文本 ===');
+    const files = ['CHANGELOG.md', 'README.md', path.join('dist', 'README.md'),
+        path.join('dist', 'Android', 'README.md'), path.join('dist', 'Windows', 'README.md')];
+    const BS = String.fromCharCode(92);
+
+    /** D:\... 或 D:/...（排除 http://）。按字符扫，避开正则转义层数。 */
+    const hasLocalAbsPath = (line) => {
+        for (let i = 0; i + 2 < line.length; i++) {
+            if (!/[A-Za-z]/.test(line[i]) || line[i + 1] !== ':') continue;
+            const next = line[i + 2];
+            if (next === BS) return true;
+            if (next === '/' && line[i + 3] !== '/') return true;
+        }
+        return false;
+    };
+    /** 签名材料**位置**（文件名前面带路径分隔符）。按 开发文档 §10：只写文件名不算违规，写了位置才算。 */
+    const hasSigningPath = (line) => ['.jks', 'keystore.properties'].some((name) => {
+        const at = line.indexOf(name);
+        if (at <= 0) return false;
+        const prev = line[at - 1];
+        return prev === '/' || prev === BS;
+    });
+    const internalVersion = /内部\s*v?\d+\.\d+\.\d+|随内部|内部版本\s*\d/;
+    const repoChores = /仓库瘦身|脚本撤出|工具链归档|签名材料位置/;
+
+    let scanned = 0;
+    for (const rel of files) {
+        const full = path.join(ROOT, rel);
+        if (!existsSync(full)) continue;
+        scanned++;
+        const text = readFileSync(full, 'utf8');
+        const hits = [];
+        text.split(String.fromCharCode(10)).forEach((line, i) => {
+            if (hasLocalAbsPath(line)) hits.push('本机绝对路径@' + (i + 1));
+            if (internalVersion.test(line)) hits.push('内部版本号@' + (i + 1));
+            if (repoChores.test(line)) hits.push('仓库管理事务@' + (i + 1));
+            if (hasSigningPath(line)) hits.push('签名材料位置@' + (i + 1));
+        });
+        c.ok(hits.length === 0, rel + ' 不含内部版本号 / 本机路径 / 签名材料位置 / 仓库事务', hits.join('、'));
+    }
+    c.ok(scanned >= 4, '至少扫到 4 份对外文本（漏扫等于没检查）', '实际 ' + scanned);
+
+    // 「测试期」只在发布公告里禁：它会让用户面对与己无关的工程细节。
+    const changelog = readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+    c.ok(!/测试期/.test(changelog), 'CHANGELOG 不出现「测试期」字样');
+}
+
+// D9 改行为不得让文档过时：文档里的可数事实（检查脚本数 / 扩展包数 / 插槽数 / 脚本加载数）
+// 必须写成「以某处为准」，不能写死数字。
+// 判定面是对外文档（README + dist 各 README）：开发文档的变更史是周期记录，其中的历史数字
+// 属于「当时的事实」，不在此判定面内（与 D22 对开发记录的处理同口径）。
+async function caseDocCountableFacts(c) {
+    console.log('=== D9 文档不得写死可数事实 ===');
+    const files = ['README.md', path.join('dist', 'README.md'),
+        path.join('dist', 'Android', 'README.md'), path.join('dist', 'Windows', 'README.md')];
+    // 可数事实的四种形态：N 个/项 + 检查|扩展包|插件|插槽|脚本；N 个 JS 脚本
+    const countable = /([0-9]+)\s*(?:个|项)\s*(?:检查|扩展包|插件|插槽|脚本)/;
+    const scriptsCount = /([0-9]+)\s*个\s*(?:JS|js|前端)\s*(?:脚本|文件)/;
+
+    let scanned = 0;
+    for (const rel of files) {
+        const full = path.join(ROOT, rel);
+        if (!existsSync(full)) continue;
+        scanned++;
+        const bad = [];
+        readFileSync(full, 'utf8').split(String.fromCharCode(10)).forEach((line, i) => {
+            const hit = countable.test(line) || scriptsCount.test(line);
+            if (!hit) return;
+            // 同一行里声明了「以某处为准」就合规：数字存在但被明确标注为「以清单为准」。
+            if (/以[^，。]{0,40}为准/.test(line)) return;
+            bad.push((i + 1) + ':' + line.trim().slice(0, 60));
+        });
+        c.ok(bad.length === 0,
+            rel + ' 没有写死的可数事实（改写成「以某处为准」，否则数字必随代码漂移）',
+            bad.join(' | '));
+    }
+    c.ok(scanned >= 3, '至少扫到 3 份对外文档（漏扫等于没检查）', '实际 ' + scanned);
+
+    // 反向：README 若列出了「检查项数 / 扩展包数 / 插槽表 / manifest 字段表 / host API 清单」，
+    // 改动导致其过时时必须同 PR 改 README —— 这条只能靠「清单是否指向权威处」来判定。
+    const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+    c.ok(!/参数与插槽的完整清单见本文件/.test(readme),
+        'README 不声称自己持有完整清单（清单应指向 host-slots.js / 开发文档）');
+}
+
+// D7 / D10 是「本次 diff」规则，只能按改动集判，不能看文件现状：
+//   D7  同一 PR 内 host-slots.js 新增 defineSlot 且 mods.js 的 createHostApi 同步新增成员；
+//   D10 本次 diff 出现 dist/Android/www/ 改动（那是 sync-web 的产物，双份代码必然分叉）。
+// 基线：默认对比 HEAD（即未提交改动）；CI 里可用 ELAINA_DIFF_BASE 指定目标分支。
+// 不是 git 仓库 / git 不可用时整段跳过（环境性），不判红。
+async function caseDiffRules(c) {
+    const { execFileSync } = await import('node:child_process');
+    const base = String(process.env.ELAINA_DIFF_BASE || 'HEAD');
+    const runGit = (args) => {
+        try {
+            return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+        } catch {
+            return null;
+        }
+    };
+
+    console.log('=== D10 front-end 只改 web/，不改 dist/Android/www/ ===');
+    const names = runGit(['diff', '--name-only', base]);
+    const cached = runGit(['diff', '--name-only', '--cached']);
+    if (names === null) {
+        c.ok(true, '（环境性跳过）本机没有可用的 git，D7 / D10 未执行');
+        return;
+    }
+    const changed = `${names}${String.fromCharCode(10)}${cached || ''}`
+        .split(String.fromCharCode(10))
+        .map((x) => x.trim().replace(/\\/g, '/'))
+        .filter(Boolean);
+    const wwwChanges = [...new Set(changed.filter((p) => p.startsWith('dist/Android/www/') || p === 'dist/Android/www'))];
+    c.ok(wwwChanges.length === 0,
+        '★ 本次改动没有碰 dist/Android/www/（D10：前端只改 web/，再用 sync-web 同步）',
+        wwwChanges.slice(0, 5).join('、'));
+
+    console.log('=== D7 新插槽不得顺手加 host API ===');
+    if (names === null) return;
+    const diffText = (pathSpec) => {
+        const out = runGit(['diff', '-U0', base, '--', pathSpec]);
+        const staged = runGit(['diff', '-U0', '--cached', '--', pathSpec]);
+        return `${out || ''}${staged || ''}`;
+    };
+    /** 取 diff 里所有新增行（去掉 `+++` 文件头）。 */
+    const addedLines = (text) => text.split(String.fromCharCode(10))
+        .filter((l) => l.startsWith('+') && !l.startsWith('+++'))
+        .map((l) => l.slice(1));
+
+    const slotAdded = addedLines(diffText('web/js/host-slots.js'))
+        .some((l) => /defineSlot\s*\(/.test(l) && !l.trim().startsWith('//'));
+    const apiAdded = addedLines(diffText('web/js/mods.js'))
+        .some((l) => {
+            if (l.trim().startsWith('//')) return false;
+            // createHostApi 里新增成员：`xxx(` 或 `xxx:` 出现在返回对象附近；
+            // 这里用「新增行里出现函数/属性成员声明」的宽松判据，命中就要求作者确认。
+            return /^\s{8,}[A-Za-z_$][\w$]*\s*[:(]/.test(l) && !/^\s*(if|for|while|return|const|let|var|switch|catch)\b/.test(l);
+        });
+    c.ok(!(slotAdded && apiAdded),
+        '★ 同一改动里没有「新增 defineSlot + 同时给 createHostApi 加成员」（D7：插槽与 API 面要分开加）',
+        slotAdded && apiAdded ? 'host-slots.js 新增了 defineSlot，mods.js 新增了 host API 成员' : '');
+}
+
 const allCases = [
     { name: '电脑命令与授权（PC 权限双模式）', fn: casePcCommand },
     { name: 'APK 备份接入服务端', fn: caseMobileBackupWiring },
     { name: '启动脚本与自动打开浏览器', fn: caseLaunchScript },
     { name: '构建产物留在仓库外', fn: caseBuildOutputsOutside },
+    { name: '发布打包与对外文本 D21 / D22', fn: caseReleasePackaging },
+    { name: '对外发布文本 D22', fn: casePublicReleaseText },
+    { name: '文档可数事实 D9', fn: caseDocCountableFacts },
+    { name: '改动集规则 D7 / D10', fn: caseDiffRules },
 ];
 const cases = only ? allCases.filter((x) => (x.name.includes(only) || x.fn.name.includes(only))) : allCases;
 

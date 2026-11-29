@@ -82,7 +82,13 @@ function fillTtsProviderDetail(prov) {
     if (baseInput) baseInput.value = String(prov.baseUrl || '');
     if (baseInput && preset) baseInput.placeholder = preset.baseUrl || '';
     const keyInput = document.getElementById('settingTtsProviderKey');
-    if (keyInput) keyInput.value = getProviderSecret(prov.id);
+    if (keyInput) {
+        keyInput.value = '';
+        delete keyInput.dataset.secretDirty;
+        keyInput.dataset.secretRef = 'provider:' + prov.id;
+        keyInput.dataset.secretHint = 'sk-...（只保存在本机）';
+        keyInput.placeholder = secretInputPlaceholder(providerSecretConfigured(prov.id));
+    }
     const hint = document.getElementById('ttsProtocolHint');
     if (hint) hint.textContent = preset ? preset.hint : '';
     updateTtsProviderUI();
@@ -114,7 +120,7 @@ function commitTtsProviderDetail() {
         prov.baseUrl = document.getElementById('settingTtsBaseUrl')?.value.trim() || preset.baseUrl || '';
     }
     const keyInput = document.getElementById('settingTtsProviderKey');
-    if (keyInput) setProviderSecret(prov.id, keyInput.value);
+    if (keyInput) commitProviderSecretInput(prov.id, keyInput);
     const trim = (id, fallback) => (document.getElementById(id)?.value.trim()) || fallback;
     if (prov.apiFormat === 'mimo') {
         prov.model = trim('settingMimoTtsModel', 'mimo-v2.5-tts');
@@ -181,9 +187,8 @@ async function deleteTtsProvider(id) {
     const ok = await showCustomConfirm('删除「' + ((prov && prov.name) || '未命名') + '」？\n\n它的 API Key 也会一并清掉。');
     if (!ok) return;
     s.ttsProviders = (s.ttsProviders || []).filter((p) => p.id !== id);
-    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
-    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
+    // 置空而不是 delete：空值会作为“显式清空”的草稿发给服务端，服务端才会把已删的 Key 从密钥表清掉。
+    setProviderSecret(id, '');
     if (s.defaultTtsProviderId === id) s.defaultTtsProviderId = (s.ttsProviders[0] || {}).id || '';
     ttsProviderEditingId = '';
     ttsProviderDetailOpen = false;
@@ -201,8 +206,8 @@ async function testTtsProviderDraft() {
     await withSettingsTestButton(btn, '测试中…', async () => {
         commitTtsProviderDetail();
         const cfg = ttsProviderSettings(prov);
-        // 测试按钮读的是详情页输入框里的草稿 Key，可能还没落盘：直接随请求体发，别等密钥表。
-        cfg.forceInlineKey = true;
+        // 只有用户刚输入、还没落盘的草稿 Key 才随请求体直发；已保存的 Key 走 keyRef。
+        cfg.forceInlineKey = secretInputDirty(document.getElementById('settingTtsProviderKey'));
         const name = prov.name || '这家服务';
         if (prov.apiFormat === 'mimo') {
             const audio = await generateMimoTtsAudio('你好，这是语音连接测试。', cfg);
@@ -222,11 +227,11 @@ async function testTtsProviderDraft() {
             showCustomAlert(name + ' 已成功返回测试音频，Key、模型与音色可以使用。', '语音连接正常');
             return;
         }
-        if (!cfg.minimaxApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先填写 MiniMax API Key');
+        if (!cfg.minimaxApiKey && !providerSecretConfigured(prov.id)) throw new ClientApiError('APP_KEY_MISSING', '请先填写 MiniMax API Key');
         if (!cfg.minimaxVoice) throw new ClientApiError('BAD_REQUEST', '请先填写自己的 MiniMax 音色 ID');
         const result = await postProviderProxyAudio({
             format: 'minimax',
-            ...providerKeyPayload('provider:' + prov.id, cfg.minimaxApiKey, true),
+            ...providerKeyPayload('provider:' + prov.id, cfg.minimaxApiKey, Boolean(cfg.forceInlineKey)),
             text: 'こんにちは、接続テストです。',
             model: cfg.minimaxModel,
             voice: cfg.minimaxVoice,
@@ -269,7 +274,13 @@ function fillAsrProviderDetail(prov) {
         if (preset) baseInput.placeholder = preset.baseUrl || '';
     }
     const keyInput = document.getElementById('settingAsrProviderKey');
-    if (keyInput) keyInput.value = getProviderSecret(prov.id);
+    if (keyInput) {
+        keyInput.value = '';
+        delete keyInput.dataset.secretDirty;
+        keyInput.dataset.secretRef = 'provider:' + prov.id;
+        keyInput.dataset.secretHint = 'sk-...（只保存在本机）';
+        keyInput.placeholder = secretInputPlaceholder(providerSecretConfigured(prov.id));
+    }
     const hint = document.getElementById('asrProtocolHint');
     if (hint) hint.textContent = preset ? preset.hint : '';
     updateAsrProviderUI();
@@ -289,7 +300,7 @@ function commitAsrProviderDetail() {
     prov.name = (nameInput && nameInput.value.trim()) || (preset ? preset.name : '未命名');
     prov.baseUrl = document.getElementById('settingAsrBaseUrl')?.value.trim() || (preset ? preset.baseUrl : '');
     const keyInput = document.getElementById('settingAsrProviderKey');
-    if (keyInput) setProviderSecret(prov.id, keyInput.value);
+    if (keyInput) commitProviderSecretInput(prov.id, keyInput);
     const trim = (id, fallback) => (document.getElementById(id)?.value.trim()) || fallback;
     if (prov.apiFormat === 'aliyun') {
         prov.model = trim('settingDashscopeAsrModel', 'qwen3-asr-flash');
@@ -344,9 +355,8 @@ async function deleteAsrProvider(id) {
     const ok = await showCustomConfirm('删除「' + ((prov && prov.name) || '未命名') + '」？\n\n它的 API Key 也会一并清掉；删除后云端语音转文字随之关闭。');
     if (!ok) return;
     s.asrProviders = (s.asrProviders || []).filter((p) => p.id !== id);
-    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
-    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
+    // 置空而不是 delete：空值会作为“显式清空”的草稿发给服务端，服务端才会把已删的 Key 从密钥表清掉。
+    setProviderSecret(id, '');
     if (s.defaultAsrProviderId === id) s.defaultAsrProviderId = '';
     asrProviderEditingId = '';
     asrProviderDetailOpen = false;
@@ -373,7 +383,7 @@ async function testAsrProviderDraft() {
             statusEl.textContent = text;
             statusEl.className = 'text-[11px] ' + (ok2 ? 'text-ok' : 'text-danger');
         };
-        if (!key) throw new ClientApiError('APP_KEY_MISSING', '请先填写 API Key');
+        if (!key && !providerSecretConfigured(prov.id)) throw new ClientApiError('APP_KEY_MISSING', '请先填写 API Key');
         const samples = new Float32Array(ASR_TARGET_SAMPLE_RATE * 0.5); // 0.5s 静音
         try {
             if (prov.apiFormat === 'aliyun' && /streaming/i.test(model)) {
@@ -382,7 +392,7 @@ async function testAsrProviderDraft() {
             }
             const result = await postProviderProxy('asr', {
                 format: prov.apiFormat === 'mimo' ? 'mimo' : 'aliyun',
-                ...providerKeyPayload('provider:' + prov.id, key, true),
+                ...providerKeyPayload('provider:' + prov.id, key, secretInputDirty(document.getElementById('settingAsrProviderKey'))),
                 audio: float32ToWavBase64(samples, ASR_TARGET_SAMPLE_RATE),
                 baseUrl,
                 model

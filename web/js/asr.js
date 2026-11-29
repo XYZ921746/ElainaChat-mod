@@ -23,7 +23,7 @@ function asrProviderLabel(provider) {
 function canUseCloudFinalAsr() {
     const provider = activeAsrProvider();
     if (!provider) return false;
-    return Boolean(String(getProviderSecret(provider.id) || '').trim());
+    return providerSecretConfigured(provider.id);
 }
 
 function isLocalAudioAsrMode(mode = asrMode) {
@@ -172,7 +172,7 @@ async function transcribeRecordedAudioWithAliyun() {
     const provider = activeAsrProvider();
     if (!provider) throw new ClientApiError('APP_KEY_MISSING', '还没有语音转文字服务：先在 设置 → 模型 → 语音转文字 里添加');
     const asrApiKey = String(getProviderSecret(provider.id) || '').trim();
-    if (!asrApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 语音转文字 里给这家百炼填好 API Key');
+    if (!asrApiKey && !providerSecretConfigured(provider.id)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 语音转文字 里给这家百炼填好 API Key');
     const asrUrl = String(provider.baseUrl || 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation').trim();
     const asrModel = String(provider.model || 'qwen3-asr-flash').trim();
     // 流式（实时）模型走 WebSocket 实时接口，本应用是"录完整段 → 一次 HTTP"的非流式实现，调不了它。
@@ -227,7 +227,7 @@ async function transcribeRecordedAudioWithMimo() {
     const provider = activeAsrProvider();
     if (!provider) throw new ClientApiError('APP_KEY_MISSING', '还没有语音转文字服务：先在 设置 → 模型 → 语音转文字 里添加');
     const mimoApiKey = String(getProviderSecret(provider.id) || '').trim();
-    if (!mimoApiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 语音转文字 里给这家 MiMo 填好 API Key');
+    if (!mimoApiKey && !providerSecretConfigured(provider.id)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 语音转文字 里给这家 MiMo 填好 API Key');
     // 版本段与端点拼接在服务端做（与对话运行时同一条规则），这里只把用户填的地址原样送过去。
     const model = String(provider.model || 'mimo-v2.5-asr').trim();
     const startedAt = performance.now();

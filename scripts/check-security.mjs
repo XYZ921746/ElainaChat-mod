@@ -683,6 +683,38 @@ async function caseServiceToken(c) {
         '★ 掉线探针打绝对地址，凭据要自己补');
 }
 
+// 密钥表只给服务端 keyRef 用：页面拿存在表，不拿原文；局域网更不能读整份表。
+async function caseSecretsStayServerSide(c) {
+    const storeGo = readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'store.go'), 'utf8');
+    const serverGo = readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'server.go'), 'utf8');
+    const persistence = readFileSync(path.join(ROOT, 'web', 'js', 'persistence.js'), 'utf8');
+    const chat = readFileSync(path.join(ROOT, 'web', 'js', 'providers-chat.js'), 'utf8');
+    const java = readFileSync(path.join(ROOT, 'dist', 'Android', 'android', 'app', 'src', 'main', 'java', 'com', 'elainachat', 'mod', 'ByokSecretsPlugin.java'), 'utf8');
+
+    c.ok(/delete\(data, store\.SecretsKey\)/.test(storeGo)
+        && !/isLocalOrService/.test(storeGo),
+        '★★ /api/store 永不返回密钥表（不再按来源放行）');
+    c.ok(/applyLegacySecretsPatch\(raw\)/.test(storeGo)
+        && /delete\(patch, store\.SecretsKey\)/.test(storeGo),
+        '★ 旧客户端的密钥表补丁转成 keyRef 后从 patch 摘掉');
+    for (const route of ['/api/secrets/status', '/api/secrets/set', '/api/secrets/promote', '/api/secrets/export']) {
+        c.ok(serverGo.includes('"' + route + '"'), '路由存在：' + route);
+    }
+    c.ok(/SECRET_EXPORT_FORBIDDEN/.test(serverGo) && /!s\.serviceMode && !isLocal\(r\)/.test(serverGo),
+        '★★ /api/secrets/export 仅本机 / 服务模式（局域网 403）');
+    c.ok(/function loadSecretPresence/.test(persistence) && /\/api\/secrets\/status/.test(persistence),
+        '★ 页面只加载存在表');
+    c.ok(/nativePlugin\.syncToNode/.test(persistence) && /function syncNativeSecretsToNode/.test(persistence),
+        '★ APK Keystore 由原生层同步给 Go（页面不读值）');
+    // 设置页不得把已保存 Key 回填进 value：只给 data-secret-ref + 空 value。
+    c.ok(/class="cpc-key[^"]*"[^>]*value=""/.test(chat) && /data-secret-ref="provider:/.test(chat),
+        '★★ 对话提供商 Key 输入框不回填已保存明文');
+    for (const method of ['syncToNode', 'setProviderSecret', 'promoteSecret', 'importFromNode']) {
+        c.ok(new RegExp('public void ' + method + '\\(').test(java),
+            '★ 原生插件提供 ' + method + '（页面不经过 Key 值）');
+    }
+}
+
 // 头像 dataURL 是「不可信数据 → src 属性 / CSS url()」的汇聚点：它随导入的备份、
 // 局域网共享、多设备补丁一起进来。只校验前缀时 `…;base64,x" onerror="…` 能通过，
 // 拼进 src="…" 就逃出属性变成事件处理器，等于一条稳定的存储型 XSS 通道。
@@ -742,6 +774,90 @@ async function casePhoneScreenPrivacy(c) {
         '★ 敏感应用清单不含聊天类（否则主要用途被一刀切砍掉）');
 }
 
+// 手机启动锁屏与清除访问密码：两处都是"闸门"级行为，写坏了要么打不开应用、要么闸门形同虚设。
+// 锁屏只能放在页面层 —— 服务端给 /api/* 加会话要求会让 APK 一设密码就全部 401（见 isAuthenticated）。
+async function casePhoneLockAndClearPassword(c) {
+    const unlock = readFileSync(path.join(ROOT, 'web', 'js', 'unlock.js'), 'utf8');
+    const init = readFileSync(path.join(ROOT, 'web', 'js', 'init.js'), 'utf8');
+    const html = readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
+    const serverGo = readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'server.go'), 'utf8');
+    const authJs = readFileSync(path.join(ROOT, 'web', 'js', 'auth.js'), 'utf8');
+    const baseCss = readFileSync(path.join(ROOT, 'web', 'css', 'base.css'), 'utf8');
+
+    // ① 只在 APK 上锁：桌面端由服务端 /login 把关，页面层再锁一次等于多一道没人能过的门。
+    c.ok(/typeof IS_NATIVE_APP === 'undefined' \|\| !IS_NATIVE_APP/.test(unlock),
+        '★ 启动锁屏只对 APK 生效（桌面端交给服务端 /login）');
+    // ② 无密码态不锁：没设密码时应用本来就没有闸门，锁屏只会变成"打不开"。
+    c.ok(/isDefaultPassword === false/.test(unlock),
+        '★ 未设访问密码时不锁屏（无密码态没有闸门）');
+    // ③ 读不到状态时按"不锁"处理：锁屏不能成为打不开应用的原因。
+    c.ok(/catch \(e\) \{[\s\S]{0,240}locked = false;/.test(unlock),
+        '★ 状态读不到时不锁（锁屏不承担可用性风险）');
+    // ④ 解锁走 /api/auth/login，服务端仍然校验密码与防爆破计数。
+    c.ok(/\/api\/auth\/login/.test(unlock),
+        '★ 解锁调服务端登录接口（密码校验与锁定计数仍在服务端）');
+    // ⑤ 必须在建首屏之前等锁屏结论，且不能串在数据读取前面白等：
+    //    判定要等内嵌服务端口 + 问一次服务端，串在 Store.bootstrap() 前会让没设密码的
+    //    绝大多数用户也白等那一段。正确形状是「先发起（并行）、建首屏前 await」。
+    const gateStartAt = init.indexOf('startUnlockGate()');
+    const bootstrapAt = init.indexOf('await Store.bootstrap()');
+    const gateAwaitAt = init.indexOf('await unlockGate');
+    c.ok(gateStartAt > 0 && bootstrapAt > gateStartAt,
+        '★★ 锁屏判定在读数据之前「发起」（不阻塞 Store.bootstrap）');
+    c.ok(gateAwaitAt > bootstrapAt,
+        '★★ 建首屏前才 await 锁屏结论（数据读完、首屏未建）');
+    c.ok(!/await maybeLockOnBoot\(\)[\s\S]{0,80}await Store\.bootstrap/.test(init)
+        && !/await Store\.bootstrap[\s\S]{0,40}await maybeLockOnBoot/.test(init),
+        '★★ 锁屏判定不与数据读取串行（否则没设密码的用户也要白等）');
+    //    判定只等「服务端口就绪」，不能等 __nodeReadyPromise 解析完 —— 那里面还有插件路由探测。
+    c.ok(!/Promise\.resolve\(ready\)[\s\S]{0,120}__nodeReadyPromise/.test(unlock)
+        && /window\.__nodeBase/.test(unlock),
+        '★★ 锁屏只等内嵌服务端口，不等插件路由探测（否则冷启动白等最多 10s）');
+    // ⑥ 脚本顺序：unlock.js 必须在 init.js 之前，init 在启动最前面就要用它。
+    c.ok(html.indexOf('/js/unlock.js') > 0 && html.indexOf('/js/unlock.js') < html.indexOf('/js/init.js'),
+        '★ unlock.js 排在 init.js 之前');
+    // ⑦ 首帧门会把 body 下一切藏起来，锁屏必须是那个例外，否则它自己也不可见。
+    c.ok(/html\[data-ui-boot\] \.elaina-unlock-layer[\s\S]{0,120}visibility: visible/.test(baseCss),
+        '★ 首帧门放行锁屏（否则锁屏自己被藏起来）');
+    // ⑧ 查「设没设密码」要先等内嵌服务、再问服务端，冷启动常超过首帧门的 3 秒兜底。
+    //    期间必须把兜底推后，否则先露出还没建好的壳层骨架再被锁屏盖住（等于锁屏前的闪屏）。
+    c.ok(/ElainaUiGate\?\.hold\?\./.test(unlock),
+        '★★ 锁屏判定期间推后首帧兜底（否则冷启动会先闪一下壳层骨架）');
+    c.ok(/hold: function \(ms\)/.test(html),
+        '★ 首帧门提供 hold（只延后兜底，不提前揭示）');
+    //    不锁时必须把兜底收回常态，否则真正的启动故障要白等延后的那几秒。
+    c.ok(/ElainaUiGate\?\.release\?\./.test(unlock) && /release: function \(\)/.test(html),
+        '★ 结论为「不锁」时收回延后的兜底（启动故障不白等）');
+    // ⑨ 解锁后不能立刻摘层：那时首屏还没建，摘掉会露出桌面版骨架。
+    //    摘层与放行首帧门必须绑在一起，且门先放行、层后摘 —— 反过来会闪一下空底。
+    c.ok(!/if \(json && json\.ok\) \{[\s\S]{0,300}layer\.remove\(\);[\s\S]{0,100}resolve/.test(unlock),
+        '★★ 解锁成功不立刻摘层（首屏建完由 finishUnlockScreen 摘）');
+    const finishAt = unlock.indexOf('function finishUnlockScreen');
+    const finishBody = finishAt >= 0 ? unlock.slice(finishAt, finishAt + 400) : '';
+    c.ok(/ElainaUiGate\?\.ready\?\./.test(finishBody)
+        && finishBody.indexOf('ElainaUiGate') < finishBody.indexOf('layer.remove()'),
+        '★★ 摘层前先放行首帧门（否则摘掉瞬间露出空白）');
+
+    // 清除访问密码：必须验当前密码 + 走防爆破计数 + 清掉 config.json 的 password + 吊销全部会话。
+    c.ok(/case pathname == "\/api\/auth\/clear-password" && r.Method == http.MethodPost:/.test(serverGo),
+        '★ 清除密码路由存在');
+    const clearStart = serverGo.indexOf('func (s *Server) handleClearPassword');
+    const clearBody = clearStart >= 0 ? serverGo.slice(clearStart, clearStart + 4200) : '';
+    c.ok(/!isLocal\(r\) \|\| !s\.isAuthenticated\(r\)/.test(clearBody),
+        '★★ 清除密码只允许本机已登录管理员');
+    c.ok(/s\.auth\.VerifyPassword\(current\)/.test(clearBody),
+        '★★ 清除前校验当前密码（不能凭一个请求就把闸门拆掉）');
+    c.ok(/s\.guard\.Fail\(clientIP\(r\)\)/.test(clearBody),
+        '★ 密码错误走同一套防爆破计数（清密码不是旁路）');
+    c.ok(/config\.ClearConfigPassword\(s\.configPath\)/.test(clearBody)
+        && /s\.auth\.ClearPassword\(\)/.test(clearBody),
+        '★ 同时清 data/config.json 的 password 与 auth.json（不留半套凭据）');
+    c.ok(/expiredSessionCookie\(r\)/.test(clearBody),
+        '★ 清密码后把当前会话 cookie 也清掉');
+    c.ok(/function clearAccessPassword/.test(authJs) && /showCustomConfirm/.test(authJs),
+        '★ 前端清除按钮有二次确认（把后果说全再动手）');
+}
+
 // 按命令行参数过滤用例（便于只跑其中一段）
 const only = process.argv[2];
 const allCases = [
@@ -753,6 +869,8 @@ const allCases = [
     { name: '手机本机服务凭据', fn: caseServiceToken },
     { name: '手机屏幕隐私', fn: casePhoneScreenPrivacy },
     { name: '头像 dataURL 净化', fn: caseAvatarDataUrlSanitizing },
+    { name: '密钥表不下发页面', fn: caseSecretsStayServerSide },
+    { name: '手机启动锁屏与清除密码', fn: casePhoneLockAndClearPassword },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only)) : allCases;
 if (only && !cases.length) {

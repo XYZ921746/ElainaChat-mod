@@ -95,9 +95,40 @@ function syncExtMenuParent() {
     }
 }
 
+// 密钥输入框的掩码由 base.css 的 .secret-input 提供（-webkit-text-security），
+// 避开 Chrome 密码管理器把 API Key 当站点密码存进浏览器密码库。
+// 老引擎不支持该属性时退回 password，至少不把 Key 明文露出来；动态插入的卡片也要跟上。
+function maskSecretInputsFallback(root) {
+    const scope = root && root.nodeType === 1 ? root : document;
+    if (scope.matches && scope.matches('input.secret-input')) scope.type = 'password';
+    if (typeof scope.querySelectorAll !== 'function') return;
+    scope.querySelectorAll('input.secret-input').forEach((el) => { el.type = 'password'; });
+}
+function initSecretInputMask() {
+    // 用户一旦往密钥框里打字就标记为“有草稿”：检测 / 获取模型据此决定是否把值随请求直发。
+    // 用委托监听而不是给每个框单独绑：卡片是动态重建的，逐次绑会漏。
+    document.addEventListener('input', (ev) => {
+        const el = ev.target;
+        if (el && el.classList && el.classList.contains('secret-input')) el.dataset.secretDirty = '1';
+    }, true);
+    if (typeof CSS === 'undefined' || !CSS.supports || CSS.supports('-webkit-text-security', 'disc')) return;
+    maskSecretInputsFallback(document);
+    new MutationObserver((mutations) => {
+        for (const m of mutations) {
+            for (const node of m.addedNodes) {
+                if (node.nodeType === 1) maskSecretInputsFallback(node);
+            }
+        }
+    }).observe(document.body, { childList: true, subtree: true });
+}
+
 // 模型列表接口的地址：OpenAI 系 Base URL 惯例带 /v1，故直接拼 /models；Anthropic 惯例不带，而它的 Models API 在 /v1/models，直接拼会 404。这条规则必须与对话网关（internal/relay/chat.go 的 buildAnthropicChat）拼 /messages 的规则一致，否则会出现"对话能通、获取模型 404"。
 async function init() {
+    initSecretInputMask();
     syncViewportHeight();
+    // 锁屏判定与读数据并行发起：判定要先等内嵌服务端口、再问一次服务端，串在这里会让
+    // 每个用户（包括绝大多数没设密码的）白等那一段。真正挡首屏的是下面那次 await。
+    const unlockGate = typeof startUnlockGate === 'function' ? startUnlockGate() : Promise.resolve(true);
     // 后端存活监测不依赖数据加载：越早开始，掉线横幅越早出现（监视器自带启动宽限，
     // APK 会先等 __nodeReadyPromise，不会把「服务正在启动」误报成异常）。
     void window.ServerHealth?.start?.();
@@ -160,6 +191,10 @@ async function init() {
     }
     renderFolderList();
 
+    // 建首屏之前才等锁屏结论：数据已经读完了，这里等的只是「要不要先问密码」。
+    // 设了密码时这一步会一直挂到用户输对；没设密码时判定通常早已完成，几乎不耗时。
+    await unlockGate;
+
     if (IS_MOBILE_DEVICE) {
         showInitialState();
         // 地址栏里是哪一页就先落在哪一页（/notes/、/settings/model/ 这类），并且必须在首帧门放行与公告之前完成：否则刷新会先闪一下首页。
@@ -169,8 +204,11 @@ async function init() {
         // 提前 return 不能漏掉与电脑路径共用的启动收尾：定时任务轮询（漏了手机的定时任务永不触发）与 app-ready（漏了插件永远等不到启动信号）。
         setInterval(checkScheduledTasks, 30000);
         try { window.ElainaMods?.markAppReady?.({ announcementPending }); } catch (e) { /* 插件系统异常不影响启动 */ }
+        window.ElainaBootDone = true;
         // 首屏已定（showInitialState 已把首页状态与顶栏模式切好），可以放行首帧门。
         try { window.ElainaUiGate?.ready?.(); } catch (e) { /* 门不存在时按无门处理 */ }
+        // 首屏建完才摘锁屏：早摘会露出还没建好的壳层。
+        if (typeof finishUnlockScreen === 'function') finishUnlockScreen();
         return;
     }
     const hasConversation = Boolean(state.currentConversationId);
@@ -187,8 +225,10 @@ async function init() {
     setInterval(checkScheduledTasks, 30000);
     // 通知插件系统：应用初始化完成（Store 已读完、界面已就绪）。mod 在 DOMContentLoaded 就加载、早于本函数，拿不到信号就只能自己猜时机；announcementPending 一并带过去，晚注册的生日插件据此把开场彩蛋推迟到首次公告之后。
     try { window.ElainaMods?.markAppReady?.({ announcementPending }); } catch (e) { /* 插件系统异常不影响启动 */ }
+    window.ElainaBootDone = true;
     // 首屏已定，可以放行首帧门（见 index.html 的门探针）。
     try { window.ElainaUiGate?.ready?.(); } catch (e) { /* 门不存在时按无门处理 */ }
+    if (typeof finishUnlockScreen === 'function') finishUnlockScreen();
 }
 
 // 公告与生日彩蛋的先后经广播协调（announcement-pending / announcement-closed），宿主不直接引用生日插件（AGENTS.md D3）。

@@ -364,8 +364,10 @@ const VISION_DESCRIBE_TIMEOUT_MS = 200000;
         // 服务端上游超时也按这个值给（钳在 10 分钟内）：不显式给的话服务端按默认 120s 掐断，
         // 页面等 200s 就没了意义。
         timeoutMs: VISION_DESCRIBE_TIMEOUT_MS,
-        key: String(cfg.apiKey || 'sk-no-key'),
-        keyRef: ''
+        // 已保存的 Key 走 keyRef（服务端密钥表）；没有 Key 的本地服务才用占位串跳过“缺 Key”判定。
+        // 有 keyRef 时必须留空，否则服务端会优先用这个占位串、根本不查密钥表。
+        key: String(cfg.key || (cfg.keyRef ? '' : 'sk-no-key')),
+        keyRef: String(cfg.keyRef || '')
     }, VISION_DESCRIBE_TIMEOUT_MS);
     if (!result.ok) await throwProviderResponseError(result, '视觉模型请求失败');
     return String(result.payload?.text || '');

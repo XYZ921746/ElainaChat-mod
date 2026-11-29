@@ -214,9 +214,9 @@ func TestStoreHubDisconnectsSlowSubscriberOnOverflow(t *testing.T) {
 	}
 }
 
-// 密钥表只发给本机：局域网设备凭一个共享访问密码就能连上来，
-// 把全部 API Key 原文交出去等于把计费凭据一起给了。
-func TestStoreGetHidesSecretsFromRemote(t *testing.T) {
+// 密钥表不再下发给任何页面：页面要的是「哪些已配置」的存在表（/api/secrets/status），
+// 凭据由服务端按 keyRef 取。局域网设备更不该拿到原文。
+func TestStoreNeverReturnsSecrets(t *testing.T) {
 	s, _ := newTestServer(t)
 	secrets := `{"apiKey":"sk-should-not-leak"}`
 	patch, _ := json.Marshal(map[string]any{"data": map[string]any{store.SecretsKey: secrets}})
@@ -224,13 +224,16 @@ func TestStoreGetHidesSecretsFromRemote(t *testing.T) {
 		t.Fatalf("写入密钥表失败：%d %s", rec.Code, rec.Body.String())
 	}
 
-	// 本机来源：看得到。
 	local := doRequest(s, http.MethodGet, "/api/store", nil)
-	if !strings.Contains(local.Body.String(), "sk-should-not-leak") {
-		t.Fatalf("本机应能读到密钥表：%s", local.Body.String())
+	if strings.Contains(local.Body.String(), "sk-should-not-leak") {
+		t.Fatalf("密钥表不该发给本机页面：%s", local.Body.String())
+	}
+	// 旧补丁要被转成 keyRef 落到密钥表，而不是被静默丢掉。
+	if got := s.store.SecretForRef("setting:apiKey"); got != "sk-should-not-leak" {
+		t.Fatalf("旧式 /api/store 密钥补丁应转存进密钥表：%q", got)
 	}
 
-	// 局域网来源：必须剔除。
+	// 局域网来源同样不含密钥。
 	req := httptest.NewRequest(http.MethodGet, "/api/store", nil)
 	req.RemoteAddr = "192.168.1.77:51000"
 	req.Host = "127.0.0.1:4199"
@@ -241,6 +244,9 @@ func TestStoreGetHidesSecretsFromRemote(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "sk-should-not-leak") {
 		t.Fatalf("密钥表不该发给局域网设备：%s", rec.Body.String())
+	}
+	if present := secretsPresent(t, s); !present["setting:apiKey"] {
+		t.Fatalf("存在表应显示旧 Key 已配置：%v", present)
 	}
 }
 

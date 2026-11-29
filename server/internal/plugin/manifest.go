@@ -47,6 +47,7 @@ type Module struct {
 	Hidden         bool
 	After          []string
 	Capabilities   []string
+	Skills         []string
 	Server         json.RawMessage
 	HasManifest    bool
 }
@@ -79,7 +80,11 @@ type manifestFile struct {
 	Hidden         bool            `json:"hidden"`
 	After          []string        `json:"after"`
 	Capabilities   []string        `json:"capabilities"`
-	Server         json.RawMessage `json:"server"`
+	// skills 是随附技能的相对路径数组（A1 已登记、安装器按它落盘）。
+	// 扫描器原先不解析它，导致 /mods/index.json 与 /api/plugins 都看不到
+	// 「这个插件带技能」—— 卡片上没法说明「卸载插件，技能一起走」。
+	Skills []string        `json:"skills"`
+	Server json.RawMessage `json:"server"`
 }
 
 // ValidModID 判定插件身份是否合法。id 要进 localStorage 键名、资源 URL 与依赖匹配，
@@ -187,6 +192,7 @@ func readManifest(dir, fallbackID string) Module {
 	module.Styles = nonEmptyStrings(mf.Styles)
 	module.After = nonEmptyStrings(mf.After)
 	module.Capabilities = nonEmptyStrings(mf.Capabilities)
+	module.Skills = nonEmptyStrings(mf.Skills)
 	module.DefaultEnabled = mf.DefaultEnabled
 	module.Hidden = mf.Hidden
 	if len(mf.Server) > 0 && string(mf.Server) != "null" {
@@ -224,6 +230,9 @@ func (m Module) IndexEntry() map[string]any {
 	}
 	if len(m.Capabilities) > 0 {
 		entry["capabilities"] = m.Capabilities
+	}
+	if len(m.Skills) > 0 {
+		entry["skills"] = m.Skills
 	}
 	if len(m.Server) > 0 {
 		var server map[string]any

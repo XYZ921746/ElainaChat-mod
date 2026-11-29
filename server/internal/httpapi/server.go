@@ -69,9 +69,9 @@ type Server struct {
 	// 空串表示没注入（旧包），此时退回 Origin 单判据。
 	serviceToken string
 	shutdown     func()
-	closing     chan struct{}
-	closeOnce   sync.Once
-	startedAt   time.Time
+	closing      chan struct{}
+	closeOnce    sync.Once
+	startedAt    time.Time
 
 	configPasswordManaged atomic.Bool
 	configPath            string
@@ -439,6 +439,9 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	case pathname == "/api/auth/change-password" && r.Method == http.MethodPost:
 		s.handleChangePassword(w, r)
 		return
+	case pathname == "/api/auth/clear-password" && r.Method == http.MethodPost:
+		s.handleClearPassword(w, r)
+		return
 	case pathname == "/api/agent/roots" && r.Method == http.MethodGet:
 		s.handleAgentRoots(w, r)
 		return
@@ -593,6 +596,30 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	case pathname == "/api/app/update" && r.Method == http.MethodGet:
 		s.handleAppUpdate(w, r)
 		return
+	case pathname == "/api/secrets/status" && r.Method == http.MethodGet:
+		s.handleSecretsStatus(w, r)
+		return
+	case pathname == "/api/secrets/export" && r.Method == http.MethodGet:
+		// 备份导入后要把密钥写回 APK 的 Keystore：只允许本机 / 服务模式读取整份表。
+		if !s.serviceMode && !isLocal(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"ok":      false,
+				"code":    "SECRET_EXPORT_FORBIDDEN",
+				"message": "密钥表只允许本机读取",
+			}, nil)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"secrets": s.store.SecretValues(s.secrets),
+		}, nil)
+		return
+	case pathname == "/api/secrets/set" && r.Method == http.MethodPost:
+		s.handleSecretsSet(w, r)
+		return
+	case pathname == "/api/secrets/promote" && r.Method == http.MethodPost:
+		s.handleSecretsPromote(w, r)
+		return
 	case pathname == "/api/secrets" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": s.secrets.Count()}, nil)
 		return
@@ -601,26 +628,23 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 			Secrets map[string]any `json:"secrets"`
 		}
 		if err := readJSONInto(r, 1<<20, &body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "message": "密钥同步请求体无效"}, nil)
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":      false,
+				"code":    "SECRET_SYNC_INVALID",
+				"message": "密钥同步请求体无效",
+			}, nil)
 			return
 		}
-		parsed := store.ParseSecretRefs(body.Secrets)
-		count := s.secrets.Replace(parsed)
-		// 页面显式报空的 ref 要同时清磁盘密钥表：overlay 只活在内存，不清盘的话
-		// 重启后 resolver 回落磁盘旧值，已删除的 Key 会复活并继续用于代理请求。
-		// 失败只记日志：覆盖层已经更新，下次同步会再试。
-		var cleared []string
-		for ref, value := range parsed {
-			if value == "" {
-				cleared = append(cleared, ref)
-			}
+		// 全量快照来自 APK 原生层（Keystore）。服务模式不落盘，桌面端把非空值补进磁盘表。
+		if err := s.applySecretRefs(store.ParseSecretRefs(body.Secrets), true); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"ok":      false,
+				"code":    "SECRET_PERSIST_FAILED",
+				"message": "密钥保存失败：" + err.Error(),
+			}, nil)
+			return
 		}
-		if len(cleared) > 0 {
-			if err := s.store.ClearSecretRefs(cleared); err != nil {
-				s.log.Warnf("Secrets", "清除已删除的密钥条目失败（下次同步重试）：%v", err)
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": count}, nil)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": s.secrets.Count()}, nil)
 		return
 	case pathname == "/api/announcements" && r.Method == http.MethodGet:
 		if s.announce == nil {
@@ -854,8 +878,8 @@ func (s *Server) handleLogin(w *logWriter, r *http.Request) {
 	// 局域网共享也走访问密码：共享只是「临时把本机暴露给局域网」，凭据仍是本实例的密码。
 	if !s.auth.HasAccessPassword() {
 		writeJSON(w, http.StatusForbidden, map[string]any{
-			"ok":      false,
-			"code":    "PASSWORD_NOT_SET",
+			"ok":   false,
+			"code": "PASSWORD_NOT_SET",
 			// D24 例外②：这条文案的唯一消费者是服务端自渲染的登录页（login.go 把 json.message
 			// 直接显示在表单下方），不经过前端；写页面路径不会与前端文案分叉。
 			"message": "尚未设置访问密码：现在打开应用不需要登录。请先在「设置 → 高级 → 访问密码」里设置一个密码，再用它登录。",
@@ -923,6 +947,11 @@ func (s *Server) sessionCookie(token string, r *http.Request, ttl time.Duration)
 		auth.SessionCookie + "=" + attrs + "; Max-Age=0",
 	}
 	return names
+}
+
+// expiredSessionCookie 清掉本实例的会话 cookie（清密码后会话已全部吊销，浏览器不该再带着旧值）。
+func (s *Server) expiredSessionCookie(r *http.Request) []string {
+	return []string{s.sessionCookie("", r, 0)[0]}
 }
 
 // handleLogout 清掉本实例的会话 cookie。token 是自包含的，服务端没有单条记录可删，
@@ -1012,6 +1041,79 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		"minLength": auth.PwdMinLen,
 		"token":     token,
 	}, nil, s.sessionCookie(token, r, auth.SessionTTL))
+}
+
+// handleClearPassword 清除访问密码，回到「未设置」状态。
+// 与改密同样是本机管理员操作，且需要当前密码：清密码等于取消整道闸门，
+// 不该只凭一个已登录会话就能做（会话可能留在别人手里）。
+func (s *Server) handleClearPassword(w http.ResponseWriter, r *http.Request) {
+	if !isLocal(r) || !s.isAuthenticated(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":      false,
+			"code":    "AUTH_LOCAL_ONLY",
+			"message": "只有本机（已登录的管理员）可以清除访问密码",
+		}, nil)
+		return
+	}
+	body, err := readJSON(r, 64*1024)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok": false, "code": "AUTH_BAD_REQUEST", "message": "请求无效",
+		}, nil)
+		return
+	}
+	current, _ := body["current"].(string)
+	if !s.auth.HasAccessPassword() {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok": false, "code": "AUTH_NO_PASSWORD", "message": "当前没有设置访问密码",
+		}, nil)
+		return
+	}
+	if !s.auth.VerifyPassword(current) {
+		// 走同一套防爆破计数：清密码接口不能成为绕过登录限制的旁路。
+		res := s.guard.Fail(clientIP(r))
+		if res.GlobalLocked || res.LockMs > 0 {
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{
+				"ok": false, "code": "AUTH_LOCKED",
+				"message": "尝试次数过多，请 " + strconv.Itoa(int((res.LockMs+999)/1000)) + " 秒后再试",
+			}, nil)
+			return
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"ok": false, "code": "AUTH_WRONG_PASSWORD", "message": "当前密码不正确",
+		}, nil)
+		return
+	}
+	s.passwordMu.Lock()
+	defer s.passwordMu.Unlock()
+
+	configSnapshot, snapshotErr := os.ReadFile(s.configPath)
+	if snapshotErr != nil && !os.IsNotExist(snapshotErr) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok": false, "code": "AUTH_CONFIG_READ_FAILED", "message": "读取 data/config.json 失败：" + snapshotErr.Error(),
+		}, nil)
+		return
+	}
+	if err := config.ClearConfigPassword(s.configPath); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok": false, "code": "AUTH_CONFIG_WRITE_FAILED", "message": "写入 data/config.json 失败：" + err.Error(),
+		}, nil)
+		return
+	}
+	if err := s.auth.ClearPassword(); err != nil {
+		s.restoreConfigSnapshot(configSnapshot, snapshotErr)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok": false, "code": "AUTH_CLEAR_FAILED", "message": "清除密码失败：" + err.Error(),
+		}, nil)
+		return
+	}
+	s.SetConfigPasswordManaged(false)
+	s.guard.Reset()
+	s.log.Infof("Auth", "访问密码已清除（回到未设置状态，本机与局域网不再要求登录）")
+	writeJSONCookies(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "访问密码已清除。本机与局域网设备打开应用都不再需要登录。",
+	}, nil, s.expiredSessionCookie(r))
 }
 
 // restoreConfigSnapshot 把改密前读到的配置原样写回：内存换新失败时，

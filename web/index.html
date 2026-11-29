@@ -136,12 +136,24 @@
             var root = document.documentElement;
             root.setAttribute('data-ui-boot', '1');
             var t0 = Date.now();
+            var bootDeadline = t0 + 3000;
             var stable = 0;
             var appReady = false;
             var revealed = false;
             window.ElainaUiGate = {
                 // init() 在启动末尾调：Store 已读完、首页状态已定、手机壳层已建。
-                ready: function () { appReady = true; }
+                ready: function () { appReady = true; },
+                // 启动阶段有必须先问服务端的步骤时（手机锁屏要先查「设没设密码」），
+                // 把兜底揭示往后推：否则冷启动超过 3 秒就先露出未建好的壳层骨架。
+                // 只延后兜底，不会提前揭示；延后也有上限，卡死时照样能露出页面。
+                hold: function (ms) {
+                    bootDeadline = Math.max(bootDeadline, Date.now() + (Number(ms) || 0));
+                },
+                // 结论已出（不用锁屏）时把兜底收回常态：留着延后的截止时间会让真正的启动故障
+                // 多白等几秒。只缩短、不延长。
+                release: function () {
+                    bootDeadline = Math.min(bootDeadline, Date.now() + 3000);
+                }
             };
             function reveal() {
                 if (revealed) return;
@@ -154,7 +166,7 @@
             }
             function tick() {
                 try {
-                    if (Date.now() - t0 > 3000) { reveal(); return; }
+                    if (Date.now() > bootDeadline) { reveal(); return; }
                     if (document.body && appReady) {
                         if (++stable >= 2) { reveal(); return; }
                     } else {
@@ -170,17 +182,42 @@
         })();
     </script>
     <link rel="stylesheet" href="/vendor/katex/katex.min.css">
-    <script src="/vendor/katex/katex.min.js"></script>
+    <!-- katex 必须 defer：它是同步脚本，会卡住 HTML 解析到下载完为止（手机上 ~270ms）。
+         公式渲染有完整降级（ui.js 里 window.katex 不可用时回落纯文本），晚到不影响首屏。 -->
+    <script defer src="/vendor/katex/katex.min.js"></script>
     <!-- 加载顺序（defer 脚本按书写顺序执行）：store.js 必须最先（提供 window.Store —— data/ 是唯一权威存储，Web 与 APK 都走 /api/store，业务层一行平台判断都不写）；katex / readme-view 缺失时 renderMessageText 静默回落纯文本；字体样式表必须非阻塞（media="print" + onload 切回 all），否则整页打不开。 -->
     <script defer src="/js/store.js"></script>
     <script defer src="/js/data-sync.js"></script>
     <script defer src="/js/frontend-log.js"></script>
-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/outfit@5.2.8/index.css">
-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-400.css">
-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-500.css">
-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-600.css">
-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-700.css">
-    <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;600;700&display=swap">
+    <!-- 网络字体只在桌面端拉，且延到首屏之后：手机上每次启动要连 6 个外网样式表（jsdelivr +
+         Google Fonts），弱网/无网时实测把 load 拖到 2.7 秒，而安卓 WebView 本来就有中文字体，
+         字体族里的 "PingFang SC" / "Microsoft YaHei" / sans-serif 回退能顶上。
+         桌面端也不让它们进关键路径：监听 window.load 之后才插入 <link>，
+         外网慢时首屏照常出，字体到了再换。 -->
+    <script>
+        (function () {
+            if (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) return;
+            var FONTS = [
+                'https://cdn.jsdelivr.net/npm/@fontsource-variable/outfit@5.2.8/index.css',
+                'https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-400.css',
+                'https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-500.css',
+                'https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-600.css',
+                'https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.8/chinese-simplified-700.css',
+                'https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@500;600;700&display=swap'
+            ];
+            var add = function () {
+                for (var i = 0; i < FONTS.length; i++) {
+                    var l = document.createElement('link');
+                    l.rel = 'stylesheet';
+                    l.href = FONTS[i];
+                    document.head.appendChild(l);
+                }
+            };
+            // load 之后再说：字体与首屏无关，抢带宽只会拖慢真正要用的 JS。
+            if (document.readyState === 'complete') setTimeout(add, 0);
+            else window.addEventListener('load', function () { setTimeout(add, 0); });
+        })();
+    </script>
     <!-- 覆盖层样式表必须全部住在 <head>，不能留到 body 末尾。
          浏览器解析到 <link> 才发起请求；放在 body 末尾时，首帧已经用「只有 base.css」的规则渲染过一遍：
          base.css 里大量声明取 var(--rd-*)，而那些变量由 themes.css 定义 —— 变量未定义时这些声明整条失效，
@@ -265,7 +302,7 @@
             <div id="sidebarModSlot" class="px-3 flex-shrink-0"></div>
 
             <div id="sidebarFooter" class="px-4 py-3 border-t border-white/50 flex-shrink-0">
-                <div id="appVersionFooter" data-version="2.2.1" class="text-center text-[10px] text-dim select-none">v2.2.1 · 魔女之旅</div>
+                <div id="appVersionFooter" data-version="2.2.2" class="text-center text-[10px] text-dim select-none">v2.2.2 · 魔女之旅</div>
             </div>
         </aside>
 
@@ -763,10 +800,10 @@
                 <section id="characterCard" class="rd-display-card settings-span-2">
                 <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 人设与世界观</div>
                 <section id="characterSettingsSection">
-                    <div class="mb-4 pb-3 border-b border-soft">
-                        <div class="modal-label flex items-center gap-2 mb-2">
-                            <span class="text-accent">✦</span> 人设
-                        </div>
+                        <div class="mb-4 pb-3 border-b border-soft">
+                            <div class="modal-label flex items-center gap-2 mb-2">
+                                <span class="text-accent">✦</span> 人设
+                            </div>
                         <div class="flex items-center gap-2 flex-wrap">
                             <select id="ccPresetSelect" class="modal-input text-sm" style="flex:1;min-width:150px"></select>
                             <button id="ccPresetNew" class="btn-secondary text-xs" type="button" title="基于当前内容新建一套人设">新建</button>
@@ -936,7 +973,7 @@
                             <div>
                                 <label class="text-xs text-[var(--text-muted)] mb-1 block" for="settingTavilyApiKey"><span id="searchKeyLabel">API Key</span></label>
                                 <div class="flex items-center gap-2">
-                                    <input id="settingTavilyApiKey" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" type="password" class="modal-input text-sm flex-1" placeholder="">
+                                    <input id="settingTavilyApiKey" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm flex-1 secret-input" placeholder="">
                                     <button id="testTavilyBtn" type="button" class="btn-secondary text-[11px]" style="padding:4px 10px;white-space:nowrap">测试</button>
                                 </div>
                                 <p id="searchKeyHint" class="text-[11px] text-[var(--text-muted)] leading-relaxed mt-1.5"></p>
@@ -1078,7 +1115,7 @@
                                         </div>
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">API Key</label>
-                                            <input id="settingTtsProviderKey" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" type="password" class="modal-input text-sm" placeholder="sk-...（只保存在本机）">
+                                            <input id="settingTtsProviderKey" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm secret-input" placeholder="sk-...（只保存在本机）">
                                         </div>
                                         <p id="ttsProtocolHint" class="text-[11px] text-dim leading-relaxed"></p>
                                         <div id="mimoTtsFields" class="space-y-3">
@@ -1230,7 +1267,7 @@
                                         </div>
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">API Key</label>
-                                            <input id="settingAsrProviderKey" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" type="password" class="modal-input text-sm" placeholder="sk-...（只保存在本机）">
+                                            <input id="settingAsrProviderKey" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm secret-input" placeholder="sk-...（只保存在本机）">
                                         </div>
                                         <p id="asrProtocolHint" class="text-[11px] text-dim leading-relaxed"></p>
                                         <div id="dashscopeAsrFields" class="space-y-3">
@@ -1273,7 +1310,7 @@
                                         </div>
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">API Key</label>
-                                            <input id="settingEmbeddingProviderKey" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" type="password" class="modal-input text-sm" placeholder="sk-...（只保存在本机）">
+                                            <input id="settingEmbeddingProviderKey" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm secret-input" placeholder="sk-...（只保存在本机）">
                                         </div>
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">模型</label>
@@ -1304,7 +1341,7 @@
                                         </div>
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">API Key</label>
-                                            <input id="settingRerankProviderKey" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" type="password" class="modal-input text-sm" placeholder="sk-...（只保存在本机）">
+                                            <input id="settingRerankProviderKey" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm secret-input" placeholder="sk-...（只保存在本机）">
                                         </div>
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">模型</label>
@@ -1557,15 +1594,20 @@
 
                         <div class="adv-duo">
                             <section id="authSettingsSection" class="adv-group">
-                                <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 访问密码（局域网）</div>
+                                <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 访问密码（启动解锁 / 局域网）</div>
                                 <div id="authStatusBox" class="text-[11px] text-dim mb-2 leading-relaxed">检测中…</div>
                                 <div class="flex flex-wrap items-center gap-2">
                                     <input id="authNewPwd" type="password" class="modal-input text-sm flex-1 min-w-[150px] py-1.5" placeholder="新密码（≥8 位，数字+字母/符号）" autocomplete="new-password">
                                     <input id="authNewPwd2" type="password" class="modal-input text-sm flex-1 min-w-[150px] py-1.5" placeholder="再输一次" autocomplete="new-password">
                                     <button id="authChangeBtn" class="btn-secondary text-xs" type="button">修改访问密码</button>
                                 </div>
+                                <div class="flex flex-wrap items-center gap-2 mt-2">
+                                    <input id="authClearPwd" type="password" class="modal-input text-sm flex-1 min-w-[150px] py-1.5" placeholder="当前密码（清除前需要验证）" autocomplete="current-password">
+                                    <button id="authClearBtn" class="btn-secondary text-xs" type="button" style="color:var(--rd-danger)">清除访问密码</button>
+                                </div>
                                 <div class="mt-2 set-note set-note-warn">
                                     <p class="text-[11px] leading-relaxed set-warn-text">⚠️ 这个密码是<b>整台电脑的钥匙</b>，请用 ≥8 位、同时含数字和其他字符（字母或符号）的密码；连错会逐次延长锁定。修改后密码会写入 <code>data/config.json</code>（明文，注意 data/ 备份安全），旧版的 <code>auth.json</code> 兼容读取、改密后删除。忘记密码：改 <code>data/config.json</code> 的 <code>password</code> 并重启；没有写就删除数据目录下的 <code>auth.json</code> 后重启，再回这里设置。</p>
+                                    <p class="text-[11px] leading-relaxed set-warn-text mt-1">清除密码后回到「未设置」状态：本机与局域网设备打开应用都不再需要登录，任何能连到这个端口的人都能使用全部功能（含导出全部聊天数据）。只在确定这台机器与网络环境可信时清除。</p>
                                 </div>
                             </section>
 
@@ -1996,6 +2038,8 @@
     <!-- router.js 必须排在 init.js 之前：init.js 在脚本求值阶段就会在 readyState=interactive 时直接启动，
          init 里的 applyInitial 要能拿到已经装好包装的 ElainaRouter。 -->
     <script defer src="/js/router.js"></script>
+    <!-- unlock.js 必须排在 init.js 之前：init 在启动最前面就要 await 锁屏结果。 -->
+    <script defer src="/js/unlock.js"></script>
 <script defer src="/js/init.js"></script>
     <script defer src="/js/mobile-shell.js"></script>
 

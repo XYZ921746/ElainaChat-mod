@@ -42,7 +42,14 @@ function fillSimpleProviderDetail(kind, prov) {
     const val = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
     val(isEmbedding ? 'settingEmbeddingProviderName' : 'settingRerankProviderName', prov.name || '');
     val(isEmbedding ? 'settingEmbeddingBaseUrl' : 'settingRerankBaseUrl', String(prov.baseUrl || ''));
-    val(isEmbedding ? 'settingEmbeddingProviderKey' : 'settingRerankProviderKey', getProviderSecret(prov.id));
+    const keyInput = document.getElementById(isEmbedding ? 'settingEmbeddingProviderKey' : 'settingRerankProviderKey');
+    if (keyInput) {
+        keyInput.value = '';
+        delete keyInput.dataset.secretDirty;
+        keyInput.dataset.secretRef = 'provider:' + prov.id;
+        keyInput.dataset.secretHint = 'sk-...（只保存在本机）';
+        keyInput.placeholder = secretInputPlaceholder(providerSecretConfigured(prov.id));
+    }
     val(isEmbedding ? 'settingEmbeddingModel' : 'settingRerankModel', String(prov.model || ''));
     const badge = document.getElementById(isEmbedding ? 'embeddingDefaultBadge' : 'rerankDefaultBadge');
     const currentDefault = String(isEmbedding ? state.settings.defaultEmbeddingProviderId : state.settings.defaultRerankProviderId || '');
@@ -64,7 +71,7 @@ function commitSimpleProviderDetail(kind) {
     prov.name = (nameInput && nameInput.value.trim()) || '未命名';
     prov.baseUrl = document.getElementById(baseId)?.value.trim() || '';
     const keyInput = document.getElementById(keyId);
-    if (keyInput) setProviderSecret(prov.id, keyInput.value);
+    if (keyInput) commitProviderSecretInput(prov.id, keyInput);
     prov.model = document.getElementById(modelId)?.value.trim() || '';
 }
 
@@ -118,9 +125,8 @@ async function deleteSimpleProvider(kind, id) {
     const ok = await showCustomConfirm('删除「' + ((prov && prov.name) || '未命名') + '」？\n\n它的 API Key 也会一并清掉。');
     if (!ok) return;
     s[kind + 'Providers'] = (s[kind + 'Providers'] || []).filter((p) => p.id !== id);
-    // 置空而不是 delete：空值会随密钥快照发给服务端，服务端据此把已删的 Key 从磁盘表清掉；
-    // 直接删属性的话快照里等于"没提"这个 ref，磁盘旧值会让已删的 Key 复活。
-    if (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') s.chatProviderKeys[id] = '';
+    // 置空而不是 delete：空值会作为“显式清空”的草稿发给服务端，服务端才会把已删的 Key 从密钥表清掉。
+    setProviderSecret(id, '');
     if (isEmbedding && s.defaultEmbeddingProviderId === id) s.defaultEmbeddingProviderId = (s.embeddingProviders[0] || {}).id || '';
     if (!isEmbedding && s.defaultRerankProviderId === id) s.defaultRerankProviderId = (s.rerankProviders[0] || {}).id || '';
     if (isEmbedding) { embeddingProviderEditingId = ''; embeddingProviderDetailOpen = false; }

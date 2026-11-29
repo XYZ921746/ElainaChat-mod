@@ -143,6 +143,18 @@ func main() {
 	// prune 必须等记忆回补跑完：备份文件是已升级设备上旧记忆的唯一出处，先删就找不回来了。
 	migrateLegacyMobileStore(cfg, dataStore, log)
 
+	// 密钥表回迁：main/secrets.enc 是「密钥表单独加密落盘」那份实现的产物，现在密钥表与其它键
+	// 一起留在 store.json。这里把该文件读回明文再删；解不开时**保留文件**并告警，
+	// 不替用户做不可逆的决定。必须排在全部 Store 迁移之后 —— 那些迁移会重写 store.json。
+	if store.SecretsCipherAvailable() {
+		if migrated, cipherErr := dataStore.MigrateCipherToPlaintext(); cipherErr != nil {
+			log.Warnf("Store", "加密密钥表无法解回明文（已保留 %s 未删，Key 需从备份恢复）：%v",
+				"main/"+store.SecretsCipherFileName(), cipherErr)
+		} else if migrated {
+			log.Infof("Store", "加密密钥表已回迁为明文（%s 已删除）", "main/"+store.SecretsCipherFileName())
+		}
+	}
+
 	pluginHost := loadPlugins(cfg, log, dataStore)
 	relayHandler := relay.New(log)
 	// 服务商代理的 Key 解析：Web 端请求体不再携带 Key，按 keyRef 从服务端密钥表读；

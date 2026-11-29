@@ -270,10 +270,10 @@ function renderModelAddForm() {
         + '<div class="model-add-field"><label>模型</label>'
         + '<input class="modal-input" data-ma-model-input value="' + escapeHtml(s.model) + '" placeholder="如：deepseek-chat"></div>'
         + '<div class="model-add-field is-full"><label>接口地址</label>'
-        + '<input class="modal-input" data-ma-url value="' + escapeHtml(s.url) + '" placeholder="https://api.deepseek.com/v1" ' + (s.fixed ? 'disabled' : '') + '>'
+        + '<input class="modal-input" data-ma-url autocomplete="off" value="' + escapeHtml(s.url) + '" placeholder="https://api.deepseek.com/v1" ' + (s.fixed ? 'disabled' : '') + '>'
         + '<span class="model-add-hint">' + (s.fixed ? '官方固定端点，无需填写地址。' : '带版本段（如 /v1）。') + '</span></div>'
         + '<div class="model-add-field is-full"><label>API Key</label>'
-        + '<input class="modal-input" data-ma-key type="password" autocomplete="new-password" value="' + escapeHtml(s.key) + '" placeholder="sk-...（只保存在本机）"></div>'
+        + '<input class="modal-input secret-input" data-ma-key type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="' + escapeHtml(s.key) + '" placeholder="sk-...（只保存在本机）"></div>'
         + protocolRow
         + '</div>'
         + '<div class="model-add-field is-full">'

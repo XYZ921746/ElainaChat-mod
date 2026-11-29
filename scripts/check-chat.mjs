@@ -48,21 +48,21 @@ async function caseProviders(c) {
     // 这种请求注定 400，必须在本地抛准确的码，而不是让服务端把它误报成"没填 Key"（卡片上明明有 Key）。
     console.log('=== 1b. 默认模型对失效的本地预检（误导性报错的修复）===');
     const coreChatSrc = readFileSync(path.join(ROOT, 'web', 'js', 'core-chat.js'), 'utf8');
-    c.ok(/const hasInlineKey = String\(settings\.apiKey \|\| ''\)\.trim\(\) !== '';\s*\n\s*const hasKeyRef = String\(settings\.providerId \|\| ''\)\.trim\(\) !== '';\s*\n\s*if \(!hasInlineKey && !hasKeyRef\) \{/.test(core),
-        '★ callChatAPI 发送前预检：providerId 与 inline Key 都空时不发请求');
+    c.ok(/const hasInlineKey = String\(settings\.apiKey \|\| ''\)\.trim\(\) !== '';\s*\n\s*const hasKeyRef = String\(settings\.providerId \|\| ''\)\.trim\(\) !== ''\s*\n\s*\|\| String\(settings\.secretKeyRef \|\| ''\)\.trim\(\) !== '';\s*\n\s*if \(!hasInlineKey && !hasKeyRef\) \{/.test(core),
+        '★ callChatAPI 发送前预检：providerId / secretKeyRef 与 inline Key 都空时不发请求');
     c.ok(/'DEFAULT_MODEL_NOT_SET'/.test(core) && /'NO_CHAT_PROVIDER'/.test(core),
         '★ 两个码分开"有 Key 没选默认"与"完全没配"');
-    c.ok(/chatProviderKeys \|\| \{\}/.test(core), '指引方向由 chatProviderKeys 判定（前端有而服务端没有的信息）');
+    c.ok(/anyProviderSecretConfigured\(\)/.test(core), '指引方向由服务端存在表判定（页面不读 Key 原文）');
     for (const code of ['DEFAULT_MODEL_NOT_SET', 'NO_CHAT_PROVIDER']) {
         c.ok(new RegExp("case '" + code + "'").test(coreChatSrc), '页面有 ' + code + ' 的展示分支');
     }
     // 连接测试的草稿 Key 必须能直发：网关请求体只在 forceInline 时带 Key ——
     // 检测按钮不传 forceInline 的话，填了 Key 也永远报「需要填写 Key」（第 136 周期修的正是这个回归）。
-    c.ok(/providerKeyPayload\(settings\.providerId \? 'provider:' \+ settings\.providerId : '', settings\.apiKey,[\s\S]{0,400}?settings\.forceInlineKey === true\)/.test(core),
-        '★ callChatAPI 透传 forceInlineKey（连接测试的草稿 Key 才能直发）');
+    c.ok(/providerKeyPayload\(settings\.providerId \? 'provider:' \+ settings\.providerId : String\(settings\.secretKeyRef \|\| ''\), settings\.apiKey,[\s\S]{0,400}?settings\.forceInlineKey === true\)/.test(core),
+        '★ callChatAPI 透传 forceInlineKey / secretKeyRef（已保存走 keyRef，草稿才直发）');
     const providersSrc = readProviders();
-    c.ok(/providerId: String\(providerId \|\| ''\),\s*\n\s*forceInlineKey: true,/.test(providersSrc),
-        '★ 检测草稿带 providerId（空框时 keyRef 回退已存 Key）与 forceInlineKey');
+    c.ok(/providerId: String\(providerId \|\| ''\),\s*\n\s*forceInlineKey: secretInputDirty\(keyInput\),/.test(providersSrc),
+        '★ 检测草稿带 providerId；只有刚输入的草稿才 inline（已保存走 keyRef）');
 
     // 只有思考没有正文：网关强制开思考、又不认 thinking 字段时，闲聊的 900 会在正文开始前被思考吃光。
     // 主聊天路径与子代理路径都必须能用更大预算重试一次，否则用户那句消息直接报错。
@@ -517,8 +517,31 @@ async function caseModelList(c) {
         const removeStart = provSrc.indexOf('function removeChatProviderModelById');
         const removeEnd = provSrc.indexOf('async function deleteChatProviderById');
         const removeFn = (removeStart >= 0 && removeEnd > removeStart) ? provSrc.slice(removeStart, removeEnd) : '';
-        check('★ 移除模型同时移出已配置与候选清单',
-            /selectedModels[\s\S]{0,200}\.filter/.test(removeFn) && /prov\.models[\s\S]{0,200}\.filter/.test(removeFn), true);
+        // 移除已配置只撤勾选：候选清单归「获取模型」与预设所有，删掉它会让模型从两张清单同时消失。
+        check('★ 移除已配置模型只撤勾选，候选清单保留（移除后回到可选列表）',
+            /prov\.selectedModels[\s\S]{0,200}\.filter/.test(removeFn) && !/prov\.models\s*=/.test(removeFn), true);
+
+        // 行为用例：直接跑移除函数，钉住「候选模型回到可选段 / 手工模型彻底消失」两种结果。
+        const removeSandbox = makeVmSandbox({ state: { settings: {} } });
+        vm.runInContext(extractFnFrom(provSrc, 'removeChatProviderModelById')
+            + '\nglobalThis.removeChatProviderModelById = removeChatProviderModelById;',
+        removeSandbox, { filename: 'providers-chat.js#remove-model' });
+        removeSandbox.state.settings = {
+            chatProviders: [
+                { id: 'p1', models: ['candidate-a', 'candidate-b'], selectedModels: ['candidate-a', 'candidate-b'] },
+                { id: 'p2', models: [], selectedModels: ['manual-model'] }
+            ],
+            defaultChatModel: { providerId: 'p1', model: 'candidate-a' },
+            fallbackChatModels: []
+        };
+        removeSandbox.removeChatProviderModelById('p1', 'candidate-a');
+        removeSandbox.removeChatProviderModelById('p2', 'manual-model');
+        const rp1 = removeSandbox.state.settings.chatProviders[0];
+        const rp2 = removeSandbox.state.settings.chatProviders[1];
+        check('★ 移除候选模型：候选清单原样保留（回到可选段）', rp1.models, ['candidate-a', 'candidate-b']);
+        check('★ 移除候选模型：只从已配置撤出，默认指向换到剩下的模型', [rp1.selectedModels, removeSandbox.state.settings.defaultChatModel],
+            [['candidate-b'], { providerId: 'p1', model: 'candidate-b' }]);
+        check('★ 移除手工模型：不在候选清单，已配置里也不再出现', [rp2.models, rp2.selectedModels], [[], []]);
 
         const addStart = provSrc.indexOf("if (ev.target.closest('.cpc-add-model'))");
         const addEnd = provSrc.indexOf("if (ev.target.closest('.cpc-enable-model'))");
@@ -528,7 +551,7 @@ async function caseModelList(c) {
 
         // 添加供应商页不再要求“先保存再进详情获取”：保存前就能拉候选。
         check('★ 添加页有「获取模型」入口', /data-ma-fetch/.test(provSrc) && /async function fetchModelAddModels/.test(provSrc), true);
-        check('★ 候选清单里的历史遗留条目可单独删除', /cpc-forget-model/.test(provSrc), true);
+        check('★ 可选模型行只提供「＋ 加入」，不设移除按钮', /cpc-forget-model/.test(provSrc), false);
     }
 
     console.log('\n— 走服务端代理（请求构造 / 认证降级 / 响应解析在 Go）—');

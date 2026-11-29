@@ -105,7 +105,12 @@ async function caseDataApi(c) {
         {
             const misc = JSON.parse(await readFile(path.join(dataDir, 'main', 'store.json'), 'utf8'));
             ok(misc.elaina_open_settings !== undefined, 'store.json 保留设置');
-            ok(misc.elainachat_open_api_secrets !== undefined, 'store.json 保留 API Key');
+            // 密钥表与其他键一起留在 store.json（明文）。旧版的 secrets.enc 由启动时一次性回迁后删除，
+            // 迁移完成后不应再存在；它一旦残留，说明回迁没跑或解不开（那会打告警日志）。
+            ok(misc.elainachat_open_api_secrets !== undefined, 'store.json 保留 API Key（与其它键同处一份）');
+            ok(!existsSync(path.join(dataDir, 'main', 'secrets.enc')),
+                '旧版加密文件已回迁并删除（不再单独加密落盘）');
+            ok(!bootLog().includes('密钥表已加密'), '启动日志不再报告「密钥表已加密」');
             ok(misc.elaina_open_character_cards === undefined, 'store.json 不再含人设卡');
         }
 
@@ -503,8 +508,10 @@ async function caseDataAuthority(c) {
             const ctx5 = await browser.newContext();
             const page5 = await ctx5.newPage();
             await page5.goto(BASE, { waitUntil: 'domcontentloaded' });
-            await waitFor(() => page5.evaluate(() => typeof window.Store !== 'undefined'),
-                { timeoutMs: 15000, label: '页面 Store 就绪' });
+            // 等启动真正结束（设置迁移会写设置包）：只等 Store 会在迁移落盘前写入，随后被启动收尾覆盖。
+            await waitFor(() => page5.evaluate(() => window.ElainaBootDone === true),
+                { timeoutMs: 25000, label: '页面启动完成' });
+            await page5.evaluate(() => Store._flush());
 
             await page5.evaluate(() => Store.setItem('elaina_open_settings',
                 JSON.stringify({ model: 'SENTINEL-BEFORE-DELETE' })));
@@ -676,13 +683,11 @@ async function caseSingleSource(c) {
         const PLATFORM_RE = /isNativePlatform|Capacitor\.Plugins|Capacitor\.getPlatform/;
         // 例外清单是功能差异而非数据分叉：数据存储两端必须共用（只放行 store.js）；
         // 原生插件是 APK 独有能力，天然分支且不产生两套业务逻辑。
+        // 白名单与 AGENTS.md D5 的判定栏一一对应：只放行 store.js（存储层）与 core.js（原生适配段）。
+        // data.js / voice.js / agent.js / settings.js 已无平台分支，留着放行等于给将来的分叉开静默口子。
         const ALLOWED_PLATFORM = {
             'store.js': '数据后端分支（唯一允许的存储差异）',
-            'core.js': 'BYOK 原生 HTTP 插件（APK 用原生绕 CORS，Web 走本机中转）',
-            'data.js': 'API Key 的原生 Keystore（APK 有安全存储，Web 没有）',
-            'voice.js': 'TTS 原生插件（APK 用系统 TTS，Web 用 HTTP 接口）',
-            'agent.js': '手机操作（APK 独有功能，Web 没有这个概念）',
-            'settings.js': '备份文件的导入导出（APK 用 Filesystem 选/读文件）',
+            'core.js': '原生适配段（BYOK 原生 HTTP 插件等 APK 独有能力）',
         };
         const branched = [];
         for (const [f, text] of Object.entries(src)) {
@@ -871,6 +876,8 @@ async function caseSingleSource(c) {
         const serverData = {
             'elaina_open_settings': JSON.stringify({ model: 'server-model' }),
             'elaina_open_conversations': '[]',
+            // 服务模式会把密钥表随 /api/store 发给页面；缓存落盘时必须剔除（Keystore 才是落盘处）。
+            'elainachat_open_api_secrets': JSON.stringify({ chatProviderKeys: '{"p1":"sk-cache-secret"}' }),
         };
         // 旧 store.json 里的键不在服务端快照里：必须被 replace 清掉，不能“复活”。
         const disk = new Map([['store.json', JSON.stringify({
@@ -904,6 +911,10 @@ async function caseSingleSource(c) {
         const cached = JSON.parse(disk.get('store.cache.json') || '{}');
         ok(cached['elaina_theme'] === 'dark',
             '★ APK：写入成功后同步 store.cache.json（只在服务未就绪时读）');
+        ok(S.getItem('elainachat_open_api_secrets') === serverData['elainachat_open_api_secrets'],
+            'APK：内存里保留密钥表（启动回填 / keyRef 同步仍可用）');
+        ok(!Object.prototype.hasOwnProperty.call(cached, 'elainachat_open_api_secrets'),
+            '★★ APK：store.cache.json 不写密钥表明文（Keystore 之外不留副本）');
 
         // 重启：新沙箱、同一份磁盘；服务端是权威。
         {
@@ -1208,11 +1219,13 @@ async function caseMultiDeviceSync(c) {
         pageB.on('pageerror', (e) => errsB.push(e.message));
 
         await pageA.goto(BASE, { waitUntil: 'domcontentloaded' });
-        // 等"Store 真的可用"这个事实，而不是猜一个固定毫秒数（猜短了随机假红，猜长了白等）
+        // 等启动真正结束：设置迁移会 persistSettings，启动没跑完就改设置会被它覆盖。
         const readyA = await waitFor(() => pageA.evaluate(() => typeof window.Store !== 'undefined'
-            && typeof window.Store?.subscribeRemote === 'function'), { timeoutMs: 15000 });
+            && typeof window.Store?.subscribeRemote === 'function'
+            && window.ElainaBootDone === true), { timeoutMs: 20000 });
         await pageB.goto(BASE, { waitUntil: 'domcontentloaded' });
-        const readyB = await waitFor(() => pageB.evaluate(() => typeof window.Store !== 'undefined'), { timeoutMs: 15000 });
+        const readyB = await waitFor(() => pageB.evaluate(() => typeof window.Store !== 'undefined'
+            && window.ElainaBootDone === true), { timeoutMs: 20000 });
 
         const subA = await pageA.evaluate(() => ({
             hasStore: typeof window.Store !== 'undefined',
@@ -1222,6 +1235,9 @@ async function caseMultiDeviceSync(c) {
         const subB = await pageB.evaluate(() => ({
             clientId: window.Store?.clientId?.(),
         }));
+        // 启动迁移可能还排着防抖写：先冲掉，否则后面写进去的设置会被它覆盖。
+        await pageA.evaluate(() => Store._flush());
+        await pageB.evaluate(() => Store._flush());
         console.log('A clientId:', subA.clientId, ' B clientId:', subB.clientId);
         c.ok(readyA && readyB, '两个页面都完成了 Store 初始化（等到事实，不是等固定时长）');
         c.ok(subA.hasSubscribe, 'Store.subscribeRemote 存在');
@@ -1242,10 +1258,22 @@ async function caseMultiDeviceSync(c) {
         c.ok(themeB.domAttr === 'dark', '★ B 的界面真的应用了深色（不只是数据变了）', String(themeB.domAttr));
 
         console.log('\n=== A 改设置，B 是否自动同步 ===');
-        await pageA.evaluate(() => {
-            state.settings.model = 'SYNC-FROM-DEVICE-A';
-            persistSettings();
-        });
+        // 另一台设备的启动迁移可能还排着设置落盘（防抖 800ms）：它晚到会把这次改动盖回去。
+        // 所以这里以「服务端真的存下了 A 的值」为准，必要时重写一次，再等 B 收到。
+        const serverSettingsModel = async () => {
+            const s = await (await fetch(BASE + '/api/store')).json();
+            try { return JSON.parse((s.data || {}).elaina_open_settings || '{}').model; } catch (e) { return ''; }
+        };
+        for (let attempt = 0; attempt < 5; attempt++) {
+            await pageA.evaluate(() => {
+                state.settings.model = 'SYNC-FROM-DEVICE-A';
+                persistSettings();
+                Store._flush();
+            });
+            const landed = await waitFor(async () => (await serverSettingsModel()) === 'SYNC-FROM-DEVICE-A',
+                { timeoutMs: 4000, label: 'A 的设置落到服务端' });
+            if (landed) break;
+        }
         await waitFor(async () => (await pageB.evaluate(() => state.settings.model)) === 'SYNC-FROM-DEVICE-A',
             { timeoutMs: 10000, label: 'B 收到设置变化' });
         const modelB = await pageB.evaluate(() => state.settings.model);
@@ -1950,15 +1978,14 @@ async function caseLegacyConversionAndVector(c) {
         c.ok(loadFn.includes('readWebSecretsObject()') && loadFn.includes('backfill'),
             'APK 原生读取分支内做密钥表回填（旧 Key 在 APK 上才拿得到）');
 
-        // 多设备同步落地只写磁盘表，Keystore 不会自己跟上（回填只补空）：
-        // 远端换过的 Key 在本机 Keystore 里还是旧值，下次快照同步又把旧值推回去（旧压新）。
-        // 落地点必须差量写透：值不同（含显式空值）setSecret，"没提及"的名字不动。
-        c.ok(persistence.includes('function syncNativeSecretsWithStore')
-            && /loadApiSecrets\(\)\.then\(syncNativeSecretsWithStore\)/.test(persistence),
-            '★ 多设备同步落地后差量写透 Keystore（旧压新断源头）');
-        c.ok(/hasOwnProperty\.call\(stored, name\)/.test(persistence)
-            && /canonicalSecretText\(incoming\) !== canonicalSecretText\(state\.settings\[name\]\)/.test(persistence),
-            '★ 写透按"提及 + 内容变化"判定（键序差异不算变化，未提及不清本机）');
+        // 多设备同步落地 / 启动同步：Keystore 的整份表由原生层直接 POST 给 Go 服务，
+        // 页面不再逐名读取 Key 原文（否则又回到“JS 持有全部 Key”）。
+        c.ok(persistence.includes('function syncNativeSecretsToNode')
+            && /nativePlugin\.syncToNode/.test(persistence)
+            && /typeof nativePlugin\.syncToNode === 'function'/.test(persistence),
+            '★ APK 启动时由原生层把 Keystore 整份同步给 Go（页面不读 Key 原文）');
+        c.ok(persistence.includes('function legacyLoadPlaintextSecrets'),
+            '旧服务端 / 旧壳保留一次性回退路径（否则升级即丢 Key）');
     }
 
     // 备份口径：Key 与供应商进备份、访问密码不进；APK 导出时要把 Keystore 里的 Key 一并带上，
@@ -1969,14 +1996,16 @@ async function caseLegacyConversionAndVector(c) {
         const backupGo = read('server/internal/store/backup.go');
         const serviceGo = read('server/internal/httpapi/service.go');
 
-        // 导出前会问一次「要不要含 Key」：默认不含（备份是明文 zip），选含时才把 Keystore 的 Key 交上去。
-        c.ok(backup.includes('function exportSecretsHeader')
-            && backup.includes('function askIncludeSecretsInBackup'),
-            '★★ APK 导出备份时可带上 Keystore 里的 Key（用户显式选择，默认不含）');
+        // 导出**一律**带上 Key：备份的用途就是换机 / 重装后不必逐个重填，
+        // 所以没有「要不要含 Key」的询问分支，两条导出路径都无条件附密钥表。
+        c.ok(backup.includes('function exportSecretsHeader'),
+            '★ 导出时把 Keystore 里的 Key 读出来交给服务端');
+        c.ok(!backup.includes('askIncludeSecretsInBackup'),
+            '★★ 不再询问「要不要含 Key」：备份一律带 Key（少一条可选分支 = 少一种「选错就丢 Key」）');
         // 两条导出路径都必须同时带上「密钥表」与「本机凭据」：漏掉凭据时服务模式直接 401，
         // 用户看到的是「导出失败」而不是「少几个 Key」—— 两种都算导出不可用。
-        c.ok((backup.match(/dataApiHeaders\(withSecrets \? await exportSecretsHeader\(\) : undefined\)/g) || []).length >= 2,
-            '两条导出路径（SAF 分块 / 普通下载）都按用户选择带密钥表，且都带本机凭据');
+        c.ok((backup.match(/dataApiHeaders\(await exportSecretsHeader\(\)\)/g) || []).length >= 2,
+            '两条导出路径（SAF 分块 / 普通下载）都无条件带密钥表，且都带本机凭据');
         c.ok(dataGo.includes('exportSecretsHeader = "X-Elaina-Secrets"'),
             '服务端用独立请求头收密钥表（查询串会进访问日志）');
         c.ok(/strings\.TrimSpace\(value\) == ""[\s\S]{0,120}continue/.test(dataGo)
@@ -2016,6 +2045,9 @@ async function caseLegacyConversionAndVector(c) {
                 fn ? '没找到 fetch(dataApiUrl(\'/api/store\'))' : '函数体没取到');
             c.ok(!/Store\.getItem\(\s*['"]elainachat_open_api_secrets/.test(fn),
                 '★★ 不得读 Store.getItem（那是导入前的内存缓存，会把旧值/空壳写进 Keystore）');
+            c.ok(/nativePlugin\.importFromNode/.test(fn)
+                && /typeof nativePlugin\.importFromNode === 'function'/.test(fn),
+                '★★ 新壳由原生层从 /api/secrets/export 读整份表并写 Keystore（页面不经手）');
         }
         // 回填判「有没有值」不能只看字符串非空：chatProviderKeys 的空壳（{"prov_x":""} / {}）
         // 是非空字符串却不承载任何 Key，当它有值就等于永久挡住回填。

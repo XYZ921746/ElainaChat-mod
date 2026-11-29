@@ -5,6 +5,14 @@ async function saveSettings(opts) {
     const silent = Boolean(opts && opts.silent);
     const ttsLang = document.querySelector('input[name="ttsLang"]:checked')?.value || 'chinese';
     const replyDisplayMode = document.querySelector('input[name="replyDisplayMode"]:checked')?.value || DEFAULT_SETTINGS.replyDisplayMode;
+    const searchProviderId = SEARCH_PROVIDERS[document.getElementById('settingSearchProvider')?.value]
+        ? document.getElementById('settingSearchProvider').value : DEFAULT_SEARCH_PROVIDER;
+    const searchKeyName = 'searchApiKey_' + searchProviderId;
+    const searchKeyInput = document.getElementById('settingTavilyApiKey');
+    commitSettingSecretInput(searchKeyName, searchKeyInput);
+    const nextSearchKey = secretKeylessMode
+        ? (draftSettingSecrets[searchKeyName] || '')
+        : secretInputNextValue(searchKeyInput, state.settings[searchKeyName] || '');
     const providerSettings = readProviderSettingsForm();
     if (!providerSettings.baseUrl) {
         if (!silent) showCustomAlert('自定义模式下必须填写 API Base URL。', '设置未保存');
@@ -53,9 +61,8 @@ async function saveSettings(opts) {
         searchProvider: SEARCH_PROVIDERS[document.getElementById('settingSearchProvider')?.value]
             ? document.getElementById('settingSearchProvider').value : DEFAULT_SEARCH_PROVIDER,
         // Key 写进当前服务商那一格，不覆盖别家的 —— 换回来时原来的 Key 还在。
-        ['searchApiKey_' + (SEARCH_PROVIDERS[document.getElementById('settingSearchProvider')?.value]
-            ? document.getElementById('settingSearchProvider').value : DEFAULT_SEARCH_PROVIDER)]:
-            document.getElementById('settingTavilyApiKey')?.value.trim() || '',
+        // 输入框空着且没被编辑过 = 保留已保存的 Key；只有编辑后清空才删。
+        [searchKeyName]: nextSearchKey,
         // 条数收敛到当前服务商的上限内；解析失败回落 5（0 条等于什么都没搜）
         tavilyMaxResults: Math.max(1, Math.min(
             (SEARCH_PROVIDERS[document.getElementById('settingSearchProvider')?.value] || SEARCH_PROVIDERS[DEFAULT_SEARCH_PROVIDER]).maxResultsLimit,
@@ -149,6 +156,12 @@ function bindSettingsAutoSave() {
         // 插件页 #tab-mods 里的控件不归宿主管
         if (t.closest('#tab-mods')) return;
         if (t.matches('button, [type="button"], [type="submit"], [type="file"]')) return;
+        // 密钥框在输入过程中不自动保存半截 Key（否则每 300ms 存一次前缀）；
+        // change（失焦）继续往下走，安排一次正式保存。
+        if (t.matches('.secret-input') && ev.type === 'input') {
+            t.dataset.secretDirty = '1';
+            return;
+        }
         scheduleAutoSave();
     };
     panel.addEventListener('change', onEdit, true);

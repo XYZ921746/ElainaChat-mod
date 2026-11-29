@@ -12,7 +12,13 @@ async function refreshAuthStatus() {
         const json = await res.json();
         if (!json.ok) { box.textContent = '无法获取鉴权状态'; return; }
         const managed = Boolean(json.passwordManagedByConfig);
-        if (json.isAdmin) {
+        if (IS_NATIVE_APP) {
+            // 手机端这一栏讲的不是局域网共享，而是启动锁屏：设了密码后每次打开都要先解锁，
+            // 而手机上没有任何"改 config.json 里的 password"的入口，忘记就等于打不开。
+            box.innerHTML = json.isDefaultPassword
+                ? '当前是本机。<b>尚未设置访问密码</b>：现在打开应用不需要解锁，任何拿到这台手机的人都能直接看聊天记录。建议在下方设置一个密码。'
+                : '当前已设置访问密码：<b>每次启动应用都会先要求输入它</b>。手机上没有找回入口，忘记密码将无法进入应用（只能清除本应用数据，聊天记录会一并删除）——建议在电脑端定期导出备份。';
+        } else if (json.isAdmin) {
             // 改密会把新密码写进 data/config.json，所以 managed 时输入框必须保持可用：
             // 禁用的话用户改一次密就再也改不了第二次。
             box.innerHTML = managed
@@ -30,6 +36,41 @@ async function refreshAuthStatus() {
     } catch (e) {
         // 本机服务不可用（或页面不在服务模式）：不显示状态，避免把失败说成功能
         box.textContent = '无法获取本机访问密码状态（本地服务可能未启动）。';
+    }
+}
+
+/** 清除访问密码：等于取消整道闸门，必须验当前密码 + 二次确认。
+ *  确认文案要把后果说全（局域网设备不再需要登录、任何能连到端口的人都能导出全部聊天数据）。 */
+async function clearAccessPassword() {
+    const cur = document.getElementById('authClearPwd');
+    const current = (cur && cur.value ? cur.value : '').trim();
+    if (!current) { showCustomAlert('请先填写当前密码，清除密码前需要验证。', '清除访问密码'); return; }
+    const ok = await showCustomConfirm(
+        '确定清除访问密码？\n\n'
+        + '清除后回到「未设置」状态：\n'
+        + '· 本机与局域网设备打开应用都不再需要登录\n'
+        + '· 任何能连到这个端口的人都能使用全部功能，包括导出全部聊天记录\n'
+        + '· 已登录的设备全部退出\n\n'
+        + '想重新启用，回来这里再设一个密码即可。',
+        '⚠️ 清除访问密码');
+    if (!ok) return;
+    try {
+        const res = await fetch('/api/auth/clear-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ current })
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!json.ok) { showCustomAlert(json.message || '清除失败', '清除访问密码'); return; }
+        if (cur) cur.value = '';
+        const a = document.getElementById('authNewPwd');
+        const b = document.getElementById('authNewPwd2');
+        if (a) a.value = '';
+        if (b) b.value = '';
+        await showCustomAlert('访问密码已清除。本机与局域网设备打开应用都不再需要登录。', '清除访问密码');
+        location.href = '/';
+    } catch (e) {
+        showCustomAlert('清除失败：' + (e.message || e), '清除访问密码');
     }
 }
 

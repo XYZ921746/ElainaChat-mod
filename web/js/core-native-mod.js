@@ -521,13 +521,15 @@ if (IS_NATIVE_APP) {
             await node.start();   // 幂等；只调一次，不依赖停止后重启（行为未验证）
             const startedAt = Date.now();
             let state = null;
+            // 就绪轮询间隔从 200ms 收到 50ms：这段在首屏关键路径上（拿不到 base 就读不到数据），
+            // 服务通常几百毫秒就起来，200ms 间隔平均白等 100ms。20 秒上限不变，只是探得更勤。
             while (Date.now() - startedAt < 20000) {
                 state = await node.status();
                 if (state && state.ready && Number(state.port) > 0) break;
                 if (state && state.started === false && state.lastError) {
                     throw new Error(String(state.lastError));
                 }
-                await new Promise((resolve) => setTimeout(resolve, 200));
+                await new Promise((resolve) => setTimeout(resolve, 50));
             }
             if (!(state && state.ready && Number(state.port) > 0)) {
                 throw new Error('等内嵌服务就绪超时（20s）');
@@ -555,7 +557,11 @@ if (IS_NATIVE_APP) {
         }
     })();
 
-    /** 轮询等 Capacitor 把 ElainaNode 插件注册进来（超时返回 null，不是错误） */
+    /** 等 Capacitor 把 ElainaNode 插件注册进来（超时返回 null，不是错误）。
+     *  插件由原生侧异步注入，页面脚本求值时通常还没到。这里用「先查一次 + 短间隔轮询」：
+     *  注入完成没有事件可监听（Capacitor 不广播），只能轮询；但间隔从 100ms 收到 20ms，
+     *  因为这段等待在首屏关键路径上 —— 平均白等时间从 50ms 降到 10ms，
+     *  且注入恰好发生在轮询边界时不会再多等一整个间隔。 */
     function waitForNodePlugin(timeoutMs) {
         const deadline = Date.now() + timeoutMs;
         return new Promise((resolve) => {
@@ -563,7 +569,7 @@ if (IS_NATIVE_APP) {
                 const plugin = window.Capacitor?.Plugins?.ElainaNode;
                 if (plugin && typeof plugin.start === 'function') { resolve(plugin); return; }
                 if (Date.now() >= deadline) { resolve(null); return; }
-                setTimeout(tick, 100);
+                setTimeout(tick, 20);
             };
             tick();
         });

@@ -2797,8 +2797,490 @@ async function caseServerFetchInstall(c) {
     c.ok(!/market-compare/.test(market), '不再为版本判定发网络请求');
 }
 
+
+// D12 / D16 / D18 的可执行版：这三条原先只写在 AGENTS.md 的散文里，靠人工评审兜 ——
+// 漂了也没人知道。落成检查后，「规则类」的重复发现就不会在每轮评审里重新出现。
+async function caseContractRules(c) {
+    console.log('\n=== D12 web/js 不得新增编号文件 ===');
+    {
+        // 历史教训：app-01-core … app-07-init 这批编号命名看文件名判断不出职责，
+        // 已按领域名重命名，编号命名不再允许。
+        const dir = path.join(WEB, 'js');
+        const offenders = readdirSync(dir).filter((f) => /^app-\d{2}-/.test(f));
+        c.ok(offenders.length === 0, '★ web/js 下没有 app-NN- 形式的编号文件（D12）', offenders.join('、'));
+    }
+
+    console.log('\n=== D16 每个 defineSlot 必须声明 spec 形状 ===');
+    {
+        const hostSlots = readFileSync(path.join(WEB, 'js', 'host-slots.js'), 'utf8');
+
+        /** 从 open 位置起按括号配平取出括号内的文本（跳过字符串与注释）。 */
+        const extractParen = (src, openIdx) => {
+            let depth = 0;
+            let quote = '';
+            for (let i = openIdx; i < src.length; i++) {
+                const ch = src[i];
+                if (quote) {
+                    if (ch === String.fromCharCode(92)) { i++; continue; }
+                    if (ch === quote) quote = '';
+                    continue;
+                }
+                if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+                if (ch === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
+                if (ch === '(') depth++;
+                else if (ch === ')') { depth--; if (depth === 0) return src.slice(openIdx + 1, i); }
+            }
+            return null;
+        };
+        /** 把参数表按顶层逗号切开。 */
+        const splitArgs = (argText) => {
+            const out = [];
+            let depth = 0;
+            let quote = '';
+            let start = 0;
+            for (let i = 0; i < argText.length; i++) {
+                const ch = argText[i];
+                if (quote) {
+                    if (ch === String.fromCharCode(92)) { i++; continue; }
+                    if (ch === quote) quote = '';
+                    continue;
+                }
+                if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+                if (ch === '{' || ch === '[' || ch === '(') depth++;
+                else if (ch === '}' || ch === ']' || ch === ')') depth--;
+                else if (ch === ',' && depth === 0) { out.push(argText.slice(start, i)); start = i + 1; }
+            }
+            out.push(argText.slice(start));
+            return out;
+        };
+
+        const calls = [];
+        const re = /\.defineSlot\s*\(/g;
+        let m;
+        while ((m = re.exec(hostSlots)) !== null) {
+            const argText = extractParen(hostSlots, m.index + m[0].length - 1);
+            if (argText == null) continue;
+            const nameMatch = argText.match(/^\s*'([^']+)'/);
+            calls.push({ name: nameMatch ? nameMatch[1] : '(未识别)', args: splitArgs(argText) });
+        }
+        c.ok(calls.length >= 6, '能解析到 defineSlot 调用（数量异常说明解析口径漂了）', '解析到 ' + calls.length + ' 个');
+        for (const call of calls) {
+            const impl = (call.args[1] || '').trim();
+            // containerSlot(...) 自带 spec（形状由它统一给），直接调用视为满足。
+            if (/^containerSlot\s*\(/.test(impl)) {
+                c.ok(true, `插槽 ${call.name} 用 containerSlot（自带 spec）`);
+                continue;
+            }
+            const hasSpec = /spec\s*:\s*\{/.test(impl);
+            const hasRequired = /required\s*:\s*\[/.test(impl);
+            const hasTypes = /types\s*:\s*\{/.test(impl);
+            c.ok(hasSpec && hasRequired && hasTypes,
+                `★ 插槽 ${call.name} 的 spec 声明了 required 与 types（D16：不声明时插件少传字段会推迟到渲染才报错）`,
+                hasSpec ? (hasRequired ? (hasTypes ? '' : '缺 types') : '缺 required') : '缺 spec');
+        }
+        // 反向：defineSlot 的实现本身必须校验 spec（否则「必须有 spec」只是约定，没有强制力）。
+        const slotsSrc = readFileSync(path.join(WEB, 'js', 'mods-slots.js'), 'utf8');
+        c.ok(/function defineSlot[\s\S]{0,1200}?validateSlotSpec/.test(slotsSrc),
+            '★ defineSlot 会调 validateSlotSpec（D16 的强制点在实现里，不只是注释）');
+    }
+
+    console.log('\n=== D18 重能力必须按能力组下发 ===');
+    {
+        const utilsSrc = readFileSync(path.join(WEB, 'js', 'mods-utils.js'), 'utf8');
+        const modsSrc = readFileSync(path.join(WEB, 'js', 'mods.js'), 'utf8');
+        const hostSrc = readFileSync(path.join(WEB, 'js', 'mods-host.js'), 'utf8');
+
+        const groupsMatch = utilsSrc.match(/const HOST_API_GROUPS = \{([\s\S]*?)\n    \};/);
+        c.ok(Boolean(groupsMatch), '能解析 HOST_API_GROUPS');
+        if (groupsMatch) {
+            const groups = {};
+            const lines = groupsMatch[1].split('\n');
+            for (const line of lines) {
+                const g = line.match(/^\s*(\w+)\s*:\s*\[([\s\S]*?)\]/);
+                if (!g) continue;
+                groups[g[1]] = [...g[2].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+            }
+            const names = Object.keys(groups);
+            c.ok(names.includes('core'), 'HOST_API_GROUPS 有 core 组');
+            c.ok((groups.core || []).length === 0, 'core 组列为空（core 是永远下发的基线，不该登记成员）');
+
+            const apiStart = modsSrc.indexOf('function createHostApi');
+            // 花括号配平取整个函数体：用 indexOf 找收尾括号会撞在函数体内第一个 '}' 上，
+            // 截出来的片段里没有 hasGroup，断言就假红。
+            const apiBody = (() => {
+                if (apiStart < 0) return '';
+                const open = modsSrc.indexOf('{', apiStart);
+                if (open < 0) return '';
+                let depth = 0;
+                for (let i = open; i < modsSrc.length; i++) {
+                    if (modsSrc[i] === '{') depth++;
+                    else if (modsSrc[i] === '}') { depth--; if (depth === 0) return modsSrc.slice(open, i + 1); }
+                }
+                return '';
+            })();
+            c.ok(apiBody.length > 100, '能抠出 createHostApi 函数体');
+
+            for (const g of names) {
+                if (g === 'core') continue;
+                const gated = apiBody.includes("hasGroup('" + g + "')");
+                c.ok(gated,
+                    `★ 能力组 ${g} 在 createHostApi 里用 hasGroup 包裹（D18：不包裹等于对每个插件无条件开放）`);
+                // 组登记了但 extras 里没有对应构造器 → 运行期静默给 undefined。
+                c.ok(hostSrc.includes(g + 'HostApi'),
+                    `能力组 ${g} 有对应的 ${g}HostApi 构造器（登记了却没接线会让插件拿到 undefined）`);
+            }
+            // 反向：createHostApi 里出现的 hasGroup('x') 必须是登记过的组（拼错会让整组永远不生效）。
+            const used = [...apiBody.matchAll(/hasGroup\('([^']+)'\)/g)].map((x) => x[1]);
+            const unknown = [...new Set(used)].filter((g) => !names.includes(g));
+            c.ok(unknown.length === 0,
+                'createHostApi 里的 hasGroup 参数都在 HOST_API_GROUPS 里登记过（拼错会让整组静默失效）',
+                unknown.join('、'));
+
+            // 每个组的成员都必须真的在对应构造器里出现：组里写了但构造器不产出，清单就是谎话。
+            for (const g of names) {
+                if (g === 'core') continue;
+                const members = groups[g] || [];
+                const ctorAt = hostSrc.indexOf('function ' + g + 'HostApi');
+                if (ctorAt < 0) continue;
+                const ctorBody = hostSrc.slice(ctorAt, ctorAt + 3000);
+                for (const member of members) {
+                    c.ok(ctorBody.includes(member),
+                        `能力组成员 ${g}.${member} 在 ${g}HostApi 里真的产出`,
+                        '组里登记了但构造器没有');
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 极简 JS 代码扫描：返回一个 mask，1 表示该下标是「真代码」字符。
+ * 跳过字符串、模板字面量、行/块注释与正则字面量 —— 配平括号时这些位置里的括号都不算数。
+ * 正则的判定用「前一个非空代码字符」做启发式（`( , = : [ ! & | ? { } ;` 之后才是正则），
+ * 够区分 `a / b` 与 `/"x"/`；判错时最坏结果是多跳一段，不会产生误报。
+ */
+function jsCodeMask(src) {
+    const BS = String.fromCharCode(92);
+    const mask = new Uint8Array(src.length);
+    const regexPrev = '([{,;:=!&|?+-*%<>';
+    let i = 0;
+    let prev = '';
+    while (i < src.length) {
+        const ch = src[i];
+        const next = src[i + 1];
+        if (ch === '/' && next === '/') {
+            while (i < src.length && src[i] !== String.fromCharCode(10)) i++;
+            continue;
+        }
+        if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
+            i += 2;
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            const quote = ch;
+            i++;
+            while (i < src.length) {
+                if (src[i] === BS) { i += 2; continue; }
+                if (src[i] === quote) { i++; break; }
+                i++;
+            }
+            prev = 'x';
+            continue;
+        }
+        if (ch === '`') {
+            i++;
+            while (i < src.length) {
+                if (src[i] === BS) { i += 2; continue; }
+                if (src[i] === '`') { i++; break; }
+                i++;
+            }
+            prev = 'x';
+            continue;
+        }
+        if (ch === '/' && (prev === '' || regexPrev.includes(prev))) {
+            i++;
+            let inClass = false;
+            while (i < src.length) {
+                if (src[i] === BS) { i += 2; continue; }
+                if (src[i] === '[') inClass = true;
+                else if (src[i] === ']') inClass = false;
+                else if (src[i] === '/' && !inClass) { i++; break; }
+                i++;
+            }
+            prev = 'x';
+            continue;
+        }
+        mask[i] = 1;
+        if (!/\s/.test(ch)) prev = ch;
+        i++;
+    }
+    return mask;
+}
+
+/** 从 openIdx 处的左括号起，用 mask 找配对的右括号下标；找不到返回 -1。 */
+function matchBracket(src, mask, openIdx) {
+    const open = src[openIdx];
+    const close = open === '(' ? ')' : open === '{' ? '}' : ']';
+    let depth = 0;
+    for (let i = openIdx; i < src.length; i++) {
+        if (!mask[i]) continue;
+        if (src[i] === open) depth++;
+        else if (src[i] === close) { depth--; if (depth === 0) return i; }
+    }
+    return -1;
+}
+
+/**
+ * 找出源码里所有 `ElainaMods.register(id, factory)` 的工厂函数体（去注释后的源文本）。
+ * 返回 [{ head, body }]，body 是工厂体的内部文本。
+ */
+function extractRegisterFactories(code) {
+    const mask = jsCodeMask(code);
+    const out = [];
+    const marker = /ElainaMods\s*\.\s*register\s*\(/g;
+    let m;
+    while ((m = marker.exec(code)) !== null) {
+        const openParen = code.indexOf('(', m.index + m[0].length - 1);
+        if (openParen < 0) continue;
+        const closeParen = matchBracket(code, mask, openParen);
+        if (closeParen < 0) continue;
+        const args = code.slice(openParen + 1, closeParen);
+        const argsMaskBase = openParen + 1;
+        // 第二个参数是工厂：找 function 或 => 之后的第一个 `{`
+        const fnAt = args.search(/function\b|=>/);
+        if (fnAt < 0) continue;
+        let bodyOpen = -1;
+        for (let i = argsMaskBase + fnAt; i < closeParen; i++) {
+            if (mask[i] && code[i] === '{') { bodyOpen = i; break; }
+        }
+        if (bodyOpen < 0) continue;
+        const bodyEnd = matchBracket(code, mask, bodyOpen);
+        if (bodyEnd < 0) continue;
+        out.push({ head: code.slice(m.index, openParen), body: code.slice(bodyOpen + 1, bodyEnd) });
+    }
+    return out;
+}
+
+// D1 / D2 / D3 / D4 / D6 / D14 / D15 的可执行版。
+// 这一组原先只有散文判定：评审每轮重新推导，改坏也不会有人发现。
+// 判定口径尽量贴 AGENTS.md 的原文，注释与字符串里的提及不算（先 stripComments）。
+async function caseBoundaryRules(c) {
+    const strip = (text) => stripComments(text);
+
+    /** 收集 mods/ 下所有 .js；插件源码不随仓库分发，缺失时整组跳过（环境性）。 */
+    const collectModScripts = () => {
+        const out = [];
+        if (!existsSync(MODS)) return out;
+        for (const name of readdirSync(MODS)) {
+            const dir = path.join(MODS, name);
+            let files = [];
+            try { files = readdirSync(dir).filter((f) => f.endsWith('.js')); } catch { continue; }
+            for (const f of files) out.push({ rel: path.join('mods', name, f), text: readFileSync(path.join(dir, f), 'utf8') });
+        }
+        return out;
+    };
+    const modScripts = collectModScripts();
+    c.ok(modScripts.length > 0 || !existsSync(MODS),
+        '扫到了本地插件源码（否则下面几条是空转）',
+        '实际 ' + modScripts.length + ' 个 .js');
+
+    console.log('=== D1 插件不得自拼 /mods/ 路径 ===');
+    if (!modScripts.length) {
+        c.ok(true, '（环境性跳过）本地没有插件源码，D1 未执行');
+    } else {
+        const bad = [];
+        for (const f of modScripts) {
+            const code = strip(f.text);
+            // 只认字符串字面量里的 /mods/ 拼接：注释里的说明不算。
+            if (/(['"`])\/mods\//.test(code)) bad.push(f.rel);
+        }
+        c.ok(bad.length === 0,
+            '★ 插件不用字符串字面量拼 /mods/ 路径（D1：manifest.id 与目录名可不一致，自拼在改名后必然 404）',
+            bad.join('、'));
+    }
+
+    console.log('=== D2 插件持久化必须走 host.storage ===');
+    if (!modScripts.length) {
+        c.ok(true, '（环境性跳过）本地没有插件源码，D2 未执行');
+    } else {
+        const bad = [];
+        for (const f of modScripts) {
+            if (/\blocalStorage\b/.test(strip(f.text))) bad.push(f.rel);
+        }
+        c.ok(bad.length === 0,
+            '★ 插件不直用 localStorage（D2：数据不进同步、停用不清理）',
+            bad.join('、'));
+    }
+
+    console.log('=== D3 宿主不得点名插件专有全局名 ===');
+    {
+        const names = /Live2DCall|ElainaLive2DModels|window\.__live2d|window\.__l2dm|window\.ElainaAvatar/;
+        const bad = [];
+        for (const f of readdirSync(path.join(WEB, 'js')).filter((x) => x.endsWith('.js'))) {
+            const code = strip(readFileSync(path.join(WEB, 'js', f), 'utf8'));
+            if (names.test(code)) bad.push(f);
+        }
+        c.ok(bad.length === 0,
+            '★ 宿主不引用插件专有全局名（D3：插件停用/缺失即宿主报错）',
+            bad.join('、'));
+    }
+
+    console.log('=== D4 插件之间不得用 window.__ 通信 ===');
+    if (!modScripts.length) {
+        c.ok(true, '（环境性跳过）本地没有插件源码，D4 未执行');
+    } else {
+        const bad = [];
+        for (const f of modScripts) {
+            const code = strip(f.text);
+            if (/window\.__[A-Za-z_$][\w$]*\s*=/.test(code)) bad.push(f.rel);
+        }
+        c.ok(bad.length === 0,
+            '★ 插件不挂 window.__ 自建全局名（D4：加载顺序与依赖不可见）',
+            bad.join('、'));
+    }
+
+    console.log('=== D6 工厂只做注册 ===');
+    if (!modScripts.length) {
+        c.ok(true, '（环境性跳过）本地没有插件源码，D6 未执行');
+    } else {
+        // 判定面是「工厂直接函数体」：嵌套函数定义体属于插件内部实现（可能晚到 app-ready 才执行），
+        // 不计入 —— 只扫相对工厂体深度 0 的语句，避免把函数定义里的 setInterval 误报成工厂副作用。
+        const topLevelCalls = (body) => {
+            const hits = [];
+            let depth = 0;
+            let quote = '';
+            for (let i = 0; i < body.length; i++) {
+                const ch = body[i];
+                if (quote) {
+                    if (ch === String.fromCharCode(92)) { i++; continue; }
+                    if (ch === quote) quote = '';
+                    continue;
+                }
+                if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+                if (ch === '{' || ch === '(' || ch === '[') { depth++; continue; }
+                if (ch === '}' || ch === ')' || ch === ']') { depth--; continue; }
+                if (depth !== 0) continue;
+                const rest = body.slice(i, i + 40);
+                if (/^(fetch|setInterval|setTimeout)\s*\(/.test(rest)) hits.push(RegExp.$1);
+                else if (/^XMLHttpRequest\b/.test(rest)) hits.push('XMLHttpRequest');
+                else if (/^document\.body\s*\.\s*(append|insert|prepend)/.test(rest)) hits.push('document.body 写入');
+            }
+            return hits;
+        };
+        const offender = [];
+        let factories = 0;
+        for (const f of modScripts) {
+            const code = strip(f.text);
+            for (const factory of extractRegisterFactories(code)) {
+                factories++;
+                const hits = topLevelCalls(factory.body);
+                if (hits.length) offender.push(f.rel + '：' + [...new Set(hits)].join('/'));
+            }
+        }
+        c.ok(offender.length === 0,
+            '★ 工厂直接函数体里没有 fetch / 定时器 / 写 document.body（D6：会产出 ready 但界面全无、双份定时器）',
+            offender.join('；'));
+        c.ok(factories >= 1, '解析到至少一个 register 工厂（否则 D6 断言空转）', '实际 ' + factories + ' 个');
+    }
+
+    console.log('=== D14 宿主内部实现只经 ElainaHost ===');
+    {
+        // 宿主能力收敛后代码分在 mods-*.js 各片里，判定面跟着拆（AGENTS D14 的范围已同步）。
+        const guarded = ['handleUserInput', 'generateId', 'autoNameConversation', 'renderFolderList',
+            'updateCurrentConversationTitle', 'loadConversation', 'renderMessageText',
+            'showCustomAlert', 'showCustomConfirm', 'showCustomPrompt'];
+        const hosts = readdirSync(path.join(WEB, 'js')).filter((x) => /^mods(-|\.)/.test(x) && x.endsWith('.js'));
+        const bad = [];
+        for (const f of hosts) {
+            const code = strip(readFileSync(path.join(WEB, 'js', f), 'utf8'));
+            for (const name of guarded) {
+                // 允许 host().xxx —— 那是收窄后的正路。
+                const direct = new RegExp('(^|[^.\\w$])' + name + '\\s*\\(', 'm');
+                if (direct.test(code)) bad.push(f + ':' + name);
+            }
+            // 裸 state：允许 host().state / xxx.state / '.state'，只禁直接读写全局 state。
+            if (/(^|[^.\w$])state\s*[.[]/.test(code)) bad.push(f + ':裸 state');
+        }
+        c.ok(bad.length === 0,
+            '★ host API 只经 window.ElainaHost 取宿主实现（D14：宿主改名不会让插件运行时炸）',
+            bad.join('、'));
+    }
+
+    console.log('=== D15 能力探测只能查白名单 ===');
+    {
+        const utils = readFileSync(path.join(WEB, 'js', 'mods-utils.js'), 'utf8');
+        const hostSrc = readFileSync(path.join(WEB, 'js', 'mods-host.js'), 'utf8');
+        c.ok(/const HOST_CAPABILITIES = \{/.test(utils), 'HOST_CAPABILITIES 是显式白名单');
+        // 实现里不得出现「按变量名去 window 上摸」——那等于把 window 全变成 API。
+        const hasFn = hostSrc.slice(hostSrc.indexOf('has(capability)'), hostSrc.indexOf('has(capability)') + 1200);
+        c.ok(/HOST_CAPABILITIES/.test(hasFn),
+            '★ host.has 只查 HOST_CAPABILITIES（D15：不按全局名探测）');
+        c.ok(!/typeof\s+window\s*\[/.test(strip(hostSrc)),
+            '★ 没有 typeof window[…] 形式的变量探测（D15 明令禁止）');
+        // capabilities() 输出必须覆盖白名单：清单与实现不同步时插件看到的能力是残缺的。
+        const capsAt = hostSrc.indexOf('capabilities()');
+        if (capsAt >= 0) {
+            const capsBody = hostSrc.slice(capsAt, capsAt + 900);
+            c.ok(/HOST_CAPABILITIES/.test(capsBody),
+                'capabilities() 从同一份白名单产出（避免两处清单各自演化）');
+        }
+    }
+}
+
+// D11 manifest 新增字段必须三处同步。
+// 仓库里没有 README 字段表（历史锚点悬空），实际字段表是 开发文档 表 A1 的那一行。
+// 两个方向都要查：
+//   ① Go 解析的字段必须都在 A1 登记（新字段不写文档 = 没有契约说明）；
+//   ② A1 登记的字段必须都被 Go 解析（文档承诺了、扫描器却丢掉 = 字段静默失效，见 skills）。
+// A1 的字段用「前面是 ：或 、，后面是 （或 、」的规则抽取 —— 只要列表项开头的反引号标识符，
+// 避开同一行里散落的其它反引号（文件路径、true、内部函数名）。
+async function caseManifestFieldSync(c) {
+    const go = readFileSync(path.join(ROOT, 'server', 'internal', 'plugin', 'manifest.go'), 'utf8');
+    const doc = readFileSync(path.join(ROOT, '开发文档.md'), 'utf8');
+    const checkMod = readFileSync(path.join(ROOT, 'scripts', 'check-mod.mjs'), 'utf8');
+
+    const structAt = go.indexOf('type manifestFile struct');
+    const structEnd = structAt >= 0 ? go.indexOf('}', structAt) : -1;
+    const structBody = structAt >= 0 && structEnd > structAt ? go.slice(structAt, structEnd) : '';
+    const goFields = [...structBody.matchAll(/json:"([^",]+)"/g)].map((m) => m[1]).filter((f) => f !== '-');
+    c.ok(goFields.length >= 10, '能解析 manifestFile 的字段表', '解析到 ' + goFields.length + ' 个');
+
+    const a1Start = doc.indexOf('| **A1**');
+    const a1Line = a1Start >= 0 ? doc.slice(a1Start, doc.indexOf(String.fromCharCode(10), a1Start)) : '';
+    c.ok(a1Line.length > 100, '能找到 开发文档 表 A1 那一行', '长度 ' + a1Line.length);
+
+    const a1Fields = [];
+    const re = /(?:：|、)\s*`([a-zA-Z][a-zA-Z0-9]*)`(?=\s*(?:（|、|\|))/g;
+    let m;
+    while ((m = re.exec(a1Line)) !== null) {
+        if (!a1Fields.includes(m[1])) a1Fields.push(m[1]);
+    }
+    c.ok(a1Fields.length >= 10, '能从 A1 抽到字段清单（抽不到说明 A1 格式变了，需同步解析规则）',
+        '抽到 ' + a1Fields.length + ' 个：' + a1Fields.join(','));
+
+    const missingDoc = goFields.filter((f) => !a1Fields.includes(f));
+    c.ok(missingDoc.length === 0,
+        '★ Go 解析的每个 manifest 字段都在 表 A1 登记（D11：漏登的字段没有契约说明）',
+        missingDoc.join('、'));
+
+    const missingGo = a1Fields.filter((f) => !goFields.includes(f));
+    c.ok(missingGo.length === 0,
+        '★ 表 A1 登记的每个字段都被 Go 扫描器解析（D11：文档承诺了却丢掉，字段静默失效）',
+        missingGo.join('、'));
+
+    const missingCheck = goFields.filter((f) => !checkMod.includes('"' + f + '"') && !checkMod.includes("'" + f + "'") && !checkMod.includes(f));
+    c.ok(missingCheck.length === 0,
+        '★ 每个字段都有 check-mod 用例覆盖面（D11：新字段必须同时补检查）',
+        missingCheck.join('、'));
+}
+
 const allCases = [
     { name: '插件包服务端下载安装', fn: caseServerFetchInstall },
+    { name: '契约规则 D12 / D16 / D18', fn: caseContractRules },
+    { name: '边界规则 D1 / D2 / D3 / D4 / D6 / D14 / D15', fn: caseBoundaryRules },
+    { name: 'manifest 字段三处同步 D11', fn: caseManifestFieldSync },
     { name: '插件系统核心（扫描 / 安装 / 清单 / 安全）', fn: caseModsCore },
     { name: '插件 id 归一化与依赖可解析', fn: caseModId },
     { name: '插件身份与路径解析', fn: caseModIdentity },

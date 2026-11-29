@@ -262,7 +262,10 @@ func reorderConversations(entries []convEntry, order []string) []convEntry {
 // 消息列表单独按 id 取并集，这样「两台设备同时聊同一段对话」两条消息都留得住。
 func mergeConversation(server, incoming map[string]json.RawMessage) map[string]json.RawMessage {
 	base, winner := server, incoming
-	if jsonStringValue(server["updatedAt"]) > jsonStringValue(incoming["updatedAt"]) {
+	// 必须按解析后的时刻比，不能比字符串：ISO8601 的字符串序只在「同为 UTC 且小数位一致」时
+	// 才等于时间序。带时区偏移的（2026-11-27T09:00:00+08:00 早于 2026-11-27T02:00:00Z，
+	// 但字符串更大）会让旧值盖掉新编辑 —— 用户表现为「改了标题又被改回去」。
+	if convUpdatedAtMillis(server) > convUpdatedAtMillis(incoming) {
 		base, winner = incoming, server
 	}
 	out := make(map[string]json.RawMessage, len(winner)+1)

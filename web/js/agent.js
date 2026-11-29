@@ -138,7 +138,7 @@ ElainaOps.define({
     available: () => {
         if (state.settings.tavilySearchEnabled !== true) return false;
         const { id, def } = currentSearchProvider();
-        if (!String(state.settings['searchApiKey_' + id] || '').trim()) return false;
+        if (!settingSecretConfigured('searchApiKey_' + id)) return false;
         // 自定义源还必须有 https 端点 —— 少了它这个工具必然失败，不该出现在给模型的清单里。
         if (id === 'custom') {
             const ep = String(typeof resolveSearchEndpoint === 'function' ? resolveSearchEndpoint(def) : '').trim();

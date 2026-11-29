@@ -216,7 +216,7 @@ async function callEmbeddingAPI(texts, { providerId = '' } = {}) {
     const input = (Array.isArray(texts) ? texts : [texts]).map((t) => String(t ?? ''));
     if (!input.length || input.some((t) => !t.trim())) throw new ClientApiError('BAD_REQUEST', '嵌入输入里有空文本');
     if (target.isChat) return chatEmbeddingFallback(input, target, apiKey);
-    if (!apiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 嵌入 里给这家填好 API Key');
+    if (!apiKey && !providerSecretConfigured(target.provider.id)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 嵌入 里给这家填好 API Key');
     const baseUrl = String(target.baseUrl || '').replace(/\/+$/, '');
     if (!baseUrl) throw new ClientApiError('APP_BAD_URL', '这家嵌入服务还没填接口地址');
     const model = String(target.model || '').trim();
@@ -242,7 +242,7 @@ async function callRerankAPI(query, documents, { topN = 0, providerId = '' } = {
     const docs = (Array.isArray(documents) ? documents : [documents]).map((d) => String(d ?? ''));
     if (!docs.length || docs.some((d) => !d.trim())) throw new ClientApiError('BAD_REQUEST', '重排序的文档列表里有空文本');
     if (target.isChat) return chatRerankFallback(String(query ?? ''), docs, target, apiKey, topN);
-    if (!apiKey) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 重排序 里给这家填好 API Key');
+    if (!apiKey && !providerSecretConfigured(target.provider.id)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 重排序 里给这家填好 API Key');
     const baseUrl = String(target.baseUrl || '').replace(/\/+$/, '');
     if (!baseUrl) throw new ClientApiError('APP_BAD_URL', '这家重排序服务还没填接口地址');
     const model = String(target.model || '').trim();
