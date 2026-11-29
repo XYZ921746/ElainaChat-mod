@@ -19,6 +19,19 @@ dist/
    └─ out\                       # 本机打包产物（不入库）
 ```
 
+## 打包产物放哪里
+
+**两个平台的产物都放在本目录下的 `out/` 或构建输出目录，不要放到仓库根或源码目录。**
+
+| 平台 | 产物位置 | 说明 |
+| --- | --- | --- |
+| Windows 便携包 / 安装器 | `dist/Windows/out/` | 目录联接，实物在仓库外；`ElainaChatMod-Setup.exe`、`ElainaChat-Mod-win64-<版本>.zip` |
+| 安卓 APK | `dist/Android/android/app/build/outputs/apk/release/` | `app/build` 是目录联接，实物在仓库外 |
+
+- 这两处都由 `.gitignore` 排除，`git status` 不会提示——**产物不入库**，随 Release 分发。
+- 它们是目录联接（junction），指向仓库外的构建根；若某次构建后变成了实物目录，按 `AGENTS.md` D23 移回仓库外再重建联接。
+- 阅读产物前先确认壳/APK 里的后端二进制已按 D21 经 UPX 压缩（exe 用 `--best`，安卓 `.so` 用 `--lzma`）。
+
 ## 注意：检查脚本会读这里
 
 `dist/Android/scripts/sync-web.mjs` 是检查夹具（`check-go` 断言它交叉编译 Go 服务端到 `jniLibsServer/`，`check-ui` 断言它同步 `web/css/`），`dist/Android` 的 Java 源码被 `check-agent` / `check-go` 直接读取，`dist/Windows/shell/ShellHost.cs` 被 `check-update` 读取。
