@@ -883,6 +883,33 @@ async function caseDiffRules(c) {
         slotAdded && apiAdded ? 'host-slots.js 新增了 defineSlot，mods.js 新增了 host API 成员' : '');
 }
 
+// CI 只该跑仓库自己的检查入口，不该在 workflow 里另列一份模块清单：
+// 清单只维护在 scripts/run-checks.mjs，第二份必然漂移 —— 新加的检查不会被跑到，
+// 而 CI 仍然显示绿色。所以这里钉的是「入口唯一、环境齐、失败真的红」。
+async function caseCiWorkflow(c) {
+    const file = path.join(ROOT, '.github', 'workflows', 'check.yml');
+    if (!existsSync(file)) {
+        c.ok(false, '.github/workflows/check.yml 存在（push / PR 自动跑检查）');
+        return;
+    }
+    const yml = readFileSync(file, 'utf8');
+
+    c.ok(/^\s*pull_request:/m.test(yml) && /^\s*push:/m.test(yml),
+        '★ push 与 pull_request 都触发（只跑一边会漏掉另一半提交）');
+    c.ok(/fetch-depth:\s*0/.test(yml),
+        '★ checkout 取全量历史（D7 / D10 要 diff 到 base，浅克隆会让规则静默失效）');
+    c.ok(/ELAINA_DIFF_BASE/.test(yml),
+        '★ 把改动基线传给检查脚本（否则 D7 / D10 在干净工作区里恒为空集）');
+    c.ok(/go-version(-file)?:/.test(yml),
+        '★ 装了 Go（不装时 check-go 与需要真实服务端的用例会整体跳过）');
+    c.ok(/npm run check\b/.test(yml),
+        '★ 跑的是唯一入口 npm run check（清单以 scripts/run-checks.mjs 为准）');
+    c.ok(!/scripts\/check-[a-z]+\.mjs/.test(yml),
+        '★ workflow 没有另列检查模块清单（第二份清单会漏跑新模块）');
+    c.ok(/pipefail/.test(yml),
+        '★ 接日志时保留退出码（少这一句失败会被 tee 吞掉，CI 假绿）');
+}
+
 const allCases = [
     { name: '电脑命令与授权（PC 权限双模式）', fn: casePcCommand },
     { name: 'APK 备份接入服务端', fn: caseMobileBackupWiring },
@@ -892,6 +919,7 @@ const allCases = [
     { name: '对外发布文本 D22', fn: casePublicReleaseText },
     { name: '文档可数事实 D9', fn: caseDocCountableFacts },
     { name: '改动集规则 D7 / D10', fn: caseDiffRules },
+    { name: 'CI 自动检查接线', fn: caseCiWorkflow },
 ];
 const cases = only ? allCases.filter((x) => (x.name.includes(only) || x.fn.name.includes(only))) : allCases;
 

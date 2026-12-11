@@ -197,6 +197,7 @@ ElainaChat-mod/
 ## 开发
 
 - `npm run check`：运行全部检查模块，清单**以 [`scripts/run-checks.mjs`](scripts/run-checks.mjs) 为准**；可加用例名子串只跑一段。`check-go` 跑 Go 编译 / vet / 测试，依赖本机环境的用例自动跳过。
+- 每次 push 与 PR 由 GitHub Actions 跑同一套检查（`.github/workflows/check.yml` 只调 `npm run check`，不另列模块清单）；需要真实浏览器的用例在 CI 里按环境性跳过，以本地带浏览器的机器与真机结果为准。
 - 可数的事实（检查模块数、扩展包数、插槽数、脚本加载数）一律**以对应文件实物为准**，本文不写死数字。
 - 本地打包：仓库不内置打包脚本，建议流程见 [`dist/Windows/README.md`](dist/Windows/README.md) 与 [`dist/Android/README.md`](dist/Android/README.md)；签名材料绝不入库，fork 者用自己的签名。
 - 架构、契约表与变更史见 [开发文档](开发文档.md)，更新公告见 [CHANGELOG](CHANGELOG.md)。

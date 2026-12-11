@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { readFrontend, readHtmlAndStyles } from './frontend-sources.mjs';
-import { launchTestBrowser } from './test-browser.mjs';
+import { launchTestBrowser, resolveChromePath, resolvePlaywrightPath } from './test-browser.mjs';
 import { runChecks, ROOT, wait, waitServerUp, freePort, startGoServer } from './check-harness.mjs';
 import { extractFunction as extractFnFrom, stripComments as stripCommentsOf } from './check-source.mjs';
 
@@ -1007,6 +1007,14 @@ async function caseDiary(c) {
             '★★ 清理结果要落盘（日记 saveMemoryCore / 收藏 saveFavorites）');
     }
 
+    // 往下全部依赖真实浏览器（起服务端 → 载入页面 → 断言 DOM）。缺 playwright-core 或
+    // 浏览器时按环境性跳过（与 check-chat 同一口径）：源码约定已经判过，不能因为机器
+    // 没装浏览器把整段一起判红 —— CI 就是没有浏览器的那一类机器。
+    if (!resolvePlaywrightPath() || !resolveChromePath()) {
+        c.ok(true, '（环境性跳过）本机没有 playwright-core 或 Chrome/Edge，浏览器部分未执行');
+        return;
+    }
+
     const PORT = await freePort();
     const HTTPS_PORT = await freePort();
     const BASE = `http://127.0.0.1:${PORT}`;
@@ -1708,6 +1716,10 @@ async function caseSecretInputMask(c) {
 
 // 会话设定的模型下拉是自绘面板：滚轮必须在面板内滚动选项，不能被页面滚动监听当成"页面滚了"而收起。
 async function caseConversationModelWheel(c) {
+    if (!resolvePlaywrightPath() || !resolveChromePath()) {
+        c.ok(true, '（环境性跳过）本机没有 playwright-core 或 Chrome/Edge，滚轮用例未执行');
+        return;
+    }
     const browser = await launchTestBrowser();
     try {
         const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
@@ -1743,14 +1755,24 @@ async function caseConversationModelWheel(c) {
         const panel = page.locator('.cselect-panel');
         c.ok(await panel.count() === 1 && await panel.isVisible(), '模型下拉能打开自绘选项面板');
         const box = await panel.boundingBox();
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        // 滚轮事件按当前指针位置命中元素：鼠标移动后先让浏览器处理一次命中测试，紧接着发 wheel 会落到旧元素上。
-        await page.waitForTimeout(100);
+        const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        await page.mouse.move(pointer.x, pointer.y);
+        // 滚轮事件按指针命中的元素派发：鼠标移动后命中测试要等浏览器处理一次，
+        // 固定 sleep 在机器忙时不稳（偶发把 wheel 送到旧元素上，面板一像素都不滚）。
+        // 先等到 elementFromPoint 真的落在面板里，再发 wheel。
+        await page.waitForFunction(({ x, y }) => {
+            const el = document.elementFromPoint(x, y);
+            return Boolean(el && el.closest && el.closest('.cselect-panel'));
+        }, pointer, { timeout: 2000 });
         await page.mouse.wheel(0, 240);
-        await page.waitForTimeout(120);
+        // 滚动是合成器按帧处理的，读 scrollTop 也要等条件成立而不是固定等 120ms。
+        const scrolled = await page.waitForFunction(
+            () => window.readWheelState().scrollTop > 0, null, { timeout: 2000 },
+        ).then(() => true).catch(() => false);
         const wheeled = await page.evaluate(() => window.readWheelState());
         c.ok(wheeled.open, '★ 在模型选项面板内滚动滚轮不会把面板收起');
-        c.ok(wheeled.scrollTop > 0, '★ 滚轮真的滚动了模型选项（scrollTop > 0）');
+        c.ok(scrolled && wheeled.scrollTop > 0, '★ 滚轮真的滚动了模型选项（scrollTop > 0）',
+            JSON.stringify(wheeled));
         await page.locator('.cselect-panel .model-combo-item').nth(8).click();
         const picked = await page.evaluate(() => ({
             value: document.getElementById('conversationModelSelect').value,

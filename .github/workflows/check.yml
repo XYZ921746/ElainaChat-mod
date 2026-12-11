@@ -1,0 +1,88 @@
+# 在每次 push / PR 上跑仓库自己的检查脚本（scripts/check-*.mjs）。
+#
+# 为什么直接调 `npm run check` 而不在 workflow 里列模块：模块清单只维护在
+# scripts/run-checks.mjs 一处，列第二份清单必然漂移 —— 新加的检查永远不会被跑到。
+#
+# 为什么用 ubuntu-latest：绝大多数用例是跨平台的源码 / 真实服务断言，Linux 上跑得比
+# Windows 快；Windows 壳相关的用例本身就是读源码，不依赖 Windows 也能判。
+# 真浏览器用例（check-ui 的记忆页 / 滚轮、check-chat 的模型面板）需要 playwright-core，
+# CI 不装它 —— 这些用例按「环境性跳过」计 PASS，与本地没装浏览器的机器走同一条路径。
+
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # D7 / D10 按「本次改动集」判定，需要能 diff 到 base 提交；浅克隆只有一条
+          # 历史，diff 会退化成空集，规则于是静默失效。
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          # 模块缓存的键取 go.sum；默认去仓库根找，这里在 server/ 下。
+          cache-dependency-path: server/go.sum
+
+      # 改动基线：PR 取目标分支 tip，push 取上一次的 tip。新分支的 before 是全 0，
+      # 取不到就退回 HEAD^；都没有时留空，脚本自己会退回 HEAD（CI 工作区干净，
+      # 等价于「没有未提交改动」，规则不误报）。
+      - name: Compute diff base
+        id: base
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            BASE=""
+          fi
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            BASE=$(git rev-parse HEAD^ 2>/dev/null || git rev-parse HEAD)
+          fi
+          echo "sha=$BASE" >> "$GITHUB_OUTPUT"
+          echo "改动基线：$BASE"
+
+      - name: Run checks
+        env:
+          ELAINA_DIFF_BASE: ${{ steps.base.outputs.sha }}
+          # 检查自己会拉起服务端；绝不能让它尝试打开浏览器。
+          OPEN_BROWSER: '0'
+        run: |
+          # pipefail：tee 是管道最后一环，没有它整步永远记 0 退出码。
+          set -o pipefail
+          npm run check 2>&1 | tee check-output.log
+
+      # 失败时整段输出很长，把末尾的耗时表与 PASS/FAIL 总数贴到任务摘要，一眼看完。
+      - name: Publish summary
+        if: always()
+        run: |
+          if [ -f check-output.log ]; then
+            {
+              echo '### 检查结果'
+              echo '```'
+              tail -n 40 check-output.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

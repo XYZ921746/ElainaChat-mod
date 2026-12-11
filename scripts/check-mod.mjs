@@ -2137,21 +2137,39 @@ async function caseModHostApi(c) {
                     const b = document.getElementById('modsPrereqBody');
                     if (b && b.classList.contains('hidden')) document.getElementById('modsPrereqToggle').click();
                 });
-                await page.waitForTimeout(500);
+                // 卡片是异步渲染的：固定等 500ms 在并发跑（机器忙）时会读到空列表，改成等卡片出现。
+                await page.waitForFunction(
+                    () => Boolean(document.querySelector('.mod-prereq .mod-card[data-mod-id="zz-check-prereq"]')),
+                    null, { timeout: 5000 },
+                ).catch(() => { /* 等不到就让断言报 card=false，不抛异常 */ });
                 const preUi = await page.evaluate(async () => {
+                    /** 轮询到条件成立为止 —— 说明弹窗、文件夹提示都要走一次网络/事件循环，
+                     *  固定 sleep 在并发跑时不够（会偶发 red）。 */
+                    const until = async (probe, ms = 3000) => {
+                        const deadline = Date.now() + ms;
+                        while (Date.now() < deadline) {
+                            if (probe()) return true;
+                            await new Promise((r) => setTimeout(r, 50));
+                        }
+                        return false;
+                    };
                     const card = document.querySelector('.mod-prereq .mod-card[data-mod-id="zz-check-prereq"]');
                     const out = { card: Boolean(card) };
                     if (!card) return out;
+                    const readmeShown = () => {
+                        const ov = document.getElementById('modReadmeOverlay');
+                        return Boolean(ov) && !ov.classList.contains('hidden') && /PREREQ-README-OK/.test(ov.innerText);
+                    };
                     card.querySelector('.mod-readme-btn').click();
-                    await new Promise((r) => setTimeout(r, 400));
+                    await until(readmeShown);
+                    out.readme = readmeShown();
                     const ov = document.getElementById('modReadmeOverlay');
-                    out.readme = !ov.classList.contains('hidden') && /PREREQ-README-OK/.test(ov.innerText);
-                    ov.classList.add('hidden');
+                    if (ov) ov.classList.add('hidden');
                     const gear = card.querySelector('.mod-opensettings');
                     out.gear = Boolean(gear);
                     if (gear) {
                         gear.click();
-                        await new Promise((r) => setTimeout(r, 400));
+                        await until(() => Boolean(document.getElementById('zzPrereqSettingsPanel')));
                         out.settings = Boolean(document.getElementById('zzPrereqSettingsPanel'));
                         document.querySelectorAll('.modal-overlay').forEach((o) => o.classList.add('hidden'));
                         const settingsPage = document.getElementById('settingsOverlay');
@@ -2170,7 +2188,7 @@ async function caseModHostApi(c) {
                             return orig.apply(this, arguments);
                         };
                         of.click();
-                        await new Promise((r) => setTimeout(r, 400));
+                        await until(() => /已打开/.test(document.getElementById('modsHint').textContent || ''));
                         out.folderHint = document.getElementById('modsHint').textContent;
                         window.fetch = orig;
                     }
@@ -2178,7 +2196,10 @@ async function caseModHostApi(c) {
                     const tg = card.querySelector('.mod-toggle');
                     tg.checked = false;
                     tg.dispatchEvent(new Event('change'));
-                    await new Promise((r) => setTimeout(r, 1200));
+                    await until(() => {
+                        const st = window.ElainaMods.list().find((m) => m.id === 'zz-check-prereq');
+                        return Boolean(st) && st.enabled === false;
+                    }, 5000);
                     const st = window.ElainaMods.list().find((m) => m.id === 'zz-check-prereq');
                     out.toggleWorked = Boolean(st) && st.enabled === false;
                     return out;

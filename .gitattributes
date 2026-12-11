@@ -1,0 +1,5 @@
+# 批处理必须是 CRLF：LF 换行的 .bat 在 cmd.exe 里会吞掉行尾，带标签与括号块的
+# 启动脚本因此整段不执行。仓库内存 LF 归一化形态，检出时统一还原成 CRLF ——
+# 否则 Linux / CI 检出的是 LF，和 Windows 打包用的那份内容不一致（检查也会红）。
+*.bat text eol=crlf
+*.cmd text eol=crlf
