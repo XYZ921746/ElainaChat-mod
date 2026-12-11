@@ -42,6 +42,11 @@ export function resolveChromePath() {
 
 export const CHROME_PATH = resolveChromePath();
 
+/** 本机是否具备跑真实浏览器用例的条件：缺件时由调用方按环境性跳过，而不是等 launch 抛异常。 */
+export function browserAvailable() {
+    return Boolean(resolvePlaywrightPath() && CHROME_PATH);
+}
+
 /**
  * 让 Chromium 把所有外部域名当作解析失败，只放行回环地址。
  * MAP * 连字面 IP 也拦，必须显式放行 127.0.0.1，否则被测服务自己都打不开。
@@ -49,16 +54,24 @@ export const CHROME_PATH = resolveChromePath();
 export const BLOCK_EXTERNAL_NET =
     '--host-resolver-rules=MAP 127.0.0.1 127.0.0.1, MAP localhost 127.0.0.1, MAP * ~NOTFOUND';
 
+/** 环境缺件的错误：带上标记，让检查运行时整段记「跳过」而不是判红 ——
+ *  机器没装浏览器与产品坏了是两件事，混在一起会让人去查不存在的回归。 */
+function environmentError(message) {
+    const err = new Error(message);
+    err.environment = true;
+    return err;
+}
+
 /** 启动一个只连本机的测试浏览器（找不到 playwright / 浏览器时抛一条可执行的错误） */
 export async function launchTestBrowser(extra = {}) {
     const pw = resolvePlaywrightPath();
     if (!pw) {
-        throw new Error('找不到 playwright-core：请设置 ELAINACHAT_PLAYWRIGHT 指向 .../node_modules/playwright-core/index.mjs，'
+        throw environmentError('找不到 playwright-core：请设置 ELAINACHAT_PLAYWRIGHT 指向 .../node_modules/playwright-core/index.mjs，'
             + '或在 dist/Android 下 npm install（本仓库自身零依赖，不装 npm 包）');
     }
     const chrome = CHROME_PATH;
     if (!chrome) {
-        throw new Error('找不到 Chrome/Edge：请设置 ELAINACHAT_CHROME 指向浏览器可执行文件');
+        throw environmentError('找不到 Chrome/Edge：请设置 ELAINACHAT_CHROME 指向浏览器可执行文件');
     }
     const { chromium } = await import(pathToFileURL(pw).href);
     return chromium.launch({

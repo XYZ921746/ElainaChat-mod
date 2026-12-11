@@ -3105,9 +3105,17 @@ async function caseBoundaryRules(c) {
         return out;
     };
     const modScripts = collectModScripts();
-    c.ok(modScripts.length > 0 || !existsSync(MODS),
-        '扫到了本地插件源码（否则下面几条是空转）',
-        '实际 ' + modScripts.length + ' 个 .js');
+    // mods/ 不入库，CI 里是空目录（服务启动时会被创建）。只有「本机确实装了带 .js 的插件」
+    // 时才要求扫描有结果；否则下面几条只会空转，误判成失败会让人去查不存在的回归。
+    const hasPluginJs = existsSync(MODS) && readdirSync(MODS).some((name) => {
+        try { return readdirSync(path.join(MODS, name)).some((f) => f.endsWith('.js')); } catch { return false; }
+    });
+    if (hasPluginJs) {
+        c.ok(modScripts.length > 0, '扫到了本地插件源码（否则下面几条是空转）',
+            '实际 ' + modScripts.length + ' 个 .js');
+    } else {
+        c.ok(true, '（环境性跳过）本机没有插件源码，D1 / D2 / D4 未执行');
+    }
 
     console.log('=== D1 插件不得自拼 /mods/ 路径 ===');
     if (!modScripts.length) {

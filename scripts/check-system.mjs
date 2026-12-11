@@ -683,7 +683,10 @@ async function caseReleasePackaging(c) {
     console.log('\n=== D21 发布产物必须 UPX 压缩 ===');
     const androidReadme = readFileSync(path.join(ROOT, 'dist', 'Android', 'README.md'), 'utf8');
     const windowsReadme = readFileSync(path.join(ROOT, 'dist', 'Windows', 'README.md'), 'utf8');
-    const agents = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8');
+    // AGENTS.md 是本地规则文件（.gitignore 排除），CI / fork 的检出里没有它 —— 缺了就不验
+    // 「规则文本是否留了两档」，其余发布文档照旧判。
+    const agentsPath = path.join(ROOT, 'AGENTS.md');
+    const agents = existsSync(agentsPath) ? readFileSync(agentsPath, 'utf8') : '';
 
     // 安卓侧必须是 --lzma，且必须附 upx -t 校验。
     c.ok(/upx\s+--lzma/.test(androidReadme),
@@ -696,8 +699,12 @@ async function caseReleasePackaging(c) {
     c.ok(/upx\s+-t/.test(windowsReadme),
         '★ 桌面侧写了 upx -t 校验');
     // 规则文本本身要留着这两档差异，否则下一个人会把 --best 套到 .so 上。
-    c.ok(/upx --lzma/.test(agents) && /upx --best/.test(agents),
-        '★ AGENTS.md 记录了「exe --best / so --lzma」的分档');
+    if (agents) {
+        c.ok(/upx --lzma/.test(agents) && /upx --best/.test(agents),
+            '★ AGENTS.md 记录了「exe --best / so --lzma」的分档');
+    } else {
+        c.ok(true, '（环境性跳过）没有 AGENTS.md（本地规则文件不入库），分档文本未验');
+    }
     // 反向：文档里不得出现「.so 用 --best」这类写法（会让读者直接踩坑）。
     c.ok(!/\.so[^\n]{0,80}upx\s+--best/.test(androidReadme + windowsReadme),
         '文档里没有「.so 用 --best」的写法（那正是坏包成因）');

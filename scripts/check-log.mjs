@@ -230,7 +230,9 @@ async function caseLogFormat(c) {
         c.ok(main.includes('<< 上游报错：模型 test-model 不存在，请改用 DeepSeek-V4-Flash'),
             '上游 4xx 的原因被挖出来写进主日志');
         c.ok(main.includes('<< 响应内报错：当前分组上游负载已饱和'), '200 + SSE 内报错也能识别');
-        c.ok(/\[ERRO\][^\n]*(ECONNREFUSED|actively refused)/.test(main),
+        // 拒绝的措辞跟着平台走：Windows 报 ECONNREFUSED / actively refused，
+        // Linux 与 BSD 的 errno 文本是 connection refused —— 只认前两种会让 CI 恒红。
+        c.ok(/\[ERRO\][^\n]*(ECONNREFUSED|actively refused|connection refused)/i.test(main),
             '连不上时记录拒绝原因（能区分 DNS/TLS/拒绝）');
         c.ok(/\[WARN\][^\n]*目标地址无效/.test(main), '非法地址被拒绝时留下 WARN');
 
