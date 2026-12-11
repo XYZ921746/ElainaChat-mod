@@ -777,16 +777,27 @@ async function casePaths(c) {
             (noAccess.body?.roots || []).some((r) => r.path !== undefined), true);
 
         const byAlias = await ls('%DESKTOP%', 'full');
-        check('%DESKTOP% 解析到真实桌面', byAlias.body?.path, desktop?.path);
         const byTilde = await ls('~desktop', 'full');
-        check('~desktop 解析到同一个路径', byTilde.body?.path, desktop?.path);
+        if (desktop?.path) {
+            check('%DESKTOP% 解析到真实桌面', byAlias.body?.path, desktop.path);
+            check('~desktop 解析到同一个路径', byTilde.body?.path, desktop.path);
+        } else {
+            check('（环境性跳过）没有桌面目录，%DESKTOP% / ~desktop 未验', true, true);
+        }
         const byProfile = await ls('%USERPROFILE%', 'full');
         check('%USERPROFILE% 解析到用户目录', byProfile.body?.path, os.homedir());
 
-        const midAlias = await api('/api/agent/read?access=full&path='
-            + encodeURIComponent('%DESKTOP%' + path.sep + '_elaina_check_missing_.txt'));
-        check('别名后接文件名时也展开（404 里能看到展开后的完整路径）',
-            String(midAlias.body?.message || '').includes(desktop?.path || '\u0000'), true);
+        // 桌面相关断言以「本机解析出桌面目录」为前提：没有桌面的机器（CI 容器 / 服务器）
+        // 上它恒为空，继续判会把环境当成回归。
+        const desktopPath = desktop?.path || '';
+        if (desktopPath) {
+            const midAlias = await api('/api/agent/read?access=full&path='
+                + encodeURIComponent('%DESKTOP%' + path.sep + '_elaina_check_missing_.txt'));
+            check('别名后接文件名时也展开（404 里能看到展开后的完整路径）',
+                String(midAlias.body?.message || '').includes(desktopPath), true);
+        } else {
+            check('（环境性跳过）没有桌面目录，别名拼文件名未验', true, true);
+        }
 
         const guessed = path.join(os.homedir(), 'Desktop');
         if (statSync(guessed, { throwIfNoEntry: false })?.isDirectory()) {
@@ -794,7 +805,11 @@ async function casePaths(c) {
         } else {
             const bad = await ls(guessed, 'full');
             check('猜错的桌面路径返回 404', bad.status, 404);
-            check('404 的文案里带着真实桌面路径', String(bad.body?.message || '').includes(desktop?.path || '\u0000'), true);
+            if (desktopPath) {
+                check('404 的文案里带着真实桌面路径', String(bad.body?.message || '').includes(desktopPath), true);
+            } else {
+                check('（环境性跳过）没有桌面目录，404 文案未验', true, true);
+            }
         }
 
         const home = await ls(os.homedir(), 'full');
@@ -812,11 +827,22 @@ async function casePaths(c) {
         note('识别到的链接（junction）', entries.filter((e) => e.link).map((e) => e.name).join('、') || '（本机没有）');
 
         // 区别只在"要不要问"与"能不能删"（由上面的授权用例覆盖）。
+        const traversalTarget = path.join(projectRoot, 'web', '..', 'data');
+        const hasTraversalTarget = statSync(traversalTarget, { throwIfNoEntry: false })?.isDirectory() === true;
         for (const access of ['strict', 'auto', 'full']) {
-            const alias = await ls('%DESKTOP%', access);
-            check(`${access} 档下 %DESKTOP% 可列出（三档无路径差别）`, alias.body?.ok, true);
-            const traversal = await ls(path.join(projectRoot, 'web', '..', 'data'), access);
-            check(`${access} 档下 web/../data 可列出`, traversal.body?.ok, true);
+            if (desktopPath) {
+                const alias = await ls('%DESKTOP%', access);
+                check(`${access} 档下 %DESKTOP% 可列出（三档无路径差别）`, alias.body?.ok, true);
+            } else {
+                check(`（环境性跳过）没有桌面目录，${access} 档 %DESKTOP% 未验`, true, true);
+            }
+            if (hasTraversalTarget) {
+                const traversal = await ls(traversalTarget, access);
+                check(`${access} 档下 web/../data 可列出`, traversal.body?.ok, true);
+            } else {
+                // 项目 data/ 是运行时目录（不入库）：CI 里没有它，拿它当穿越目标会恒 404。
+                check(`（环境性跳过）项目没有 data/，${access} 档穿越未验`, true, true);
+            }
         }
         const inApp = await ls(path.join(projectRoot, 'web'), 'strict');
         check('strict 档下 web/ 本身可以列出', inApp.body?.ok, true);
@@ -844,11 +870,19 @@ async function casePaths(c) {
         };
         check('缓存为空时不注入（也不能抛异常）', rootsText('full', null), '');
         const injected = rootsText('full', roots);
-        check('把真实桌面写进提示词', injected.includes(desktop?.path || '\u0000'), true);
+        if (desktopPath) {
+            check('把真实桌面写进提示词', injected.includes(desktopPath), true);
+        } else {
+            check('（环境性跳过）没有桌面目录，提示词未含桌面路径', true, true);
+        }
         check('提示词里带别名用法说明', injected.includes('%DESKTOP%'), true);
         check('提示词里明确要求不要按惯例猜路径', injected.includes('不要'), true);
-        check('strict 档下同样注入（三档都能访问任意路径）',
-            rootsText('strict', roots).includes(desktop?.path || '\u0000'), true);
+        if (desktopPath) {
+            check('strict 档下同样注入（三档都能访问任意路径）',
+                rootsText('strict', roots).includes(desktopPath), true);
+        } else {
+            check('（环境性跳过）没有桌面目录，strict 档注入未验', true, true);
+        }
         check('没有 path 的条目不会被写进提示词（未认证时拿到的就是这种）',
             rootsText('full', roots.map((r) => ({ ...r, path: undefined }))), '');
     } finally {
