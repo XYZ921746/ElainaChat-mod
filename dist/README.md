@@ -2,10 +2,11 @@
 
 按目标平台分目录：`dist/Android/` 是**入库**的安卓原生工程（工具链、`www/`、构建缓存、签名文件由 `.gitignore` 排除），`dist/Windows/` 是 Windows 桌面壳源码（壳的 C# 源码随仓库走；工具链与产物留在本机）。
 
-**两个目录都不提供一键打包脚本**——怎么打包、用什么工具，由 fork 者自行决定；各目录的 `README.md` 只提供本项目作者验证过的做法作为**建议**。签名材料（keystore / 证书）一律不入库，fork 者用自己的签名。
+**各目录都不提供一键打包脚本**——怎么打包、用什么工具，由 fork 者自行决定；各目录的 `README.md` 只提供本项目作者验证过的做法作为**建议**。签名材料（keystore / 证书）一律不入库，fork 者用自己的签名。
 
 ```text
 dist/
+├─ Docker/                       # Linux 容器部署（**入库**，见 Docker/INSTALL.md）
 ├─ Android/                      # 安卓原生工程（**入库**，见 Android/README.md）
 │  ├─ android/                   # Gradle 工程：app/（Java + res + Manifest）、gradle wrapper
 │  ├─ scripts/sync-web.mjs       # 同步 ../../web → www/，并交叉编译 Go 服务端到 jniLibsServer/
@@ -21,12 +22,13 @@ dist/
 
 ## 打包产物放哪里
 
-**两个平台的产物都放在本目录下的 `out/` 或构建输出目录，不要放到仓库根或源码目录。**
+**各平台的产物都放在本目录下的 `out/` 或构建输出目录，不要放到仓库根或源码目录。**
 
 | 平台 | 产物位置 | 说明 |
 | --- | --- | --- |
 | Windows 便携包 / 安装器 | `dist/Windows/out/` | 目录联接，实物在仓库外；`ElainaChatMod-Setup.exe`、`ElainaChat-Mod-win64-<版本>.zip` |
 | 安卓 APK | `dist/Android/android/app/build/outputs/apk/release/` | `app/build` 是目录联接，实物在仓库外 |
+| Docker 镜像 | GHCR（GitHub Actions 自动构建，见 `.github/workflows/docker.yml`） | 本地构建时产物在 docker 镜像库；构建上下文 `dist/Docker/build/` 不入库 |
 
 - 这两处都由 `.gitignore` 排除，`git status` 不会提示——**产物不入库**，随 Release 分发。
 - 它们是目录联接（junction），指向仓库外的构建根；若某次构建后变成了实物目录，按 `AGENTS.md` D23 移回仓库外再重建联接。

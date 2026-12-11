@@ -1069,7 +1069,6 @@
         #conversationHistory { overflow-y: auto; }
 
         /* Icon-only controls should never inherit a platform black button frame. */
-        #showSidebar,
         #quoteFavBtn,
         #sidebarSearchClear {
             appearance: none;
@@ -1079,7 +1078,6 @@
             background: transparent;
             font: inherit;
         }
-        #showSidebar:focus-visible,
         #quoteFavBtn:focus-visible,
         #sidebarSearchClear:focus-visible {
             outline: 2px solid color-mix(in srgb, var(--pixso-green) 52%, transparent);
@@ -1715,19 +1713,19 @@
         /* Pixso dialog system: opaque, warm and typography-led instead of grey glass. */
         /* 弹窗之间的层叠顺序必须写死：.modal-overlay 上的 z-index: 100001 !important 会把所有弹窗
            压成同一层，"谁在上面"就变成由 DOM 顺序决定。用 ID 选择器显式分层：
-             100001 普通弹窗（设置、分类管理、移动会话…）
-             100002 实现方式面板 / 副屏监视窗 / 下载悬浮窗（要盖住设置页，与确认框不冲突）
+             100001 普通弹窗（分类管理、移动会话…）
+             100002 实现方式面板 / 副屏监视窗 / 下载悬浮窗（要盖住主区页面，与确认框不冲突）
              100003 提示 / 确认对话框（永远在最上面，包括盖住副屏监视窗） */
         #backendPanel { z-index: 100002 !important; }
         /* 确认框必须压住一切弹层，包括窄屏整页 sheet（100004）与插件设置窗（100010）。 */
         #customModal { z-index: 100020 !important; }
         #screenWatchPanel { z-index: 100002 !important; }
-        /* 下载悬浮窗是全局常驻件：高于 100001（设置页开着也要看得见进度），
+        /* 下载悬浮窗是全局常驻件：高于 100001（主区页面开着也看得见进度），
            但 #customModal 的卸载确认要压得住它；z-50 这类 utility 压不过 .modal-overlay 的 !important。 */
         #marketDlPanel { z-index: 100002 !important; }
-        /* 插件弹窗必须高于主设置（同为 .modal-overlay 层），否则打开插件设置时主设置会被它盖住；
-           且不能用内联 style：!important 会压过内联值；DOM 上也要放在 #settingsOverlay 外面 ——
-           主面板的 animation（含 transform）会成为 fixed 后代的包含块，嵌在里面弹窗会被关进主面板。 */
+        /* 插件弹窗是 body 级弹层，必须高于主区里的设置页；且不能用内联 style：!important 会压过内联值；
+           DOM 上也要放在 #settingsOverlay 外面 —— 主面板的 animation（含 transform）会成为 fixed 后代的包含块，
+           嵌在里面弹窗会被关进主面板。 */
         #modSettingsOverlay { z-index: 100010 !important; }
         #modReadmeOverlay { z-index: 100010 !important; }
         .modal-overlay {
@@ -1794,7 +1792,7 @@
            深色模式不用单独写：三角颜色写在 SVG 里（= 浅色 brown-soft），靠 select 自身的底保证对比度。 */
         #settingsPanel select.modal-input:not(.hidden),
         #settingsPanel select.log-select,
-        #conversationPromptOverlay select.modal-input {
+        #conversationPromptCard select.modal-input {
             appearance: none;
             -webkit-appearance: none;
             -moz-appearance: none;
@@ -1808,13 +1806,13 @@
         /* 深色下把箭头提亮（同一个内联 SVG，只换 stroke 色） */
         html[data-theme="dark"] #settingsPanel select.modal-input:not(.hidden),
         html[data-theme="dark"] #settingsPanel select.log-select,
-        html[data-theme="dark"] #conversationPromptOverlay select.modal-input {
+        html[data-theme="dark"] #conversationPromptCard select.modal-input {
             background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239aa4b6' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
         }
         /* 下拉聚焦与「模型名」字段对齐：盖掉 .modal-input:focus 的绿色边框 + 光晕，只留底色的轻微变化。
            #settingsPanel select:focus（1 个 id）优先级高于 .modal-input:focus（2 个类），不必用 !important。 */
         #settingsPanel select:focus,
-        #conversationPromptOverlay select:focus {
+        #conversationPromptCard select:focus {
             border-color: var(--pixso-line);
             box-shadow: none;
         }
@@ -1832,6 +1830,7 @@
             z-index: 100020;                    /* 高于设置遮罩（100001） */
             max-height: 232px;
             overflow-y: auto;
+            overscroll-behavior: contain;
             padding: 4px;
             border: 1px solid var(--pixso-line);
             border-top: 0;                      /* 分隔线由 select 下边框充当 */
@@ -1863,8 +1862,7 @@
         }
         .modal-panel .btn-secondary:hover {    box-shadow: none; }
         #announcementOverlay,
-        #serverAnnounceOverlay,
-        #conversationPromptOverlay { z-index: 1200 !important; }
+        #serverAnnounceOverlay { z-index: 1200 !important; }
         /* 首次运行的欢迎向导要压得住设置页（100001）：全新档案直达 /settings 时向导与设置
            同时打开，1200 会让它整层被埋住、确认按钮点不到，必须先关设置才看得到。
            100005 高于设置（100001）、低于插件设置窗（100010）与确认框（100020）。 */
@@ -1895,7 +1893,157 @@
         }
         .conversation-bot-avatar:hover { border-color: var(--pixso-orange); }
         .conversation-bot-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
-        .conversation-bot-avatar .conversation-bot-initial { line-height: 1; }
+        /* 会话设定：书签式悬浮卡片，钉在聊天右侧；聊天与输入栏保持可见。 */
+        #conversationPromptCard {
+            position: fixed;
+            top: calc(var(--rd-header-h, 64px) + 14px);
+            right: 22px;
+            width: min(400px, calc(100vw - 32px));
+            max-height: min(72vh, 640px);
+            z-index: 900;
+            display: flex;
+            flex-direction: column;
+            overflow: visible;
+        }
+        /* ID 选择器的 display 会压过 Tailwind 的 .hidden；关闭时必须显式让位。 */
+        #conversationPromptCard.hidden { display: none !important; }
+        html.rd.rd-topbar-hidden #conversationPromptCard { top: 14px; }
+        #conversationPromptCard .conversation-prompt-shell {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            max-height: inherit;
+            overflow: hidden;
+            border: 1px solid var(--rd-border, rgba(166, 137, 119, .28));
+            border-radius: 16px;
+            background: var(--rd-surface, #fffaf2);
+            transform-origin: top center;
+            transition: opacity .22s ease, transform .26s cubic-bezier(.34, .02, .2, 1),
+                        clip-path .26s cubic-bezier(.34, .02, .2, 1);
+        }
+        #conversationPromptCard:not(.hidden) .conversation-prompt-shell { animation: conversationPromptIn .36s cubic-bezier(.34, .02, .2, 1) both; }
+        #conversationPromptCard.is-closing .conversation-prompt-shell {
+            animation: conversationPromptOut .26s cubic-bezier(.4, 0, .2, 1) both !important;
+        }
+        @keyframes conversationPromptIn {
+            from { opacity: 0; clip-path: inset(0 0 100% 0 round 16px); transform: translateY(-6px); }
+            to { opacity: 1; clip-path: inset(0 0 0 0 round 16px); transform: none; }
+        }
+        @keyframes conversationPromptOut {
+            from { opacity: 1; clip-path: inset(0 0 0 0 round 16px); transform: none; }
+            to { opacity: 0; clip-path: inset(0 0 100% 0 round 16px); transform: translateY(-6px); }
+        }
+        #conversationPromptCard .conversation-prompt-drag {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            max-height: inherit;
+            transform-origin: 50% 10px;
+            will-change: transform;
+            /* 阴影只包住卡片本体；挂绳 SVG 覆盖整屏，不能跟着一起做 drop-shadow。 */
+            filter: drop-shadow(0 16px 22px rgba(30, 27, 75, .18)) drop-shadow(0 2px 4px rgba(30, 27, 75, .06));
+        }
+        #conversationPromptCard .conversation-prompt-hang {
+            display: none;
+            position: absolute;
+            left: 0;
+            top: 0;
+            overflow: visible;
+            pointer-events: none;
+            z-index: 2;
+        }
+        #conversationPromptCard .conversation-prompt-hang path {
+            fill: none;
+            stroke-linecap: round;
+        }
+        #conversationPromptCard .conversation-prompt-hang-shadow {
+            stroke: rgba(30, 27, 75, .1);
+            stroke-width: 3.2;
+        }
+        #conversationPromptCard .conversation-prompt-hang-line {
+            stroke: var(--rd-border, rgba(166, 137, 119, .4));
+            stroke-width: 1.4;
+        }
+        #conversationPromptCard.has-hang .conversation-prompt-hang { display: block; }
+        #conversationPromptCard .conversation-prompt-hole {
+            display: none;
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            width: 9px;
+            height: 9px;
+            transform: translate(-50%, -50%);
+            border: 1.5px solid var(--rd-border, rgba(166, 137, 119, .4));
+            border-radius: 50%;
+            background: var(--rd-bg, #f7f1e6);
+            box-shadow: inset 0 1px 2px rgba(0, 0, 0, .12);
+            pointer-events: none;
+            z-index: 3;
+        }
+        #conversationPromptCard.has-hang .conversation-prompt-hole { display: block; }
+        #conversationPromptCard .conversation-prompt-head {
+            cursor: grab;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-user-drag: none;
+        }
+        #conversationPromptCard.is-dragging .conversation-prompt-head { cursor: grabbing; }
+        #conversationPromptCard.is-dragging { user-select: none; -webkit-user-select: none; }
+        #conversationPromptCard .conversation-prompt-head {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            flex: none;
+            padding: 14px 16px 12px;
+            border-bottom: 1px solid var(--rd-border, rgba(166, 137, 119, .22));
+        }
+        #conversationPromptCard .conversation-prompt-head-copy { min-width: 0; flex: 1; }
+        #conversationPromptCard .conversation-prompt-head-copy b { display: block; color: var(--rd-text, #4c3123); font-size: 14px; font-weight: 700; }
+        #conversationPromptCard .conversation-prompt-head-copy i { display: block; margin-top: 2px; color: var(--rd-text-3, #9b8579); font-style: normal; font-size: 10.5px; }
+        #conversationPromptCard .conversation-prompt-close {
+            flex: none;
+            display: grid;
+            place-items: center;
+            width: 26px;
+            height: 26px;
+            padding: 0;
+            border: 0;
+            border-radius: 8px;
+            background: transparent;
+            color: var(--rd-text-3, #9b8579);
+            cursor: pointer;
+        }
+        #conversationPromptCard .conversation-prompt-close:hover { background: var(--rd-hover, rgba(166, 137, 119, .12)); color: var(--rd-text, #4c3123); }
+        #conversationPromptCard .conversation-prompt-close svg { width: 15px; height: 15px; }
+        #conversationPromptCard .conversation-prompt-body {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 14px 16px 16px;
+        }
+        #conversationPromptCard .conversation-prompt-lead { margin: 0; }
+        #conversationPromptCard .conversation-prompt-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            flex: none;
+            padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+            border-top: 1px solid var(--rd-border, rgba(166, 137, 119, .22));
+        }
+        #conversationPromptCard .conversation-prompt-grid { grid-template-columns: 1fr; }
+        @media (max-width: 980px) {
+            #conversationPromptCard {
+                top: calc(58px + 8px);
+                right: 10px;
+                left: 10px;
+                width: auto;
+                max-height: calc(100dvh - 160px);
+            }
+            #conversationPromptCard .conversation-prompt-body { padding: 12px 14px 14px; }
+            #conversationPromptCard .conversation-prompt-footer { padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+        }
         /* 多提供商对话模型：配置卡（卡内格子桌面双列、窄屏单列） */
         .chat-provider-card {
             border: 1.5px solid rgba(166, 137, 119, .26);
@@ -2244,10 +2392,6 @@
             background: var(--pixso-green);
             color: #fff;
         }
-        #showSidebar {
-            border: 0;
-            background: transparent;
-        }
         .greeting-subtitle {
             line-height: 1.5;
             letter-spacing: .01em;
@@ -2282,8 +2426,6 @@
             box-shadow: none;
         }
         .pixso-chat-avatar svg { width: 21px; height: 21px; display: block; }
-        /* 绑卡后思考气泡/流式预览的头像内容（消息行的头像由 rd 主题伪元素绘制） */
-        .pixso-chat-avatar .ai-av-letter { font-family: "Noto Serif SC", "Songti SC", Georgia, serif; font-size: 15px; font-weight: 700; line-height: 1; }
         .thinking-bubble .thinking-dot {
             box-shadow: none;
         }
@@ -2902,9 +3044,6 @@ flex: 0 0 auto;white-space: nowrap;}
             #sidebar .modal-input { min-width: 0; max-width: 100%; }
             #sidebar .modal-input { width: 100%; }
             #sidebar .relative { min-width: 0; max-width: 100%; }
-            #showSidebar {
-width: 38px;height: 38px;padding: 0 !important;display: inline-flex !important;align-items: center;justify-content: center;flex: 0 0 38px;background: var(--pixso-cream) !important;}
-            #showSidebar svg { width: 18px; height: 18px; color: var(--pixso-brown) !important; stroke: currentColor; }
             .header-memory-btn {
 width: 38px;display: inline-flex;align-items: center;justify-content: center;flex: 0 0 38px;}
             /* 手机上按钮收成圆图标：隐藏文字，但「状态红点」要保留（两个按钮都有） */

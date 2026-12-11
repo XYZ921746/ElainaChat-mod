@@ -527,6 +527,391 @@ function modelPickerHtml(kind, currentLabel, options, ariaLabel) {
         + '</div>';
 }
 
+/** 回退候选只取已配置的「提供商×模型」对：浮层是用户已经挑过的模型清单，
+    不把「获取模型」里成百上千的目录混进来；要用其它模型，先到「我的模型」里加入已配置。 */
+function fallbackCandidatePairs(providers, excludeKeys) {
+    return chatModelPairOptions(providers).filter((pair) => !excludeKeys.has(pair.key));
+}
+
+// ---- 失败回退悬浮配置 ----
+// 回退链收进浮层：模型一多，chips 会把总览卡片撑乱；浮层可滚动、可搜索。
+let modelFallbackSearchQuery = '';
+
+function openModelFallbackPanel() {
+    const overlay = document.getElementById('modelFallbackOverlay');
+    if (!overlay) return;
+    modelFallbackSearchQuery = '';
+    renderModelFallbackPanel();
+    openOverlayPanel(overlay);
+}
+
+function closeModelFallbackPanel() {
+    const overlay = document.getElementById('modelFallbackOverlay');
+    if (overlay) closeOverlayPanel(overlay);
+}
+
+function renderModelFallbackPanel() {
+    const body = document.getElementById('modelFallbackBody');
+    if (!body) return;
+    const s = state.settings;
+    const providers = modelProviderList('chat');
+    const pairs = chatModelPairOptions(providers);
+    const defaultKey = chatModelKey(s.defaultChatModel);
+    const chain = (Array.isArray(s.fallbackChatModels) ? s.fallbackChatModels : [])
+        .filter((pair) => pairs.some((p) => p.key === chatModelKey(pair)));
+    const chainKeys = chain.map(chatModelKey);
+    const candidates = fallbackCandidatePairs(providers, new Set([defaultKey, ...chainKeys]));
+
+    const rows = chain.map((pair, index) => {
+        const key = chatModelKey(pair);
+        const provider = providers.find((p) => p.id === pair.providerId);
+        const label = chatModelLabel(provider, pair.model);
+        return '<div class="mfb-row">'
+            + '<span class="mfb-num">' + (index + 1) + '</span>'
+            + '<span class="mfb-label" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</span>'
+            + '<button type="button" class="mfb-btn" data-mfb-up="' + escapeHtml(key) + '" aria-label="上移回退模型"' + (index === 0 ? ' disabled' : '') + '>↑</button>'
+            + '<button type="button" class="mfb-btn" data-mfb-down="' + escapeHtml(key) + '" aria-label="下移回退模型"' + (index === chain.length - 1 ? ' disabled' : '') + '>↓</button>'
+            + '<button type="button" class="mfb-btn mfb-remove" data-mfb-remove="' + escapeHtml(key) + '" aria-label="移除回退模型">×</button>'
+            + '</div>';
+    }).join('');
+
+    const candidateRows = candidates.map((pair) => {
+        const label = pair.label;
+        return '<button type="button" class="mfb-candidate" data-mfb-candidate data-mfb-add="' + escapeHtml(pair.key) + '" data-mfb-label="' + escapeHtml(label.toLowerCase()) + '">'
+            + '<span class="mfb-candidate-label" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</span>'
+            + '<span class="mfb-plus" aria-hidden="true">＋</span>'
+            + '</button>';
+    }).join('');
+
+    body.innerHTML = '<div class="mfb-layout">'
+        + '<div class="mfb-section">'
+        + '<div class="mfb-section-title">当前回退顺序</div>'
+        + (rows || '<div class="mfb-empty">还没有配置失败回退模型。</div>')
+        + '</div>'
+        + '<div class="mfb-section">'
+        + '<div class="mfb-section-title">添加回退模型</div>'
+        + '<input type="text" class="mfb-search" placeholder="搜索模型…" autocomplete="off" spellcheck="false"'
+        + ' value="' + escapeHtml(modelFallbackSearchQuery) + '">'
+        + '<div class="mfb-candidates">' + (candidateRows || '<div class="mfb-empty">没有已配置的可选模型：先到「我的模型」里点「＋」加入要用的模型。</div>') + '</div>'
+        + '</div>'
+        + '</div>';
+    filterModelFallbackCandidates();
+}
+
+function filterModelFallbackCandidates() {
+    const body = document.getElementById('modelFallbackBody');
+    if (!body) return;
+    const input = body.querySelector('.mfb-search');
+    const query = String(input && input.value || '').trim().toLowerCase();
+    modelFallbackSearchQuery = query;
+    body.querySelectorAll('[data-mfb-candidate]').forEach((row) => {
+        const label = row.getAttribute('data-mfb-label') || '';
+        row.style.display = !query || label.includes(query) ? '' : 'none';
+    });
+}
+
+function bindModelFallbackPanel() {
+    const overlay = document.getElementById('modelFallbackOverlay');
+    const body = document.getElementById('modelFallbackBody');
+    if (!overlay || !body) return;
+    document.getElementById('modelFallbackCloseBtn')?.addEventListener('click', closeModelFallbackPanel);
+    document.getElementById('modelFallbackDoneBtn')?.addEventListener('click', closeModelFallbackPanel);
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeModelFallbackPanel(); });
+    document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && !overlay.classList.contains('hidden')) closeModelFallbackPanel();
+    });
+    body.addEventListener('click', (ev) => {
+        const up = ev.target.closest('[data-mfb-up]');
+        if (up) { void moveModelFallback(up.getAttribute('data-mfb-up'), -1); return; }
+        const down = ev.target.closest('[data-mfb-down]');
+        if (down) { void moveModelFallback(down.getAttribute('data-mfb-down'), 1); return; }
+        const remove = ev.target.closest('[data-mfb-remove]');
+        if (remove) { void removeModelFallback(remove.getAttribute('data-mfb-remove')); return; }
+        const add = ev.target.closest('[data-mfb-add]');
+        if (add) { void addModelFallback(add.getAttribute('data-mfb-add')); }
+    });
+    body.addEventListener('input', (ev) => {
+        if (ev.target && ev.target.matches && ev.target.matches('.mfb-search')) filterModelFallbackCandidates();
+    });
+}
+
+// ---- 模型级参数浮层 ----
+// 生成参数与图片转述参数按「提供商 × 模型」覆盖：只存差异，缺省跟随全局。
+let modelParamsTarget = null;   // { providerId, model }
+let modelParamsSaveTimer = null;
+
+function modelParamsProvider() {
+    return modelParamsTarget ? chatProviderById(modelParamsTarget.providerId) : null;
+}
+
+function modelParamsEntry(create) {
+    const prov = modelParamsProvider();
+    const model = modelParamsTarget ? modelParamsTarget.model : '';
+    if (!prov || !model) return null;
+    if (!prov.modelSettings || typeof prov.modelSettings !== 'object' || Array.isArray(prov.modelSettings)) {
+        if (!create) return null;
+        prov.modelSettings = {};
+    }
+    if (!prov.modelSettings[model] || typeof prov.modelSettings[model] !== 'object') {
+        if (!create) return null;
+        prov.modelSettings[model] = {};
+    }
+    return prov.modelSettings[model];
+}
+
+/** 打开「单独设置」时按当前全局值填一份草稿：用户看到的就是这个模型原本会用的值，改哪项就只动哪项。 */
+function modelSamplingDraftFromGlobal() {
+    const out = { enabled: true };
+    for (const field of CHAT_SAMPLING_FIELDS) {
+        const value = normalizeSamplingInput(state.settings[field.setting], field);
+        out[field.optsKey] = value === ''
+            ? { enabled: false, value: field.defaultValue }
+            : { enabled: true, value };
+    }
+    return out;
+}
+
+function modelParamValueText(field, value) {
+    const v = normalizeSamplingInput(value, field);
+    return v === '' ? '不发送' : v.toFixed(field.decimals);
+}
+
+function openModelParamsPanel(providerId, model) {
+    const prov = chatProviderById(providerId);
+    const name = String(model || '').trim();
+    if (!prov || !name) return;
+    modelParamsTarget = { providerId: String(providerId), model: name };
+    renderModelParamsPanel();
+    openOverlayPanel(document.getElementById('modelParamsOverlay'));
+}
+
+function closeModelParamsPanel() {
+    flushModelParamsSave();
+    const overlay = document.getElementById('modelParamsOverlay');
+    closeOverlayPanel(overlay, () => {
+        modelParamsTarget = null;
+        // 回到卡片时刷新「参数」按钮上的已自定义标记。
+        if (typeof renderChatProviderSettings === 'function') renderChatProviderSettings();
+    });
+}
+
+function scheduleModelParamsSave() {
+    if (modelParamsSaveTimer) clearTimeout(modelParamsSaveTimer);
+    modelParamsSaveTimer = setTimeout(() => {
+        modelParamsSaveTimer = null;
+        void saveSettings({ silent: true });
+    }, 350);
+}
+
+function flushModelParamsSave() {
+    if (!modelParamsSaveTimer) return;
+    clearTimeout(modelParamsSaveTimer);
+    modelParamsSaveTimer = null;
+    void saveSettings({ silent: true });
+}
+
+function modelThinkingLabel(effort) {
+    const labels = { off: '关闭（不思考）', low: '低', high: '高', max: '极高' };
+    return labels[effort] || labels.off;
+}
+
+function renderModelParamsPanel() {
+    const body = document.getElementById('modelParamsBody');
+    if (!body || !modelParamsTarget) return;
+    const prov = modelParamsProvider();
+    if (!prov) return;
+    const model = modelParamsTarget.model;
+    const sub = document.getElementById('modelParamsSub');
+    if (sub) sub.textContent = chatModelLabel(prov, model) + ' · 只作用于这一个模型';
+
+    const s = state.settings;
+    const entry = modelParamsEntry(false);
+    const custom = Boolean(entry && entry.sampling && entry.sampling.enabled === true);
+    const sampling = custom ? entry.sampling : modelSamplingDraftFromGlobal();
+
+    const globalSummary = CHAT_SAMPLING_FIELDS.map((field) => {
+        const value = normalizeSamplingInput(s[field.setting], field);
+        return value === '' ? null : field.shortLabel + ' ' + value.toFixed(field.decimals);
+    }).filter(Boolean).join(' · ') || '全部不发送';
+
+    const globalEffort = THINKING_EFFORTS.includes(s.thinkingEffort) ? s.thinkingEffort : 'off';
+    const modelEffort = entry && THINKING_EFFORTS.includes(entry.thinkingEffort) ? entry.thinkingEffort : '';
+    const thinkingOptions = [{ value: '', label: '跟随全局（当前：' + modelThinkingLabel(globalEffort) + '）', selected: !modelEffort }]
+        .concat(THINKING_EFFORTS.map((effort) => ({
+            value: effort,
+            label: modelThinkingLabel(effort),
+            selected: effort === modelEffort
+        })));
+
+    // 「跟随全局」的说明文字取总览里实际生效的绑定；关掉时如实写未启用。
+    const globalVisionKey = s.visionEnabled === true ? currentVisionPairKey() : '';
+    const globalVisionPair = visionModelPairOptions().find((o) => o.key === globalVisionKey) || null;
+    const globalVisionLabel = globalVisionPair ? globalVisionPair.label : '未启用';
+    const pairs = chatModelPairOptions(modelProviderList('chat'));
+    const hasVisionOverride = Boolean(entry && Object.prototype.hasOwnProperty.call(entry, 'visionModelPair'));
+    const visionOverride = hasVisionOverride ? entry.visionModelPair : null;
+    const visionOff = Boolean(visionOverride
+        && !String(visionOverride.providerId || '').trim()
+        && !String(visionOverride.model || '').trim());
+    const visionKey = visionOverride && !visionOff ? chatModelKey(visionOverride) : '';
+    const visionLabel = visionOverride && !visionOff
+        ? (pairs.find((pair) => pair.key === visionKey) || {}).label || ''
+        : '';
+    const visionOptions = [{ value: '', label: '跟随全局（当前：' + globalVisionLabel + '）', selected: !hasVisionOverride }]
+        .concat([{ value: '__off__', label: '不使用图片转述', selected: visionOff }])
+        .concat(pairs.map((pair) => ({
+            value: pair.key,
+            label: pair.label,
+            selected: pair.key === visionKey
+        })));
+    if (visionOverride && !visionOff && !visionLabel) {
+        // 原来选的提供商被删 / 模型被移出：给一条显式的失效项，别悄悄显示成「跟随全局」。
+        visionOptions.splice(1, 0, { value: visionKey, label: '原选择已失效（跟随全局）', selected: true, disabled: true });
+    }
+    const optionHtml = (options) => options.map((option) =>
+        '<option value="' + escapeHtml(option.value) + '"' + (option.selected ? ' selected' : '') + (option.disabled ? ' disabled' : '') + '>'
+        + escapeHtml(option.label) + '</option>').join('');
+
+    const fieldRows = CHAT_SAMPLING_FIELDS.map((field) => {
+        const item = sampling[field.optsKey] || { enabled: false, value: field.defaultValue };
+        const value = normalizeSamplingInput(item.value, field);
+        const shown = value === '' ? field.defaultValue : value;
+        const text = item.enabled === true ? modelParamValueText(field, shown) : '不发送';
+        return '<div class="mps-field">'
+            + '<div class="mps-field-head">'
+            + '<span class="mps-field-name">' + escapeHtml(field.label) + '</span>'
+            + '<div class="mps-field-controls">'
+            + '<span class="mps-value" data-mps-value="' + escapeHtml(field.optsKey) + '">' + escapeHtml(text) + '</span>'
+            + '<label class="mod-switch mps-switch" title="开启 / 关闭该字段">'
+            + '<input type="checkbox" data-mps-field-enabled="' + escapeHtml(field.optsKey) + '"' + (item.enabled === true ? ' checked' : '') + ' aria-label="发送' + escapeHtml(field.label) + '">'
+            + '<span class="track"></span><span class="knob"></span></label>'
+            + '</div></div>'
+            + '<input type="range" class="custom-slider mps-slider" data-mps-slider="' + escapeHtml(field.optsKey) + '"'
+            + ' min="' + field.min + '" max="' + field.max + '" step="' + field.step + '" value="' + shown + '"'
+            + (item.enabled === true ? '' : ' disabled') + ' aria-label="' + escapeHtml(field.label) + '">'
+            + '</div>';
+    }).join('');
+
+    body.innerHTML = '<section class="mps-section">'
+        + '<div class="mps-section-head"><b>生成参数</b><span>只影响该模型的对话请求</span></div>'
+        + '<div class="mps-row">'
+        + '<span class="mps-row-copy"><b>单独设置采样参数</b><span>关闭时跟随全局：' + escapeHtml(globalSummary) + '</span></span>'
+        + '<label class="mod-switch mps-switch" title="开启 / 关闭模型级采样参数">'
+        + '<input type="checkbox" data-mps-sampling-enabled' + (custom ? ' checked' : '') + ' aria-label="单独设置此模型的采样参数">'
+        + '<span class="track"></span><span class="knob"></span></label>'
+        + '</div>'
+        + '<div class="mps-fields' + (custom ? '' : ' is-disabled') + '">' + fieldRows + '</div>'
+        + '<p class="mps-hint">开启后整组替代「总览 → 生成参数」的采样值；字段开关关闭 = 请求里不发送该字段。</p>'
+        + '<div class="mps-row mps-thinking-row">'
+        + '<span class="mps-row-copy"><b>思考强度</b><span>只影响该模型；跟随全局时用「总览 → 生成参数」的档位</span></span>'
+        + '<select class="mps-select" data-mps-thinking-effort aria-label="思考强度">' + optionHtml(thinkingOptions) + '</select>'
+        + '</div>'
+        + '</section>'
+        + '<section class="mps-section">'
+        + '<div class="mps-section-head"><b>图片转述模型</b><span>发图时替当前模型看图</span></div>'
+        + '<select class="mps-select" data-mps-vision-pair aria-label="图片转述模型">' + optionHtml(visionOptions) + '</select>'
+        + '<p class="mps-hint">跟随全局时用「总览 → 图片转述」的绑定；选「不使用」则这个模型发图时不做转述。</p>'
+        + '</section>';
+    // 滑杆的填充比例由 settings.js 的统一函数计算；面板是后渲染的，必须补一次。
+    body.querySelectorAll('.mps-slider').forEach((slider) => {
+        if (typeof updateSliderFill === 'function') updateSliderFill(slider);
+    });
+}
+
+function bindModelParamsPanel() {
+    const overlay = document.getElementById('modelParamsOverlay');
+    const body = document.getElementById('modelParamsBody');
+    if (!overlay || !body) return;
+    document.getElementById('modelParamsCloseBtn')?.addEventListener('click', closeModelParamsPanel);
+    document.getElementById('modelParamsDoneBtn')?.addEventListener('click', closeModelParamsPanel);
+    document.getElementById('modelParamsResetBtn')?.addEventListener('click', resetModelParamsPanel);
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeModelParamsPanel(); });
+    document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape' && !overlay.classList.contains('hidden')) closeModelParamsPanel();
+    });
+    body.addEventListener('change', (ev) => {
+        const master = ev.target.closest('[data-mps-sampling-enabled]');
+        if (master) {
+            const entry = modelParamsEntry(true);
+            if (!entry) return;
+            if (!entry.sampling || typeof entry.sampling !== 'object') entry.sampling = modelSamplingDraftFromGlobal();
+            entry.sampling.enabled = master.checked;
+            scheduleModelParamsSave();
+            renderModelParamsPanel();
+            return;
+        }
+        const fieldToggle = ev.target.closest('[data-mps-field-enabled]');
+        if (fieldToggle) {
+            const key = fieldToggle.getAttribute('data-mps-field-enabled');
+            const field = CHAT_SAMPLING_FIELDS.find((f) => f.optsKey === key);
+            if (!field) return;
+            const entry = modelParamsEntry(true);
+            if (!entry) return;
+            if (!entry.sampling) entry.sampling = modelSamplingDraftFromGlobal();
+            if (!entry.sampling[key]) entry.sampling[key] = { enabled: false, value: field.defaultValue };
+            entry.sampling[key].enabled = fieldToggle.checked;
+            scheduleModelParamsSave();
+            renderModelParamsPanel();
+            return;
+        }
+        const thinkingSelect = ev.target.closest('[data-mps-thinking-effort]');
+        if (thinkingSelect) {
+            const entry = modelParamsEntry(true);
+            if (!entry) return;
+            const effort = String(thinkingSelect.value || '');
+            if (THINKING_EFFORTS.includes(effort)) entry.thinkingEffort = effort;
+            else delete entry.thinkingEffort;
+            scheduleModelParamsSave();
+            renderModelParamsPanel();
+            return;
+        }
+        const visionSelect = ev.target.closest('[data-mps-vision-pair]');
+        if (visionSelect) {
+            const entry = modelParamsEntry(true);
+            if (!entry) return;
+            const value = String(visionSelect.value || '');
+            if (value === '') delete entry.visionModelPair;
+            else if (value === '__off__') entry.visionModelPair = { providerId: '', model: '' };
+            else entry.visionModelPair = parseChatModelKey(value);
+            scheduleModelParamsSave();
+            renderModelParamsPanel();
+        }
+    });
+    body.addEventListener('input', (ev) => {
+        const slider = ev.target.closest('[data-mps-slider]');
+        if (slider) {
+            const key = slider.getAttribute('data-mps-slider');
+            const field = CHAT_SAMPLING_FIELDS.find((f) => f.optsKey === key);
+            if (!field) return;
+            const entry = modelParamsEntry(true);
+            if (!entry) return;
+            if (!entry.sampling) entry.sampling = modelSamplingDraftFromGlobal();
+            const value = normalizeSamplingInput(slider.value, field);
+            if (!entry.sampling[key]) entry.sampling[key] = { enabled: true, value: field.defaultValue };
+            entry.sampling[key].value = value === '' ? field.defaultValue : value;
+            const label = slider.closest('.mps-field')?.querySelector('[data-mps-value]');
+            if (label) label.textContent = modelParamValueText(field, entry.sampling[key].value);
+            if (typeof updateSliderFill === 'function') updateSliderFill(slider);
+            scheduleModelParamsSave();
+        }
+    });
+}
+
+function resetModelParamsPanel() {
+    const prov = modelParamsProvider();
+    const model = modelParamsTarget ? modelParamsTarget.model : '';
+    if (prov && model && prov.modelSettings && typeof prov.modelSettings === 'object') {
+        delete prov.modelSettings[model];
+        if (!Object.keys(prov.modelSettings).length) delete prov.modelSettings;
+    }
+    if (modelParamsSaveTimer) {
+        clearTimeout(modelParamsSaveTimer);
+        modelParamsSaveTimer = null;
+    }
+    void saveSettings({ silent: true });
+    renderModelParamsPanel();
+}
+
 function renderModelOverview() {
     const box = document.getElementById('modelOverviewCards');
     if (!box) return;
@@ -547,31 +932,6 @@ function renderModelOverview() {
 
     const chain = (Array.isArray(s.fallbackChatModels) ? s.fallbackChatModels : [])
         .filter((pair) => pairs.some((p) => p.key === chatModelKey(pair)));
-    const fallbackChips = chain.map((pair, index) => {
-        const key = chatModelKey(pair);
-        const provider = chatProviders.find((p) => p.id === pair.providerId);
-        // 顺序即回退优先级：两枚小箭头直接改顺序，比"删掉再添加"少一步，也不把编辑器再开一份。
-        const moveBtns = chain.length > 1
-            ? '<button type="button" class="mo-fb-move" data-mo-fallback-up="' + escapeHtml(key) + '" aria-label="上移回退模型"' + (index === 0 ? ' disabled' : '') + '>↑</button>'
-                + '<button type="button" class="mo-fb-move" data-mo-fallback-down="' + escapeHtml(key) + '" aria-label="下移回退模型"' + (index === chain.length - 1 ? ' disabled' : '') + '>↓</button>'
-            : '';
-        return '<span class="mo-fb-chip"><span class="mo-fb-num">' + (index + 1) + '</span>'
-            + escapeHtml(chatModelLabel(provider, pair.model))
-            + moveBtns
-            + '<button type="button" class="mo-fb-x" data-mo-fallback-remove="' + escapeHtml(key) + '" aria-label="移除回退模型">×</button></span>';
-    }).join('');
-    const fallbackCandidates = pairs.filter((pair) => pair.key !== currentKey && !chain.some((c) => chatModelKey(c) === pair.key));
-    const fallbackAdd = fallbackCandidates.length
-        ? '<div class="mo-picker mo-picker-fb" data-mo-picker="fallback">'
-            + '<button type="button" class="mo-picker-btn mo-picker-btn-sm" aria-haspopup="listbox" aria-expanded="false" aria-label="添加回退模型">'
-            + '<span class="mo-picker-value">＋ 添加回退</span>'
-            + '<span class="mo-picker-chev" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg></span>'
-            + '</button>'
-            + '<div class="mo-picker-menu hidden" role="listbox">'
-            + fallbackCandidates.map((pair) => '<button type="button" class="mo-picker-option" role="option" data-mo-value="' + escapeHtml(pair.key) + '">'
-                + '<span class="mo-picker-option-label">' + escapeHtml(pair.label) + '</span></button>').join('')
-            + '</div></div>'
-        : '';
 
     const cards = MODEL_SECTION_ENTRIES.filter((entry) => entry.key !== 'chat').map((entry) => {
         const kind = entry.key;
@@ -645,7 +1005,7 @@ function renderModelOverview() {
         + '<div class="mo-model">' + (visionPair ? escapeHtml(visionPair.model || visionPair.label) : '不使用') + '</div>'
         + '<div class="mo-sub">' + (visionPair
             ? escapeHtml((visionProvider ? (visionProvider.name || '未命名') : '独立地址') + ' · 主模型不能识图时替它看图')
-            : '纯文本主模型才需要接一个视觉模型') + '</div>'
+            : '纯文本主模型才需要接一个视觉模型；单个模型可在「我的模型 → 参数」里单独指定') + '</div>'
         + '</div><div class="mo-control">' + modelPickerHtml('vision', visionPickerLabel, visionOptions, '切换图片转述模型') + '</div></div>'
         + '<div id="visionMainModelHint" class="mo-vision-hint"></div></div>';
 
@@ -661,9 +1021,9 @@ function renderModelOverview() {
             ? escapeHtml((chatProvider.name || '未命名') + ' · ' + modelProtocolLabel('chat', chatProvider) + ' · ' + (Array.isArray(chatProvider.selectedModels) ? chatProvider.selectedModels.length : 0) + ' 个可用模型')
             : '先到「我的模型」添加一家对话服务') + '</div>'
         + '</div><div class="mo-control">' + modelPickerHtml('chat', chatPickerLabel, chatPickerOptions, '切换对话模型') + '</div></div>'
-        + '<div class="mo-fallback"><span class="mo-fb-label">失败回退</span>'
-        + (fallbackChips || '<span class="mo-fb-empty">未设置，默认模型失败时不会自动切换</span>')
-        + fallbackAdd + '</div></div>'
+        + '<div class="mo-fallback"><button type="button" class="mo-fallback-open" data-open-fallback>失败回退模型'
+        + (chain.length ? '<span class="mo-fallback-count">' + chain.length + '</span>' : '')
+        + '</button></div></div>'
         + visionCard
         + cards + '</div>';
     updateVisionMainModelHint();
@@ -798,13 +1158,21 @@ async function applyModelBinding(kind, value) {
 async function addModelFallback(key) {
     const pair = parseChatModelKey(key);
     if (!pair.providerId || !pair.model) return;
+    const prov = chatProviderById(pair.providerId);
+    if (!prov) return;
     const s = state.settings;
     const chain = Array.isArray(s.fallbackChatModels) ? s.fallbackChatModels.slice() : [];
     if (chain.some((c) => chatModelKey(c) === key)) return;
     if (chatModelKey(s.defaultChatModel) === key) return;
+    // 候选清单里的模型还没加入「已配置」；不先加入的话，renderChatBindings 会把这条回退当成失效对清掉。
+    if (!Array.isArray(prov.selectedModels)) prov.selectedModels = [];
+    if (!prov.selectedModels.includes(pair.model)) {
+        prov.selectedModels = prov.selectedModels.concat([pair.model]);
+    }
     s.fallbackChatModels = chain.concat([pair]);
     renderChatBindings();
     renderModelOverview();
+    renderModelFallbackPanel();
     await saveSettings({ silent: true });
 }
 
@@ -814,6 +1182,7 @@ async function removeModelFallback(key) {
     s.fallbackChatModels = s.fallbackChatModels.filter((c) => chatModelKey(c) !== key);
     renderChatBindings();
     renderModelOverview();
+    renderModelFallbackPanel();
     await saveSettings({ silent: true });
 }
 
@@ -827,6 +1196,7 @@ async function moveModelFallback(key, delta) {
     [chain[i], chain[j]] = [chain[j], chain[i]];
     s.fallbackChatModels = chain;
     renderModelOverview();
+    renderModelFallbackPanel();
     await saveSettings({ silent: true });
 }
 

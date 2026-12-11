@@ -47,9 +47,13 @@
         let titleText = '';
         let subText = '';
         const settingsOpen = isOpen('settingsOverlay');
-        const achievementsOpen = isOpen('achievementsOverlay');
+        const achievementsOpen = isOpen('achievementsPage');
         const marketOpen = isOpen('marketOverlay');
-        document.body.classList.toggle('rd-page-overlay-open', settingsOpen || achievementsOpen || marketOpen);
+        document.body.classList.toggle('rd-page-overlay-open', settingsOpen || marketOpen);
+        // 整页浮层打开时收起会话设定卡片：它会被浮层盖住，而模型胶囊也会被隐藏，留着只会变成看不见的状态。
+        if ((settingsOpen || marketOpen) && typeof hideConversationPromptCard === 'function') {
+            hideConversationPromptCard();
+        }
         if (settingsOpen) {
             titleText = '设置';
             subText = '外观、角色、模型与插件';
@@ -86,13 +90,36 @@
     window.setTimeout(syncHeaderCopy, 600);
     window.setTimeout(syncHeaderCopy, 1800);
 
+    // 整页页面 / 浮层（设置 / 成就 / 市场）切换时也要重算顶栏标题：
+    // 成就页入口不止一个，只在按钮点击后补 sync 会漏（例如语笺 → 成就时标题还停在「语笺」）。
+    let headerSyncScheduled = false;
+    function scheduleHeaderSync() {
+        if (headerSyncScheduled) return;
+        headerSyncScheduled = true;
+        const run = function () { headerSyncScheduled = false; syncHeaderCopy(); };
+        if (window.requestAnimationFrame) window.requestAnimationFrame(run);
+        else window.setTimeout(run, 16);
+    }
+    function watchHeaderOverlays() {
+        let attached = false;
+        ['settingsOverlay', 'achievementsPage', 'marketOverlay'].forEach(function (id) {
+            const el = byId(id);
+            if (!el || el._rdHeaderWatched) return;
+            el._rdHeaderWatched = true;
+            new MutationObserver(scheduleHeaderSync).observe(el, { attributes: true, attributeFilter: ['class'] });
+            attached = true;
+        });
+        if (attached) scheduleHeaderSync();
+    }
+    watchHeaderOverlays();
+
     const modelPill = byId('rdModelPill');
     if (modelPill) {
-        // 胶囊在顶栏常驻：对话内是「调这段对话的人设」最顺手的落点；
-        // 首页没有当前对话，点它就没法编辑会话人设，改为去模型设置看/换默认模型。
+        // 胶囊管的是「模型与会话人设」：会话设定页自己会在首页先建一份新对话，
+        // 这里不再回退到全局模型设置 —— 两处的模型范围不同，跳过去会让人以为会话绑定被改成了全局。
         modelPill.addEventListener('click', function () {
-            const conv = typeof getCurrentConversation === 'function' ? getCurrentConversation() : null;
-            if (conv && typeof openConversationPromptEditor === 'function') {
+            if (state.conversationPromptMode) { closeConversationPromptEditor(); return; }
+            if (typeof openConversationPromptEditor === 'function') {
                 openConversationPromptEditor();
                 return;
             }
@@ -183,6 +210,7 @@
     if (achBtn) achBtn.addEventListener('click', function () { window.setTimeout(decorateAchievements, 450); });
     if (document.getElementById('achList')) decorateAchievements();
     const bodyObserver = new MutationObserver(function () {
+        watchHeaderOverlays();
         if (document.getElementById('achList')) decorateAchievements();
     });
     bodyObserver.observe(document.body, { childList: true, subtree: true });
@@ -315,12 +343,6 @@
             !event.target.closest('#railSettingsBtn') && !event.target.closest('#headerSettingsBtn')) {
             const close = byId('closeSettings');
             if (close) close.click();
-        }
-
-        const achievements = byId('achievementsOverlay');
-        if (achievements && !achievements.classList.contains('hidden') &&
-            !event.target.closest('#railCategoriesBtn')) {
-            try { window.ElainaAchievements.close(); } catch (e) { /* 忽略 */ }
         }
 
         const market = byId('marketOverlay');

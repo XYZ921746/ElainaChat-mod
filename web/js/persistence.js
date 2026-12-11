@@ -423,6 +423,8 @@ async function migrateLegacyChatProviderSettings() {
         p.selectedModels = Array.from(new Set(p.selectedModels.map((m) => String(m || '').trim()).filter(Boolean)));
         if (!Array.isArray(p.models)) p.models = [];
         p.models = Array.from(new Set(p.models.map((m) => String(m || '').trim()).filter(Boolean)));
+        // 模型级参数只保留认识的字段：旧数据 / 手改 JSON / 别的设备写入的脏值都在进内存前收敛一次。
+        normalizeProviderModelSettings(p);
     });
     // 默认模型按「提供商×模型」对指向；旧的卡级 id 迁移成对。
     const validPair = (pair) => {

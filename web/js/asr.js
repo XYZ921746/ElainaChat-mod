@@ -320,7 +320,7 @@ function closeLocalAsr(sendCancel = false) {
 }
 
 function handleMicClick() {
-    if (state.notesMode || state.diaryMode || state.memoryPageMode) return;
+    if (state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode) return;
     if (state.voiceState === 'idle') {
         startListening().catch(error => {
             console.error('[Voice] startListening failed:', error);

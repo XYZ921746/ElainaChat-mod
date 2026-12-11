@@ -481,8 +481,8 @@ document.getElementById('ccPresetDelete')?.addEventListener('click', () => { voi
     });
     elements.conversationBotAvatarInput?.addEventListener('change', handleConversationBotAvatarPick);
     elements.conversationBotAvatarClear?.addEventListener('click', clearConversationBotAvatar);
-    elements.conversationPromptOverlay.addEventListener('click', (event) => {
-        if (event.target === elements.conversationPromptOverlay) closeConversationPromptEditor();
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && state.conversationPromptMode) closeConversationPromptEditor();
     });
     document.addEventListener('click', (event) => {
         const anyMenuOpen = !elements.initialComposerMoreMenu.classList.contains('hidden') || !elements.composerMoreMenu.classList.contains('hidden');
@@ -509,16 +509,14 @@ document.getElementById('ccPresetDelete')?.addEventListener('click', () => { voi
     });
 
     elements.railChatBtn.addEventListener('click', () => {
-        if (state.notesMode) exitNotesMode();
-        else if (state.diaryMode) exitDiaryMode();
-        else if (state.memoryPageMode) exitMemoryPage();
-        else {
-            syncRailActive();
-            // 宽屏对话页默认把侧栏收成竖栏；点「对话」应把列表展开出来，否则看起来像点了没反应。
-            if (window.innerWidth > 980 && document.documentElement.classList.contains('rd-sidebar-collapsed')) {
-                expandSidebarPanel();
-            }
-        }
+        if (state.notesMode) { exitNotesMode(); return; }
+        if (state.diaryMode) { exitDiaryMode(); return; }
+        if (state.memoryPageMode) { exitMemoryPage(); return; }
+        if (state.achievementsMode && window.ElainaAchievements) { window.ElainaAchievements.close(); return; }
+        if (state.conversationPromptMode) { closeConversationPromptEditor(); return; }
+        syncRailActive();
+        // 宽屏：对话按钮就是选择栏的收起 / 展开；窄屏由抽屉承担。
+        if (window.innerWidth > 980) toggleSidebarPanel();
     });
     // 侧栏这三个入口是「去哪一页」而不是开关：已经在该页时再点保持原页与滚动位置，
     // 回对话只走左侧「对话」或页面自己的返回键。
@@ -533,6 +531,42 @@ document.getElementById('ccPresetDelete')?.addEventListener('click', () => { voi
     elements.memoryTierSettingsBtn.addEventListener('click', openMemoryTierSettings);
     elements.memoryViewTiers.addEventListener('click', () => setMemoryView('tiers'));
     elements.memoryViewDiary.addEventListener('click', () => setMemoryView('diary'));
+    elements.memoryViewBili?.addEventListener('click', () => setMemoryView('bili'));
+    document.getElementById('openBiliMemoryBtn')?.addEventListener('click', () => {
+        if (typeof closeSettingsPanel === 'function') closeSettingsPanel();
+        if (typeof enterMemoryPage === 'function') enterMemoryPage();
+        setMemoryView('bili');
+    });
+    document.getElementById('settingAgentBrowserEnabled')?.addEventListener('change', () => {
+        window.setTimeout(() => {
+            if (window.ElainaBiliAuto) window.ElainaBiliAuto.schedule(5000);
+        }, 120);
+    });
+    document.getElementById('settingBiliAutoEnabled')?.addEventListener('change', (e) => {
+        window.ElainaBiliAuto?.save({ enabled: e.target.checked === true });
+        window.ElainaBiliAuto?.schedule(5000);
+    });
+    document.getElementById('settingBiliAutoEvery')?.addEventListener('change', (e) => {
+        window.ElainaBiliAuto?.save({ interval: Number(e.target.value) || 6 });
+        window.ElainaBiliAuto?.schedule(5000);
+    });
+    document.getElementById('settingBiliAutoTopics')?.addEventListener('change', (e) => {
+        window.ElainaBiliAuto?.save({ topics: String(e.target.value || '') });
+        window.ElainaBiliAuto?.schedule(5000);
+    });
+    document.getElementById('biliAutoNowBtn')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        const old = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '正在学…';
+        try {
+            const result = await window.ElainaBiliAuto?.runNow();
+            btn.textContent = result && result.ok ? '已学完' : '再试一次';
+        } catch (err) {
+            btn.textContent = '再试一次';
+        }
+        window.setTimeout(() => { btn.disabled = false; btn.textContent = old; }, 1600);
+    });
 
     elements.exitNotesBtn.addEventListener('click', () => {
         if (state.notesMode) exitNotesMode();
@@ -653,15 +687,10 @@ document.getElementById('ccPresetDelete')?.addEventListener('click', () => { voi
         if (e.key === 'Escape' && panel && !panel.classList.contains('hidden')) closeAnnouncePanel();
     });
 
-    elements.showSidebar.addEventListener('click', () => {
-        if (window.innerWidth > 980) {
-            toggleSidebarPanel();
-            return;
-        }
-        showSidebarFunc();
-    });
     elements.mobileSidebarClose.addEventListener('click', closeSidebarDrawer);
     elements.sidebarOverlay.addEventListener('click', closeSidebarDrawer);
+    elements.sidebarHandle?.addEventListener('click', toggleSidebarHidden);
+    if (typeof initTopbarPullDrag === 'function') initTopbarPullDrag();
     elements.folderList.addEventListener('scroll', closeConversationContextMenu, { passive: true });
     window.addEventListener('resize', () => {
         syncViewportHeight();
@@ -678,7 +707,7 @@ document.getElementById('ccPresetDelete')?.addEventListener('click', () => { voi
     });
     document.addEventListener('click', (e) => {
         if (window.innerWidth > 980 || !document.body.classList.contains('sidebar-open')) return;
-        if (elements.sidebar.contains(e.target) || elements.showSidebar.contains(e.target)) return;
+        if (elements.sidebar.contains(e.target)) return;
         closeSidebarDrawer();
     });
     elements.sidebar.addEventListener('click', (e) => {

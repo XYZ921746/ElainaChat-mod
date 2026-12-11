@@ -28,6 +28,22 @@
         'elaina_theme_custom',
         'elaina_rd_bubble',
         'elaina_rd_texture',
+        'elaina_auto_update_check',
+        // 外部接口的配置（OneBot v11 / 微信 iLink / QQ 官方机器人共用这一份）：
+        // 服务端与设置页共用。不在白名单里会被存储层当成非业务键，页面保存时剔除、备份也不带它。
+        'elaina_external_bridge',
+        'elaina_update_source',
+        'elaina_update_source_url',
+        'elaina_rd_sidebar_hidden',
+        'elaina_rd_sidebar_collapsed',
+        'elaina_rd_topbar_hidden',
+        'elaina_rd_topbar_pull',
+        'elaina_rd_prompt_card_pos',
+        'elaina_bili_learnings',
+        'elaina_bili_auto_enabled',
+        'elaina_bili_auto_interval',
+        'elaina_bili_auto_topics',
+        'elaina_bili_auto_last',
         'elaina_user_profile',
         'elaina_plugins_enabled',
         'live2d.bg',
@@ -93,6 +109,27 @@
 
     function bootThemeSnapshotSet(text) {
         try { localStorage.setItem(BOOT_THEME_KEY, String(text || '')); } catch (e) { /* 隐私模式 / 超配额：只损失首帧回放 */ }
+    }
+
+    // 侧栏 / 顶栏收展快照：与主题快照同一类（纯呈现状态、首帧回放）；读取侧在 index.html 的内联脚本。
+    var BOOT_CHROME_KEY = 'elaina_chrome_boot';
+
+    function bootChromeSnapshotGet() {
+        try { return localStorage.getItem(BOOT_CHROME_KEY) || ''; } catch (e) { return ''; }
+    }
+
+    function bootChromeSnapshotSet(text) {
+        try { localStorage.setItem(BOOT_CHROME_KEY, String(text || '')); } catch (e) { /* 隐私模式 / 超配额：只损失首帧回放 */ }
+    }
+
+    // 本次进程的一次性标记：sessionStorage 的寿命是「这一次应用进程」—— 刷新页面保留、冷启动才清空，
+    // 正好用来区分「刷新」与「重启应用」。这类标记不进 data/：它描述的是本机本次运行，同步给别的设备没有意义。
+    function sessionGet(key) {
+        try { return sessionStorage.getItem(key); } catch (e) { return null; }
+    }
+
+    function sessionSet(key, value) {
+        try { sessionStorage.setItem(key, String(value)); } catch (e) { /* 隐私模式：退化为不记忆，只是可能多提示一次 */ }
     }
 
     function stagePatch(patch) {
@@ -254,6 +291,12 @@
     // 服务端拒绝写盘/超限必须让界面知道，静默吞掉会让用户以为已保存。
     function reportSaveFailed(res) {
         return res.json().catch(function () { return {}; }).then(function (info) {
+            // 会话过期不是「保存被拒绝」，而是「这次改动没进服务端」：
+            // 交给 session-guard 判定并在用户空闲时送去登录页；暂存机制照常兜住这些改动。
+            if (res.status === 401 && info && (info.needLogin === true || info.code === 'AUTH_REQUIRED')) {
+                try { window.ElainaSession?.notify?.(); } catch (e) { /* 忽略 */ }
+                return;
+            }
             try {
                 window.dispatchEvent(new CustomEvent('elaina:store-save-failed', {
                     detail: { code: (info && info.code) || '', message: (info && info.message) || ('HTTP ' + res.status) },
@@ -1166,6 +1209,10 @@
         rawStage: { set: rawStageSet, get: rawStageGet, remove: rawStageRemove },
         /** 首帧主题快照（只有呈现结果，不含设置正文）：index.html 的内联脚本在 Store 求值前同步读它 */
         bootThemeSnapshot: { get: bootThemeSnapshotGet, set: bootThemeSnapshotSet },
+        /** 首帧侧栏 / 顶栏收展快照：同上，只存三个布尔量 */
+        bootChromeSnapshot: { get: bootChromeSnapshotGet, set: bootChromeSnapshotSet },
+        /** 本次进程的一次性标记（sessionStorage）：刷新页面保留、冷启动才清空；不参与 data/ 同步 */
+        session: { get: sessionGet, set: sessionSet },
         _flush: flush,
         /** 检查脚本用：立即做一次全量加载重试（正常路径由定时器/SSE 首连触发） */
         _loadRetryNow: attemptLoadRetry,

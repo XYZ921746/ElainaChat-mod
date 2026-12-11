@@ -43,6 +43,7 @@ var appRouteSettingsTabs = map[string]bool{
 	"mods":       true,
 	"advanced":   true,
 	"log":        true,
+	"about":      true,
 }
 
 // isAppRoute 判断是否前端页面地址。/web 前缀是站内别名：应用本身挂在根路径，

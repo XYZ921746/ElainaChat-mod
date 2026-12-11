@@ -604,10 +604,12 @@ async function caseStreamAndCot(c) {
         '★★ 档位变更时同步派生 thinkingMode（请求层判据一致）');
     c.ok(/updateThinkingModeHint/.test(voice) && /id="thinkingModeHint"/.test(indexHtml),
         '有动态说明（告诉用户当前档位对当前服务商意味着什么）');
-    c.ok(/thinkingEffort: state\.settings\.thinkingEffort/.test(readFileSync(path.join(ROOT, 'web', 'js', 'roleplay.js'), 'utf8')
-        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'chat.js'), 'utf8')
-        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'data.js'), 'utf8')),
-        'callAI 把思考强度带进请求');
+    const chatSrc = readFileSync(path.join(ROOT, 'web', 'js', 'chat.js'), 'utf8');
+    c.ok(/function chatThinkingOpts\(settings\)/.test(chatSrc)
+        && /settings\.modelThinkingEffort/.test(chatSrc)
+        && /THINKING_EFFORTS\.includes\(state\.settings\.thinkingEffort\)/.test(chatSrc)
+        && /thinkingEffort: effort/.test(chatSrc),
+        'callAI 把思考强度带进请求（模型覆盖优先，缺省读全局档位）');
 
     // html 只在上面用于前置读取（与源脚本一致）；显式引用一下，避免被当成未使用变量清掉
     void html;

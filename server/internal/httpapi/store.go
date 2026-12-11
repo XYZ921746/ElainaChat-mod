@@ -107,17 +107,6 @@ func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
 		return
 	}
 	patch, oversized := normalizeStorePatch(body["data"])
-	// 旧前端仍会把整份密钥表塞进 /api/store：转成 keyRef 增量后从 patch 摘掉，不再落明文。
-	if raw, ok := patch[store.SecretsKey]; ok {
-		s.applyLegacySecretsPatch(raw)
-		delete(patch, store.SecretsKey)
-	}
-	// 记忆权威在 SQLite 时，store 键不再是记忆的写入面：旧页面或备份暂存路径写来的
-	// 记忆会在磁盘上造出一份类目副本，下次启动的迁移把它整份盖回库里（回到两份权威）。
-	// 与数据导入的处理一致（见 handleDataImport），这里直接丢弃。
-	if s.memory != nil {
-		delete(patch, store.MemoryKey)
-	}
 	if len(oversized) > 0 {
 		first := oversized[0]
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
@@ -128,6 +117,17 @@ func (s *Server) handleStorePost(w *logWriter, r *http.Request) {
 			"keys": oversized,
 		}, nil)
 		return
+	}
+	// 旧前端仍会把整份密钥表塞进 /api/store：转成 keyRef 增量后从 patch 摘掉，不再落明文。
+	if raw, ok := patch[store.SecretsKey]; ok {
+		s.applyLegacySecretsPatch(raw)
+		delete(patch, store.SecretsKey)
+	}
+	// 记忆权威在 SQLite 时，store 键不再是记忆的写入面：旧页面或备份暂存路径写来的
+	// 记忆会在磁盘上造出一份类目副本，下次启动的迁移把它整份盖回库里（回到两份权威）。
+	// 与数据导入的处理一致（见 handleDataImport），这里直接丢弃。
+	if s.memory != nil {
+		delete(patch, store.MemoryKey)
 	}
 	keys, err := s.store.MergeAndSave(patch)
 	if err != nil {
@@ -214,10 +214,8 @@ func (s *Server) handleConversationsPost(w *logWriter, r *http.Request) {
 	if result.Changed {
 		// 只广播变更条目的正文：其它设备据此就地更新，不需要整表重拉。
 		items := map[string]string{}
-		for _, id := range result.Applied {
-			if raw, ok := conversationEntryByID(result.Merged, id); ok {
-				items[id] = raw
-			}
+		if len(result.Applied) > 0 {
+			items = conversationItemsByIDs(result.Merged, result.Applied)
 		}
 		payload := conversationChangePayload{
 			Type:    "conversation-change",
@@ -259,6 +257,42 @@ func conversationEntryByID(merged, id string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// conversationItemsByIDs 一次扫描 canonical 数组，只收集请求的 id 并保留原始条目文本。
+// 同一 id 只取首次出现；全部目标命中后立即停止，避免小批量保存为整张索引付出代价。
+func conversationItemsByIDs(merged string, ids []string) map[string]string {
+	items := map[string]string{}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		wanted[id] = struct{}{}
+	}
+	if len(wanted) == 0 {
+		return items
+	}
+	var rawItems []json.RawMessage
+	if json.Unmarshal([]byte(merged), &rawItems) != nil {
+		return items
+	}
+	for _, item := range rawItems {
+		fields := map[string]json.RawMessage{}
+		if json.Unmarshal(item, &fields) != nil {
+			continue
+		}
+		var id string
+		if json.Unmarshal(fields["id"], &id) != nil {
+			continue
+		}
+		if _, ok := wanted[id]; !ok {
+			continue
+		}
+		items[id] = string(item)
+		delete(wanted, id)
+		if len(wanted) == 0 {
+			break
+		}
+	}
+	return items
 }
 
 // normalizeConversationChange 解析增量请求体。upserts 既接受对象数组，也接受

@@ -1,8 +1,9 @@
 /* 移动端界面层（窄屏专用）：三条边界 ——
    规则全部关在 @media (max-width: 980px) 下，宽屏一条都不生效；
    只重排宿主自己的控件，业务逻辑仍由既有函数负责（脚本只点击既有按钮）；
-   #headerModSlot / #composerModSlot / #sidebarModSlot 与 settings.tabs / settings.modal /
-   chat.message.actions 一个都不动。 */
+   聊天页的 #headerModSlot / #composerModSlot 会整体搬进「更多」的插件分组
+   （按钮多时不再挤压顶栏与输入框），#sidebarModSlot、settings.tabs / settings.modal /
+   chat.message.actions 不动。 */
 
 #mobileNav,
 #mobileMoreBtn,
@@ -60,8 +61,8 @@ html.rd .conv-filter-btn { display: none; }
 
     /* 副标题（角色 · 模型）在窄屏保留：会话页需要它，和原型一致。 */
 
-    /* 宿主自己的顶栏按钮收进「更多」；插件插槽容器 #headerModSlot 不在列表里，
-       插件注册的按钮继续留在顶栏，插件代码不需要任何改动。 */
+    /* 宿主自己的顶栏按钮收进「更多」；插件插槽容器由 mobile-shell.js 整体搬进
+       「更多」的插件分组，插件注册的按钮也一起进去，插件代码不需要任何改动。 */
     html.rd #headerMemoryBtn,
     html.rd #headerAnnounceBtn,
     html.rd #headerThemeBtn,
@@ -117,7 +118,6 @@ html.rd .conv-filter-btn { display: none; }
     }
 
     html.rd #mobileBackBtn svg { width: 18px; height: 18px; }
-    html.rd #chatHeader.is-conv #showSidebar { display: none !important; }
 
     /* 首页顶栏（对齐原型）：头像 + 问候 + 搜索 / 新建；插件与「更多」留给会话页。 */
     html.rd #mobileHomeAvatar {
@@ -171,7 +171,6 @@ html.rd .conv-filter-btn { display: none; }
     html.rd .mh-hello { font-size: 16px; font-weight: 700; color: var(--rd-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     html.rd .mh-sub { margin-top: 2px; font-size: 11px; color: var(--rd-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    html.rd #chatHeader.is-home #showSidebar { display: none !important; }
     html.rd #chatHeader.is-home #mobileHomeAvatar { display: grid; }
     html.rd #chatHeader.is-home #mobileHomeActions { display: flex; }
     html.rd #chatHeader.is-home #mobileHomeGreeting { display: block; }
@@ -182,7 +181,6 @@ html.rd .conv-filter-btn { display: none; }
 
     /* 回忆页（日记 / 记忆 / 语笺 / 成就）：顶栏只留「回忆 + 副标题」，
        分类由下面的分段条承担，返回靠底栏。 */
-    html.rd #chatHeader.is-pages #showSidebar,
     html.rd #chatHeader.is-pages #mobileMoreBtn { display: none !important; }
     html.rd #chatHeader.is-pages #currentConversationTitle,
     html.rd #chatHeader.is-pages #rdHeaderSub { display: none !important; }
@@ -812,37 +810,29 @@ html.rd .conv-filter-btn { display: none; }
     /* 5 · 设置：整页下钻 */
     /* 窄屏不给 7 个分栏做一条横向图标栏：分类由「我的」负责，设置只显示当前这一类。 */
 
-    /* 窄屏设置是整页下钻，不给外壳顶栏留那 58px（留着会露出「我的」那条栏）；
-       安全区内边距保持 pages-luxe 的写法。 */
-    html.rd #settingsOverlay,
+    /* 窄屏设置自带上栏，打开时外壳顶栏让位；不然设置页里会出现两条标题栏。 */
+    html.rd body.rd-page-overlay-open #chatHeader { display: none !important; }
+
+    /* 设置页占满主区，底栏此时由 JS 隐藏；留着 58px 占位会在页底露出空白。 */
+    html.rd body.rd-page-overlay-open #mainContent { padding-bottom: 0 !important; }
+
+    /* 「我的」是 body 级整页（z-index 高于 appShell），设置页进主区后会被它盖住；
+       设置关闭后 body 类移除，「我的」保持原来的开合状态。 */
+    html.rd body.rd-page-overlay-open #mobileMine { display: none !important; }
+
     html.rd #marketOverlay {
         inset: 0 !important;
         align-items: stretch !important;
         justify-content: stretch !important;
     }
 
-    /* 三个「看内容」的整页不各写一遍页头：外壳顶栏已经写了标题，分类交给回忆分段条。 */
+    /* 四个「看内容」的整页不各写一遍页头：外壳顶栏已经写了标题，分类交给回忆分段条。 */
     html.rd #notesPage > .page-secondary-header,
     html.rd #diaryPage > .page-secondary-header,
-    html.rd #memoryPage > .page-secondary-header { display: none !important; }
+    html.rd #memoryPage > .page-secondary-header,
+    html.rd #achievementsPage > .page-secondary-header { display: none !important; }
 
-    /* 成就沿用同一套：外壳顶栏 + 回忆分段条 + 列表，不是独立的一座浮窗。 */
-    html.rd #achievementsOverlay { padding: 0 !important; }
-
-    html.rd #achievementsOverlay .modal-panel {
-        width: 100% !important;
-        max-width: none !important;
-        max-height: none !important;
-        height: 100% !important;
-        border: 0 !important;
-        border-radius: 0 !important;
-        box-shadow: none !important;
-        background: var(--rd-bg) !important;
-    }
-
-    html.rd #achievementsOverlay .page-secondary-header { display: none !important; }
-
-    html.rd #achievementsOverlay #achList {
+    html.rd #achievementsPage #achList {
         padding: 14px 14px calc(20px + env(safe-area-inset-bottom)) !important;
     }
 
@@ -1088,6 +1078,92 @@ html.rd .conv-filter-btn { display: none; }
         font-size: 11px;
         color: var(--rd-text-3);
     }
+
+    /* 插件分组：两个插槽容器整体搬进来，按钮按整行排列；插件自己的事件与标记都不动。 */
+    #mobileShellSheet .mss-mod-section {
+        margin: 6px 10px 4px;
+        padding: 8px 0 2px;
+        border-top: 1px solid var(--rd-border);
+    }
+
+    #mobileShellSheet .mss-mod-section.hidden { display: none; }
+
+    #mobileShellSheet .mss-mod-title {
+        padding: 0 8px 6px;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: .12em;
+        color: var(--rd-text-3);
+        text-transform: uppercase;
+    }
+
+    #mobileShellSheet #mobileModSlots {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 46vh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    #mobileShellSheet #mobileModSlots #headerModSlot,
+    #mobileShellSheet #mobileModSlots #composerModSlot {
+        display: flex !important;
+        flex-direction: column;
+        gap: 6px;
+        width: 100%;
+        max-width: none !important;
+        overflow: visible !important;
+    }
+
+    #mobileShellSheet #mobileModSlots #headerModSlot > *,
+    #mobileShellSheet #mobileModSlots #composerModSlot > * {
+        width: 100%;
+        min-height: 42px;
+        box-sizing: border-box;
+    }
+
+    #mobileShellSheet #mobileModSlots .header-memory-btn {
+        flex: 1 1 auto !important;
+        justify-content: flex-start !important;
+        width: 100% !important;
+        height: auto !important;
+        min-height: 42px;
+        padding: 10px 10px !important;
+        border: 0 !important;
+        border-radius: 12px !important;
+        background: transparent !important;
+        color: var(--rd-text) !important;
+        font-size: 13px !important;
+    }
+
+    #mobileShellSheet #mobileModSlots .header-memory-btn:active { background: var(--rd-hover) !important; }
+
+    /* 顶栏按钮在窄屏默认只留图标；进菜单后要把插件自己写的 label 显示出来。 */
+    #mobileShellSheet #mobileModSlots .header-memory-btn > span:not(#memoryStatusDot):not(#announceStatusDot) {
+        display: inline !important;
+    }
+
+    #mobileShellSheet #mobileModSlots .header-memory-btn svg {
+        width: 18px !important;
+        height: 18px !important;
+        flex: none;
+    }
+
+    #mobileShellSheet #mobileModSlots #composerModSlot > button {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px;
+        border: 0;
+        border-radius: 12px;
+        background: transparent;
+        color: var(--rd-text);
+        text-align: left;
+        font: inherit;
+    }
+
+    #mobileShellSheet #mobileModSlots #composerModSlot > button:active { background: var(--rd-hover); }
 
     /* 8 · 输入栏与消息 */
 
@@ -1489,18 +1565,6 @@ html.rd .conv-filter-btn { display: none; }
        这里只把名字让出去，时长与缓动仍取上一条的。 */
     .modal-overlay .modal-panel.animate-modal-pop { animation-name: mm-dialog-in; }
 
-    /* 成就那片是整页浮层（手机上铺满全屏），不做弹窗式的缩放 + 位移；
-       它自己带 animate-modal-pop，两套一起播就成了"闪一下"。 */
-    html.rd #achievementsOverlay .modal-panel,
-    html.rd #achievementsOverlay .modal-panel.animate-modal-pop {
-        animation: none !important;
-    }
-    /* 不要给整片浮层做透明度动画：面板还在半透明时，底下的日记 / 记忆会透上来叠成"花屏"；
-       入场交给面板里的内容滑动（slideChildren）。 */
-
-    /* 这三页不要整体淡入 —— 淡入会让内容先消失一帧再亮起来，肉眼就是"闪一下"；
-       切页的运动全交给下面那几段滑动。 */
-
     /* 分段条切页：内容从切换方向那一侧滑进来（只加在页面的非 fixed 子元素上，见 animateHubSwitch） */
     @keyframes mm-slide-in-right {
         from { opacity: .88; transform: translateX(28px); }
@@ -1533,8 +1597,7 @@ html.rd .conv-filter-btn { display: none; }
     html.rd #notesOverlay,
     html.rd #categoriesModalOverlay,
     html.rd #announcementOverlay,
-    html.rd #serverAnnounceOverlay,
-    html.rd #conversationPromptOverlay {
+    html.rd #serverAnnounceOverlay {
         z-index: 100004 !important;
         padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left) !important;
         align-items: stretch !important;
@@ -1558,8 +1621,7 @@ html.rd .conv-filter-btn { display: none; }
 
     /* 引导式面板（公告 / 会话人设）：同一套 sheet；面板改纵向 flex，滚动容器才有界。 */
     html.rd #announcementOverlay .guide-modal-panel,
-    html.rd #serverAnnounceOverlay .guide-modal-panel,
-    html.rd #conversationPromptOverlay .guide-modal-panel {
+    html.rd #serverAnnounceOverlay .guide-modal-panel {
         display: flex;
         flex-direction: column;
         width: 100% !important;
@@ -1572,8 +1634,7 @@ html.rd .conv-filter-btn { display: none; }
     }
 
     html.rd #announcementOverlay .guide-modal-scroll,
-    html.rd #serverAnnounceOverlay .guide-modal-scroll,
-    html.rd #conversationPromptOverlay .guide-modal-scroll {
+    html.rd #serverAnnounceOverlay .guide-modal-scroll {
         flex: 1;
         min-height: 0;
         padding-bottom: calc(16px + env(safe-area-inset-bottom));

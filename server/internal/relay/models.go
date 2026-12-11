@@ -9,6 +9,7 @@ package relay
 
 import (
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,19 +105,56 @@ func (h *Handler) HandleProviderModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func modelsAttempts(endpoint, key string, anthropic bool) []modelsAttempt {
+	// 空 Key 合法（本地 / 免鉴权网关）：不发空 Authorization，避免被当成无效凭据。
+	key = strings.TrimSpace(key)
 	if !anthropic {
-		return []modelsAttempt{{url: endpoint, headers: map[string]string{"Authorization": "Bearer " + key}}}
+		headers := map[string]string{}
+		if key != "" {
+			headers["Authorization"] = "Bearer " + key
+		}
+		return []modelsAttempt{{url: endpoint, headers: headers}}
+	}
+	firstHeaders := map[string]string{"anthropic-version": anthropicVersion}
+	if key != "" {
+		firstHeaders["x-api-key"] = key
+	}
+	secondHeaders := map[string]string{}
+	if key != "" {
+		secondHeaders["Authorization"] = "Bearer " + key
 	}
 	return []modelsAttempt{
-		{
-			url: endpoint + "?limit=1000",
-			headers: map[string]string{
-				"x-api-key":         key,
-				"anthropic-version": anthropicVersion,
-			},
-		},
-		{url: endpoint, headers: map[string]string{"Authorization": "Bearer " + key}},
+		{url: anthropicModelsURLWithLimit(endpoint), headers: firstHeaders},
+		{url: endpoint, headers: secondHeaders},
 	}
+}
+
+// anthropicModelsURLWithLimit 只在 fragment 前追加 limit，保留调用方给出的
+// 路径、query 顺序与转义；已有 limit 时沿用调用方的值，不重复追加。
+func anthropicModelsURLWithLimit(endpoint string) string {
+	base, fragment := endpoint, ""
+	if index := strings.Index(base, "#"); index >= 0 {
+		base, fragment = base[:index], base[index:]
+	}
+	queryIndex := strings.Index(base, "?")
+	if queryIndex >= 0 {
+		for _, pair := range strings.Split(base[queryIndex+1:], "&") {
+			name := pair
+			if index := strings.Index(name, "="); index >= 0 {
+				name = name[:index]
+			}
+			if decoded, err := url.QueryUnescape(name); err == nil && decoded == "limit" {
+				return endpoint
+			}
+		}
+	}
+	separator := "?"
+	if queryIndex >= 0 {
+		separator = "&"
+		if strings.HasSuffix(base, "?") || strings.HasSuffix(base, "&") {
+			separator = ""
+		}
+	}
+	return base + separator + "limit=1000" + fragment
 }
 
 func parseModelList(payload map[string]any) []string {

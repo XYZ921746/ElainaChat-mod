@@ -218,21 +218,34 @@ func normalizeEdition(raw string) string {
 	}
 }
 
-// resolveVersion 先认桌面壳传进来的 APP_VERSION，再读 package.json；打包后 package.json 可能不在，
-// 两者都取不到时用 0.0.0，界面把未知版本显示成 0.0.0 比显示空更清楚。
+// BuildVersion 由构建脚本经 -ldflags "-X elainachat/server/internal/config.BuildVersion=<版本>"
+// 注入。为什么需要它：Linux 容器 / 单文件分发里没有 package.json，服务端就报不出自己的版本，
+// 界面显示 0.0.0、更新检查把任何发布都当成新版本。把版本编进二进制，分发物就自带身份，
+// 与目录里放了什么文件无关。
+var BuildVersion = ""
+
+// resolveVersion 的取值顺序：APP_VERSION（桌面壳传）→ 编进二进制的 BuildVersion
+// → appRoot/package.json（源码直跑）→ "dev"。
+//
+// 全部取不到时返回 "dev" 而不是 "0.0.0"：0.0.0 是一个合法版本号，会被版本比较当成
+// 「比任何版本都旧」，于是每次检查都提示有更新。dev 解析不成版本，比较直接判为不可比，
+// 界面显示「版本未知」—— 这才是「不知道自己是哪个版本」该有的表现。
 func resolveVersion(appRoot string) string {
 	if v := strings.TrimSpace(os.Getenv("APP_VERSION")); v != "" {
 		return v
 	}
+	if v := strings.TrimSpace(BuildVersion); v != "" {
+		return v
+	}
 	raw, err := os.ReadFile(filepath.Join(appRoot, "package.json"))
 	if err != nil {
-		return "0.0.0"
+		return "dev"
 	}
 	var pkg struct {
 		Version string `json:"version"`
 	}
 	if json.Unmarshal(raw, &pkg) != nil || strings.TrimSpace(pkg.Version) == "" {
-		return "0.0.0"
+		return "dev"
 	}
 	return strings.TrimSpace(pkg.Version)
 }

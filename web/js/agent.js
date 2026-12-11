@@ -82,7 +82,9 @@ ElainaOps.define({
 });
 ElainaOps.define({
     name: 'pc_command', tool: 'run_command', ns: 'pc',
-    desc: '在用户的电脑上执行一条命令（cmd / PowerShell），返回它的输出。',
+    // desc 在脚本求值期定型，那时还拿不到宿主平台（要等服务端回 /api/agent/roots），
+    // 所以这里只能写中性说法；平台相关的 shell 提示由 agent-manuals 的说明书按平台给。
+    desc: '在用户的电脑上执行一条 shell 命令，返回它的输出。',
     schema: { type: 'object', properties: { command: { type: 'string', description: '要执行的命令原文' } }, required: ['command'] },
     risk: AGENT_RISK['电脑命令'], available: pcOpsAvailable, hints: HINT_CMD,
 });
@@ -122,6 +124,38 @@ ElainaOps.define({
     hints: ['浏览器', '网页', '打开网站', '搜一下', '点开', '登录', '页面', '网址'],
 });
 ElainaOps.define({
+    name: 'bili_learn', tool: 'bili_learn', ns: 'pc',
+    desc: '网瘾鱼模式：去哔哩哔哩只读看首页推荐或按主题搜索视频，读取标题/简介/字幕或评论素材，返回可提炼的学习材料。不会发评论、点赞或私信。',
+    schema: {
+        type: 'object',
+        properties: {
+            source: { type: 'string', enum: ['home', 'search'], description: 'home=读首页推荐（默认，topic 可留空）；search=按 topic 搜索' },
+            topic: { type: 'string', description: 'search 时用的学习主题，例如「人工智能入门」；home 时可留空' },
+            limit: { type: 'number', description: '最多读几个视频，1-3，默认 2' },
+        },
+    },
+    risk: 'sensitive',
+    available: () => !IS_NATIVE_APP && !agentAccessDisabled() && state.settings.agentBrowserEnabled === true,
+    hints: ['网瘾鱼', 'B站', '哔哩', '学习', '视频', '学一下'],
+});
+ElainaOps.define({
+    name: 'learn_save', tool: 'learn_save', ns: 'app',
+    desc: '把从 B 站学到的知识写进「记忆 → 网瘾鱼」：一条标题、一段自己的话总结、原视频链接与标签。',
+    schema: {
+        type: 'object',
+        properties: {
+            title: { type: 'string', description: '学习条目标题' },
+            summary: { type: 'string', description: '用自己的话总结学到的内容，不要整段照抄视频' },
+            source: { type: 'string', description: '原视频链接（http/https）' },
+            tags: { type: 'array', items: { type: 'string' }, description: '2-5 个主题标签' },
+        },
+        required: ['title', 'summary'],
+    },
+    risk: 'safe',
+    available: () => !IS_NATIVE_APP && state.settings.agentBrowserEnabled === true,
+    hints: ['记下', '学习记录', '学到的', '网瘾鱼', '写进记忆'],
+});
+ElainaOps.define({
     name: 'web_search', tool: 'web_search', ns: 'pc',
     desc: '联网搜索：查最新信息（新闻、价格、某个东西是什么、最近发生了什么）。需要"现在的事实"时用它，不要凭训练数据猜。',
     schema: {
@@ -150,7 +184,7 @@ ElainaOps.define({
 });
 ElainaOps.define({
     name: 'recall_search', tool: 'recall_search', ns: 'app',
-    desc: '回忆检索：按关键词或日期在**过去的对话原话与日记**里找回原文（用户问「我们之前说过什么／原话是什么／那天聊了什么」时用它，不要凭记忆转述当原话）。',
+    desc: '回忆检索：按关键词或日期在**过去的对话原话、日记与 B 站学习记录**里找回原文（用户问「我们之前说过什么／原话是什么／你之前学了什么」时用它，不要凭记忆转述当原话）。',
     schema: {
         type: 'object',
         properties: {
@@ -334,6 +368,18 @@ async function runRecallSearch(args) {
         lines.push('## 找到的原话');
         quotes.forEach((q) => lines.push(`- 「${q.title} · ${q.role}${q.time ? ' · ' + q.time : ''}」${q.excerpt}`));
     }
+    // 网瘾鱼学习记录：只有用户这句话确实提到相关话题 / B站 / 学过时，才按关键词命中带回。
+    if (query && typeof searchBiliLearnings === 'function') {
+        try {
+            const learned = searchBiliLearnings(query, 5);
+            if (learned.length) {
+                lines.push('## 网瘾鱼学习');
+                learned.forEach((item) => lines.push(
+                    '- ' + item.title + '：' + String(item.summary || '').replace(/\s+/g, ' ').slice(0, 220)
+                    + (item.source ? '（来源：' + item.source + '）' : '')));
+            }
+        } catch (e) { /* 学习记录不可用时不影响原话检索 */ }
+    }
     if (!lines.length) {
         return {
             ok: true,
@@ -356,5 +402,7 @@ ElainaOps.setExec('phone', (args, ctx) => enqueuePhoneOperation(args.raw, ctx.tr
 ElainaOps.setExec('app_memory', () => runManualMemorySummary());
 ElainaOps.setExec('recall_search', (args) => runRecallSearch(args || {}));
 ElainaOps.setExec('browser', (args, ctx) => runAgentBrowserOperation(args || {}, ctx.traceItem));
+ElainaOps.setExec('bili_learn', (args, ctx) => runAgentBiliLearn(args || {}, ctx.traceItem));
+ElainaOps.setExec('learn_save', (args, ctx) => runAgentLearnSave(args || {}, ctx.traceItem));
 ElainaOps.setExec('web_search', (args, ctx) => runAgentWebSearch(args || {}, ctx.traceItem));
 

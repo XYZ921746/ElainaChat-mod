@@ -26,6 +26,10 @@ var legacySecretNames = []string{
 	"searchApiKey_tavily", "searchApiKey_custom",
 	// 视觉模型「独立地址」那条的 Key（真实凭据，与其它 Key 同等敏感）
 	"visionApiKey",
+	// 外部接口的凭据：OneBot 访问令牌、微信 iLink 的 bot_token、QQ 官方机器人的 AppSecret
+	"onebotAccessToken", "wechatBotToken", "qqBotAppSecret",
+	// 外部接口按实例存的整张凭据表
+	"externalSecrets",
 	// chatProviderKeys 不在这里：它是对象值，由下面的 mergeLegacyChatProviderKeys 专门合并，
 	// 混进这张表会被当成字符串处理，把整个对象压平成一个值。
 }

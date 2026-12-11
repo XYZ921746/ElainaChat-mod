@@ -2,13 +2,31 @@
 'use strict';
 
 // 采样参数只放用户真的填了的项（留空 = 交给服务商默认）；脏值在 normalizeSamplingInput 里当作没填。
-function chatSamplingOpts() {
+// settings 带 modelSampling 时整组替代全局：模型级开关打开后，字段开关与值只认模型这一份，
+// 这样「全局发温度、推理模型必须不发」也能表达。
+function chatSamplingOpts(settings) {
+    const override = settings && settings.modelSampling;
+    const useOverride = Boolean(override && override.enabled === true);
     const opts = {};
     for (const field of CHAT_SAMPLING_FIELDS) {
-        const value = normalizeSamplingInput(state.settings[field.setting], field);
+        let value = '';
+        if (useOverride) {
+            const entry = override[field.optsKey];
+            if (entry && entry.enabled === true) value = normalizeSamplingInput(entry.value, field);
+        } else {
+            value = normalizeSamplingInput(state.settings[field.setting], field);
+        }
         if (value !== '') opts[field.optsKey] = value;
     }
     return opts;
+}
+
+// 思考强度：模型级覆盖优先，否则读全局档位；thinking 布尔量由档位派生，与全局 UI 保持同一来源。
+function chatThinkingOpts(settings) {
+    const override = settings && settings.modelThinkingEffort;
+    const fallback = THINKING_EFFORTS.includes(state.settings.thinkingEffort) ? state.settings.thinkingEffort : 'off';
+    const effort = THINKING_EFFORTS.includes(override) ? override : fallback;
+    return { thinking: effort !== 'off', thinkingEffort: effort };
 }
 
 // 一次对话请求的硬性死线（分钟级）：定时器在这个环境里是可靠的，而 AbortSignal 在 APK 的原生 HTTP 通道上
@@ -38,12 +56,12 @@ async function callAI(text, options = {}, settings = null) {
         if (convSettings) settings = convSettings;
     }
     const hasImage = isSafeComposerImageDataUrl(options.imageDataUrl);
-    // 生效判据 = 开关打开且选中的对话模型能解析出地址与模型名；只判填没填会让开关成摆设。
-    const visionCfg = resolveVisionConfig();
-    const hasVision = state.settings.visionEnabled === true && Boolean(visionCfg.baseUrl && visionCfg.model);
+    // 生效判据：模型级覆盖优先（指定了转述模型 = 开，明确不使用 = 关），没覆盖才看全局开关与绑定。
+    const visionCfg = resolveVisionConfig(settings || effectiveChatSettings());
+    const hasVision = visionCfg.enabled === true;
     if (hasImage && hasVision && !options.directImage) {
         try {
-            const visionReply = await describeImageWithVision(text, options.imageDataUrl);
+            const visionReply = await describeImageWithVision(text, options.imageDataUrl, visionCfg);
             if (visionReply && visionReply.trim()) {
                 options = { ...options, imageDataUrl: '', visionContext: visionReply.trim() };
                 text = (String(text || '').trim() ? String(text).trim() + '\n' : '')
@@ -54,7 +72,7 @@ async function callAI(text, options = {}, settings = null) {
             console.error('[Vision] 视觉模型转述失败:', { error: visionErr, baseUrl: visionCfg.baseUrl, model: visionCfg.model });
             if (/not a multimodal|not multimodal|does not support (image|vision)|vision.*not supported|multimodal model/i.test(visionErr)) {
                 showCustomAlert(
-                    '视觉模型不支持图片（服务商提示：' + visionErr.slice(0, 160) + '）。\n\n请在 设置 → 模型 → 对话模型 → 图片转述 里换一个支持图片的多模态模型（如 Qwen-VL、GLM-4V、GPT-4o）。当前模型名：' + visionCfg.model,
+                    '视觉模型不支持图片（服务商提示：' + visionErr.slice(0, 160) + '）。\n\n请在 设置 → 模型 里换一个支持图片的多模态模型：可在「我的模型」打开当前模型的「参数」指定图片转述模型，或在「总览 → 图片转述」换全局绑定。当前模型名：' + visionCfg.model,
                     '视觉模型配置错误'
                 );
             } else if (/quota|exhausted|insufficient|funds|balance|free tier|credit|payment/i.test(visionErr)) {
@@ -66,7 +84,7 @@ async function callAI(text, options = {}, settings = null) {
             } else {
                 showCustomAlert(
                     '图片转述失败：' + visionErr +
-                    '\n\n请检查 设置 → 模型 → 对话模型 → 图片转述 里选的模型，以及它所属提供商在「对话模型」里的 API 地址 / Key。\n（本次未把图片转发给主模型，避免出现误导性报错）',
+                    '\n\n请检查 设置 → 模型 里的图片转述模型（当前模型的「参数」或「总览 → 图片转述」），以及它所属提供商在「我的模型」里的 API 地址 / Key。\n（本次未把图片转发给主模型，避免出现误导性报错）',
                     '图片转述失败'
                 );
             }
@@ -76,7 +94,7 @@ async function callAI(text, options = {}, settings = null) {
         if (!state._visionHintShown) {
             state._visionHintShown = true;
             showCustomAlert(
-                '未配置视觉模型，图片将直接发送给当前模型（若当前模型不支持图片会报错）。\n建议在 设置 → 模型 → 对话模型 → 图片转述 里从「对话模型」已勾选的模型里选一个多模态模型（如 Qwen-VL / Qwen2.5-VL），图片会自动转述成文字后再回答。',
+                '未配置视觉模型，图片将直接发送给当前模型（若当前模型不支持图片会报错）。\n建议在 设置 → 模型 里指定图片转述模型：当前模型的「参数」或「总览 → 图片转述」，选一个多模态模型（如 Qwen-VL / Qwen2.5-VL），图片会自动转述成文字后再回答。',
                 '图片模式提示'
             );
         }
@@ -101,9 +119,8 @@ async function callAI(text, options = {}, settings = null) {
     let reply;
     try {
         reply = await withChatDeadline(callChatAPI(messages, {
-            thinking: Boolean(state.settings.thinkingMode),
-            thinkingEffort: state.settings.thinkingEffort || 'off',
-            ...chatSamplingOpts(),
+            ...chatThinkingOpts(settings || activeChatSettings()),
+            ...chatSamplingOpts(settings || activeChatSettings()),
             // 调用方显式给过预算就用调用方的（agent 续跑通道需要比闲聊大得多的上限，见 agent-continue.js）；闲聊仍按角色扮演上限裁剪。
             maxTokens: options.maxTokens
                 || (options.includeVoiceJp
@@ -168,17 +185,17 @@ async function callAI(text, options = {}, settings = null) {
  */
 async function callAgentSessionAI(messages, options = {}, settings = null) {
     const convSettings = conversationChatSettings(getCurrentConversation());
+    const effectiveSettings = settings || convSettings || undefined;
     let reply;
     try {
         reply = await withChatDeadline(callChatAPI(messages, {
-            thinking: Boolean(state.settings.thinkingMode),
-            thinkingEffort: state.settings.thinkingEffort || 'off',
-            ...chatSamplingOpts(),
+            ...chatThinkingOpts(effectiveSettings || activeChatSettings()),
+            ...chatSamplingOpts(effectiveSettings || activeChatSettings()),
             maxTokens: options.maxTokens || AGENT_CONTINUE_OUTPUT_TOKEN_LIMIT,
             signal: options.signal,
             tools: options.tools || null,
             replyInfo: options.replyInfo || null
-        }, (settings || convSettings) || undefined),
+        }, effectiveSettings),
         Number.isFinite(options.deadlineMs) ? options.deadlineMs : AGENT_CONTINUE_CALL_DEADLINE_MS);
     } catch (err) {
         const visionUnsupported = /not a multimodal|not multimodal|does not support (image|vision)|vision.*not supported|multimodal model|image.*not supported|不支持.{0,4}图片|无法.{0,4}图片/i
@@ -230,9 +247,8 @@ async function generateThirdPersonReply(text, options = {}, settings = null) {
         }
         : null;
     const pass1 = await callChatAPI(gmMessages, {
-        thinking: Boolean(state.settings.thinkingMode),
-        thinkingEffort: state.settings.thinkingEffort || 'off',
-        ...chatSamplingOpts(),
+        ...chatThinkingOpts(settings || activeChatSettings()),
+        ...chatSamplingOpts(settings || activeChatSettings()),
         maxTokens,
         signal: options.signal,
         onDelta: pass1OnDelta,
@@ -268,9 +284,8 @@ async function generateThirdPersonReply(text, options = {}, settings = null) {
         pass2Messages.push({ role: 'user', content: pass1Text });
         // 第二段产物就是用户看到的正文，必须透传 onDelta；callAI 里两段式是提前 return，漏传就只剩三点气泡干等。
         const pass2 = await callChatAPI(pass2Messages, {
-            thinking: Boolean(state.settings.thinkingMode),
-            thinkingEffort: state.settings.thinkingEffort || 'off',
-            ...chatSamplingOpts(),
+            ...chatThinkingOpts(settings || activeChatSettings()),
+            ...chatSamplingOpts(settings || activeChatSettings()),
             maxTokens,
             signal: options.signal,
             onDelta: typeof options.onDelta === 'function'
@@ -332,8 +347,9 @@ function extractReplyTags(text) {
 }
 
 // 用视觉模型直接处理图片 + 用户消息，主模型再基于此结合角色卡修正。
-async function describeImageWithVision(prompt, imageDataUrl) {
-    const cfg = resolveVisionConfig();
+async function describeImageWithVision(prompt, imageDataUrl, visionCfg) {
+    // 调用方已按当前模型解析过转述模型时直接复用，避免这里再按全局/默认模型解析出另一套。
+    const cfg = visionCfg || resolveVisionConfig();
     const base = cfg.baseUrl.replace(/\/+$/, '');
     const messages = [
         {
@@ -364,9 +380,8 @@ const VISION_DESCRIBE_TIMEOUT_MS = 200000;
         // 服务端上游超时也按这个值给（钳在 10 分钟内）：不显式给的话服务端按默认 120s 掐断，
         // 页面等 200s 就没了意义。
         timeoutMs: VISION_DESCRIBE_TIMEOUT_MS,
-        // 已保存的 Key 走 keyRef（服务端密钥表）；没有 Key 的本地服务才用占位串跳过“缺 Key”判定。
-        // 有 keyRef 时必须留空，否则服务端会优先用这个占位串、根本不查密钥表。
-        key: String(cfg.key || (cfg.keyRef ? '' : 'sk-no-key')),
+        // 已保存的 Key 走 keyRef（服务端密钥表）；没有 Key 时留空，服务端不会发 Authorization。
+        key: String(cfg.key || ''),
         keyRef: String(cfg.keyRef || '')
     }, VISION_DESCRIBE_TIMEOUT_MS);
     if (!result.ok) await throwProviderResponseError(result, '视觉模型请求失败');

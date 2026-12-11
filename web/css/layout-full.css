@@ -152,6 +152,12 @@ html.rd .rd-model-pill {
 }
 
 html.rd .rd-model-pill:hover { border-color: var(--rd-border-strong); color: var(--rd-text); }
+html.rd .rd-model-pill.is-open {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+    color: var(--rd-accent);
+}
+html.rd .rd-model-pill.is-open svg { color: currentColor; }
 html.rd .rd-model-pill .rd-model-dot {
     width: 6px;
     height: 6px;
@@ -240,6 +246,7 @@ html.rd .rd-rail-avatar img {
 }
 
 /* 宽屏：对话面板可收起，让出 316px 给主区（窄屏是抽屉，不占布局，规则全关在宽屏）。 */
+html.rd #sidebarHandle { display: none; }
 @media (min-width: 981px) {
     html.rd #sidebar {
         transition: width .26s cubic-bezier(.22, .7, .25, 1),
@@ -263,35 +270,155 @@ html.rd .rd-rail-avatar img {
                     visibility .26s cubic-bezier(.22, .7, .25, 1);
     }
 
-    /* 三张整页浮层的左边界跟着竖栏走（平时让出整个侧栏宽度）。 */
-    html.rd.rd-sidebar-collapsed #settingsOverlay,
-    html.rd.rd-sidebar-collapsed #achievementsOverlay,
+    /* 市场整页浮层的左边界跟着竖栏走（设置是主区页，宽度由布局分配）。 */
     html.rd.rd-sidebar-collapsed #marketOverlay {
         left: var(--rd-rail-w) !important;
     }
 
-    /* 顶栏的展开 / 收起按钮：窄屏那颗是抽屉开关，宽屏这颗是对话面板开关。 */
-    html.rd #showSidebar {
-        display: inline-flex !important;
+    /* 侧栏右缘中部的收展把手：露出 16px 小突起，点一下整栏收起 / 展开。 */
+    html.rd #sidebarHandle {
+        position: fixed;
+        left: calc(var(--rd-sidebar-w) - 1px);
+        top: 50%;
+        transform: translateY(-50%);
+        /* 与侧栏同层：设置页在主区内，把手继续可用；市场整页浮层盖住 appShell 时一并盖住把手。 */
+        z-index: 40;
+        display: inline-flex;
         align-items: center;
         justify-content: center;
-        flex: 0 0 34px;
-        width: 34px;
-        height: 34px;
-        padding: 0 !important;
-        border: 1px solid var(--rd-border) !important;
-        border-radius: 10px !important;
-        background: var(--rd-surface-2) !important;
-        color: var(--rd-text-2) !important;
-        touch-action: manipulation;
+        width: 16px;
+        height: 46px;
+        padding: 0;
+        border: 1px solid var(--rd-border);
+        border-left: 0;
+        border-radius: 0 9px 9px 0;
+        background: var(--rd-surface);
+        box-shadow: 2px 0 8px rgba(0, 0, 0, .06);
+        color: var(--rd-text-3);
+        cursor: pointer;
+        transition: left .26s cubic-bezier(.22, .7, .25, 1), background .16s, color .16s;
     }
 
-    html.rd #showSidebar:hover {
-        background: var(--rd-hover) !important;
-        color: var(--rd-text) !important;
+    html.rd #sidebarHandle:hover { background: var(--rd-hover); color: var(--rd-text); }
+    html.rd #sidebarHandle svg { width: 13px; height: 13px; pointer-events: none; transition: transform .2s; }
+    html.rd.rd-sidebar-collapsed #sidebarHandle { left: calc(var(--rd-rail-w) - 1px); }
+    html.rd.rd-sidebar-hidden #sidebarHandle { left: 0; }
+    html.rd.rd-sidebar-hidden #sidebarHandle svg { transform: rotate(180deg); }
+
+    /* 整栏收起：宽度归零，主区自动铺满；把手留在屏幕左缘。 */
+    html.rd.rd-sidebar-hidden #sidebar {
+        width: 0 !important;
+        flex: 0 0 0 !important;
+        border-right: 0 !important;
     }
 
-    html.rd #showSidebar svg { width: 18px; height: 18px; }
+    html.rd.rd-sidebar-hidden #sidebar > * {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+    }
+
+    html.rd.rd-sidebar-hidden #marketOverlay {
+        left: 0 !important;
+    }
+}
+
+/* 对话按钮兼作选择栏收展开关：悬停时聊天图标整体换成收 / 展图标（不是叠加角标）；
+   收起后常显「展开」图标，避免只剩一个聊天气泡、用户不知道点它能展开。 */
+html.rd #railChatBtn .rail-panel-icon { display: none; }
+@media (min-width: 981px) {
+    html.rd #railChatBtn:not(.is-rail-nav):hover .rail-chat-icon { display: none; }
+    html.rd #railChatBtn:not(.is-rail-nav):hover .rail-panel-close { display: block; }
+    html.rd.rd-sidebar-collapsed #railChatBtn:not(.is-rail-nav) .rail-chat-icon { display: none; }
+    html.rd.rd-sidebar-collapsed #railChatBtn:not(.is-rail-nav) .rail-panel-open { display: block; }
+    /* 已收起时点击是「展开」，悬停不能切回收起图标。 */
+    html.rd.rd-sidebar-collapsed #railChatBtn:not(.is-rail-nav):hover .rail-panel-close { display: none; }
+    html.rd.rd-sidebar-collapsed #railChatBtn:not(.is-rail-nav):hover .rail-panel-open { display: block; }
+}
+
+/* 顶栏卷起挂件：伊蕾娜挂坠挂在顶栏下沿中央，点一下卷起 / 放下顶栏。 */
+html.rd #topbarPull { display: none; }
+
+@media (min-width: 981px) {
+    html.rd #topbarPull {
+        position: absolute;
+        top: 100%;
+        left: var(--topbar-pull-x, 50%);
+        transform: translateX(-50%);
+        transform-origin: top center;
+        z-index: 2;
+        display: inline-flex;
+        flex-direction: column;
+        align-items: center;
+        width: auto;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+        transition: transform .18s ease;
+    }
+
+    html.rd #topbarPull .topbar-pull-cord {
+        width: 1.5px;
+        height: var(--topbar-pull-y, 8px);
+        flex: none;
+        pointer-events: none;
+        background: linear-gradient(180deg, var(--rd-border), var(--rd-text-3));
+        opacity: .8;
+    }
+
+    html.rd #topbarPull img {
+        display: block;
+        height: 58px;
+        width: auto;
+        pointer-events: none;
+        user-select: none;
+        -webkit-user-drag: none;
+        filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .18));
+    }
+
+    /* 设置 / 市场整页打开时隐藏挂坠：它是「卷起顶栏」的交互件，整页模式下顶栏后面
+       是设置内容，挂坠会浮在表单与方块条上挡住可点控件。 */
+    html.rd body.rd-page-overlay-open #topbarPull { display: none; }
+
+    html.rd #topbarPull:hover { transform: translateX(-50%) rotate(-2deg); }
+    html.rd #topbarPull:active { transform: translateX(-50%) rotate(1.5deg) scale(.98); }
+    html.rd #topbarPull:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 4px; border-radius: 50%; }
+    html.rd #topbarPull.is-dragging { transform: translateX(-50%) !important; cursor: grabbing; }
+    html.rd[data-theme="dark"] #topbarPull img {
+        filter: drop-shadow(0 0 2px rgba(255, 255, 255, .22)) drop-shadow(0 2px 3px rgba(0, 0, 0, .5));
+    }
+
+    html.rd #mainContent > header {
+        transition: flex-basis .3s cubic-bezier(.22, .7, .25, 1),
+                    min-height .3s cubic-bezier(.22, .7, .25, 1),
+                    height .3s cubic-bezier(.22, .7, .25, 1),
+                    padding .3s cubic-bezier(.22, .7, .25, 1);
+    }
+
+    html.rd #mainContent > header > *:not(#topbarPull) { transition: opacity .18s ease, visibility .18s ease; }
+
+    /* 卷起后高度归零，主区自动铺满；挂件靠 top:100% 留在顶边，仍然可点。 */
+    html.rd.rd-topbar-hidden #mainContent > header {
+        flex: 0 0 0 !important;
+        min-height: 0 !important;
+        height: 0 !important;
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+        border-bottom: 0 !important;
+    }
+
+    html.rd.rd-topbar-hidden #mainContent > header > *:not(#topbarPull) {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+    }
+
+    html.rd.rd-topbar-hidden #marketOverlay {
+        top: 0 !important;
+    }
 }
 
 /* 语笺两栏胶囊与窄屏共用同一颗滑块（wireNotesSeg() 插、syncCapsuleThumb() 量尺寸后

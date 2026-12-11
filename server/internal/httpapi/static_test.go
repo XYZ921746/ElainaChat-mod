@@ -160,9 +160,9 @@ func TestAppRoutesServeAppShell(t *testing.T) {
 	s := newStaticTestServer(t, map[string]string{"index.html": "<html>shell</html>"})
 	for _, path := range []string{
 		"/", "/chat/", "/notes/", "/memory/", "/diary/", "/settings/",
-		"/settings/model/", "/achievements/", "/store/",
+		"/settings/model/", "/settings/about/", "/achievements/", "/store/",
 		// /web 前缀是站内别名：从这类地址进入时，后续页面与刷新都保留前缀。
-		"/web", "/web/", "/web/chat/", "/web/store/", "/web/settings/model/",
+		"/web", "/web/", "/web/chat/", "/web/store/", "/web/settings/model/", "/web/settings/about/",
 	} {
 		rec := staticRequest(s, http.MethodGet, path, "", "")
 		if rec.Code != http.StatusOK {

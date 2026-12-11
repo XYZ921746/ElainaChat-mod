@@ -245,7 +245,7 @@ function revealPendingToolReply(anySucceeded) {
     if (!anySucceeded) return;
     const conv = getCurrentConversation();
     if (!conv || state.currentConversationId !== conv.id) return;
-    if (state.notesMode || state.diaryMode || state.memoryPageMode) return;
+    if (state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode) return;
     if (document.getElementById(`msg-${safeAttrId(id)}`)) return;   // 已经渲染过
     const msg = (conv.messages || []).find((m) => String(m.id) === String(id));
     if (!msg || msg.hidden) return;
@@ -423,7 +423,7 @@ function handleInitialTextSubmit() {
     if (composerImageProcessing) return;
     // 同 handleTextSubmit：回复进行中 Enter 不得再发（共享模块级流式状态）。
     if (activeReplyAborts.size > 0) return;
-    if (state.notesMode || state.diaryMode || state.memoryPageMode) return;
+    if (state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode) return;
     const text = document.getElementById('initialTextInput').value.trim();
     const image = pendingComposerImage;
     if (!text && !image) return;
@@ -467,7 +467,7 @@ function handleTextSubmit() {
     // 模块级的流式缓冲与回合追踪（streamedReplyText / activeTurnTrace），表现为
     // 两段回复交错、trace 落到另一轮的锚点上。
     if (activeReplyAborts.size > 0) return;
-    if (state.notesMode || state.diaryMode || state.memoryPageMode) return;
+    if (state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode) return;
     const text = elements.textInput.value.trim();
     const image = pendingComposerImage;
     if (!text && !image) return;

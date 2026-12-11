@@ -469,6 +469,7 @@ function updateCurrentConversationTitle() {
 function loadConversation(conversationId) {
     const conv = state.conversations.find(c => c.id === conversationId);
     if (!conv) return;
+    if (typeof hideConversationPromptCard === 'function') hideConversationPromptCard();
 
     state.currentConversationId = conversationId;
     updateCurrentConversationTitle();
@@ -484,12 +485,17 @@ function loadConversation(conversationId) {
         state.memoryPageMode = false;
         elements.memoryPage.classList.add('hidden');
     }
+    if (state.achievementsMode) {
+        state.achievementsMode = false;
+        elements.achievementsPage.classList.add('hidden');
+    }
     elements.initialState.classList.add('hidden');
     elements.conversationHistory.classList.remove('hidden');
     elements.inputBar.classList.remove('hidden');
     elements.notesPage.classList.add('hidden');
     elements.diaryPage.classList.add('hidden');
     elements.memoryPage.classList.add('hidden');
+    elements.achievementsPage.classList.add('hidden');
 
     elements.conversationHistory.innerHTML = '';
     conv.messages.forEach(message => {

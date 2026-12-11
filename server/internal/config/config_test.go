@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -28,4 +29,42 @@ func TestLoadServiceMode(t *testing.T) {
 	if cfg.PortFile == "" || cfg.PluginStateFile == "" {
 		t.Errorf("端口文件 / 插件状态文件没有从环境变量读入")
 	}
+}
+
+// 版本来源顺序：APP_VERSION → 编进二进制的 BuildVersion → package.json → dev。
+// 容器 / 单文件分发里没有 package.json，没有注入就无法报出自己的版本。
+func TestResolveVersionSources(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1) 什么都没有：回 dev。回 0.0.0 会被版本比较当成「比任何发布都旧」，每次检查都提示更新。
+	orig := BuildVersion
+	BuildVersion = ""
+	t.Setenv("APP_VERSION", "")
+	if got := resolveVersion(dir); got != "dev" {
+		t.Fatalf("无任何版本来源时应回 dev，实际 %q", got)
+	}
+
+	// 2) 编进二进制的版本优先于 package.json。
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"version":"1.2.3"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	BuildVersion = "9.9.9"
+	if got := resolveVersion(dir); got != "9.9.9" {
+		t.Fatalf("应优先用注入的 BuildVersion，实际 %q", got)
+	}
+
+	// 3) APP_VERSION 优先于注入值（桌面壳用它覆盖）。
+	t.Setenv("APP_VERSION", "7.7.7")
+	if got := resolveVersion(dir); got != "7.7.7" {
+		t.Fatalf("APP_VERSION 应最优先，实际 %q", got)
+	}
+
+	// 4) 没注入时读 package.json（源码直跑）。
+	t.Setenv("APP_VERSION", "")
+	BuildVersion = ""
+	if got := resolveVersion(dir); got != "1.2.3" {
+		t.Fatalf("应读 package.json 的 version，实际 %q", got)
+	}
+
+	BuildVersion = orig
 }

@@ -2154,6 +2154,8 @@ async function caseModHostApi(c) {
                         await new Promise((r) => setTimeout(r, 400));
                         out.settings = Boolean(document.getElementById('zzPrereqSettingsPanel'));
                         document.querySelectorAll('.modal-overlay').forEach((o) => o.classList.add('hidden'));
+                        const settingsPage = document.getElementById('settingsOverlay');
+                        if (settingsPage) settingsPage.classList.add('hidden');
                     }
                     // 文件夹：拦住请求，避免真的弹出资源管理器
                     const of = card.querySelector('.mod-openfolder');

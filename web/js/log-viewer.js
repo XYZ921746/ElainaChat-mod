@@ -282,7 +282,15 @@
                 params.set('limit', '300');
             }
             const res = await fetch('/api/logs/tail?' + params.toString(), { cache: 'no-store' });
-            if (!res.ok) { showUnavailable(); return; }
+            if (!res.ok) {
+                // 会话过期时 2 秒轮询会把日志刷满 401：交给 session-guard 判定，本页停止轮询。
+                if (res.status === 401 && window.ElainaSession) {
+                    window.ElainaSession.watch(res);
+                    stop();
+                }
+                showUnavailable();
+                return;
+            }
             const json = await res.json();
             if (!json.ok) { showUnavailable(); return; }
             if (myReq !== reqSeq) return;

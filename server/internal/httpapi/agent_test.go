@@ -72,13 +72,13 @@ func TestAgentFileHTTP(t *testing.T) {
 	}
 
 	// exec：full 档执行安全命令
-	body, _ = json.Marshal(map[string]any{"command": "Write-Output ok", "access": "full"})
+	body, _ = json.Marshal(map[string]any{"command": "echo ok", "access": "full"})
 	rec = doRequest(s, http.MethodPost, "/api/agent/exec", body)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ok") {
 		t.Fatalf("exec(full) 失败：%d %s", rec.Code, rec.Body.String())
 	}
 	// strict 每条命令都要确认
-	body, _ = json.Marshal(map[string]any{"command": "Write-Output ok", "access": "strict"})
+	body, _ = json.Marshal(map[string]any{"command": "echo ok", "access": "strict"})
 	rec = doRequest(s, http.MethodPost, "/api/agent/exec", body)
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "needApproval") {
 		t.Fatalf("strict 未确认应拒绝：%d %s", rec.Code, rec.Body.String())

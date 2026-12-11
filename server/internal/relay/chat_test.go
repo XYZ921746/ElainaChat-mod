@@ -281,23 +281,6 @@ func TestChatUpstreamErrorEnvelope(t *testing.T) {
 	}
 }
 
-func TestChatMissingKey(t *testing.T) {
-	h := New(logx.Discard())
-	rec := httptest.NewRecorder()
-	h.HandleProviderChat(rec, providerRequest(t, map[string]any{
-		"baseUrl": "https://x/v1", "apiFormat": "openai-compatible", "model": "m",
-		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
-	}))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("缺 Key 应 400，实际 %d", rec.Code)
-	}
-	// code 是页面选文案的依据：只给 message 的话，"没填 Key"会被 400 归类成
-	// BAD_REQUEST，用户看到「请求内容有误」而不知道其实只是没填 Key。
-	if payload := providerJSON(t, rec.Body.Bytes()); payload["code"] != "APP_KEY_MISSING" {
-		t.Fatalf("缺 Key 的 code 应为 APP_KEY_MISSING，实际 %v", payload["code"])
-	}
-}
-
 // 上游原样透传的失败不带 code：后端只知道"上游回了这个"，不知道该怎么措辞，
 // 编一个码等于把猜测当结论。页面此时按文本兜底，与改动前一致。
 func TestChatUpstreamFailureCarriesNoCode(t *testing.T) {
@@ -549,6 +532,215 @@ func TestChatStreamDisconnectReportsErrorFrame(t *testing.T) {
 	}
 }
 
+func TestChatResponsesPayloadKeepsToolsWithTopText(t *testing.T) {
+	payload := map[string]any{
+		"output_text": "顶层正文",
+		"status":      "completed",
+		"output": []any{
+			map[string]any{"type": "message", "content": []any{
+				map[string]any{"type": "output_text", "text": "重复正文"},
+			}},
+			map[string]any{"type": "reasoning", "summary": []any{
+				map[string]any{"type": "summary_text", "text": "推理"},
+			}},
+			map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "first", "arguments": `{"x":1}`},
+			map[string]any{"type": "function_call", "id": "call_2", "name": "second", "arguments": "not-json"},
+		},
+	}
+	result := parseChatPayload("openai-responses", payload)
+	if result.Text != "顶层正文" || result.Reasoning != "推理" || result.FinishReason != "completed" {
+		t.Fatalf("正文、思考或结束原因解析错误：%+v", result)
+	}
+	if len(result.ToolCalls) != 2 {
+		t.Fatalf("工具调用应保留 2 条，实际 %+v", result.ToolCalls)
+	}
+	if call := result.ToolCalls[0]; call.ID != "call_1" || call.Name != "first" || call.BadArgs || call.Args["x"] != float64(1) {
+		t.Fatalf("call_id 优先与合法参数解析错误：%+v", call)
+	}
+	if call := result.ToolCalls[1]; call.ID != "call_2" || !call.BadArgs || call.Raw != "not-json" {
+		t.Fatalf("item id 回退与非法参数标记错误：%+v", call)
+	}
+
+	pure := parseChatPayload("openai-responses", map[string]any{"output_text": "只有顶层正文"})
+	if pure.Text != "只有顶层正文" || pure.ToolCalls != nil || pure.FinishReason != "" {
+		t.Fatalf("没有 output 数组时应保持纯文本返回结构：%+v", pure)
+	}
+
+	fallback := parseChatPayload("openai-responses", map[string]any{
+		"output_text": " ",
+		"output": []any{map[string]any{"type": "message", "content": []any{
+			map[string]any{"type": "output_text", "text": "message 正文"},
+		}}},
+	})
+	if fallback.Text != "message 正文" {
+		t.Fatalf("空白顶层正文应回退到 message：%+v", fallback)
+	}
+}
+
+func TestChatResponsesToolResultKeepsCallIDs(t *testing.T) {
+	converted := convertToResponsesInput([]map[string]any{
+		{"role": "assistant", "content": "", "tool_calls": []any{
+			map[string]any{"id": "call_1", "function": map[string]any{"name": "lookup", "arguments": `{"q":"甲"}`}},
+		}},
+		{"role": "tool", "tool_call_id": "call_1", "content": "结果"},
+	})
+	var got []map[string]any
+	blob := mustJSONBytes(converted.Input)
+	if err := json.Unmarshal(blob, &got); err != nil || len(got) != 2 {
+		t.Fatalf("Responses 输入结构无法解析：%s", blob)
+	}
+	if got[0]["type"] != "function_call" || got[0]["call_id"] != "call_1" || got[0]["name"] != "lookup" || got[0]["arguments"] != `{"q":"甲"}` {
+		t.Fatalf("助手工具调用没有保留 call_id 与原参数：%v", got[0])
+	}
+	if got[1]["type"] != "function_call_output" || got[1]["call_id"] != "call_1" || got[1]["output"] != "结果" {
+		t.Fatalf("工具结果没有与调用配对：%v", got[1])
+	}
+}
+
+func chatFrames(t *testing.T, rec *httptest.ResponseRecorder) []map[string]any {
+	t.Helper()
+	frames := []map[string]any{}
+	scanner := bufio.NewScanner(strings.NewReader(rec.Body.String()))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var frame map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &frame); err == nil {
+			frames = append(frames, frame)
+		}
+	}
+	return frames
+}
+
+func responsesStreamUpstream(t *testing.T, events []string) (*httptest.Server, *httptest.ResponseRecorder) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for _, event := range events {
+			_, _ = io.WriteString(w, "data: "+event+"\n\n")
+			flusher.Flush()
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderChat(rec, providerRequest(t, map[string]any{
+		"baseUrl": upstream.URL + "/v1", "apiFormat": "openai-responses", "key": "k", "model": "gpt-x",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}}, "stream": true,
+	}))
+	return upstream, rec
+}
+
+func TestChatResponsesStreamToolsAndTerminal(t *testing.T) {
+	events := []string{
+		`{"type":"response.output_text.delta","delta":"正文"}`,
+		`{"type":"response.reasoning_summary_text.delta","delta":"思考"}`,
+		`{"type":"response.output_item.added","output_index":3,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":""}}`,
+		`{"type":"response.output_item.added","output_index":7,"item":{"id":"fc_2","type":"function_call","call_id":"call_2","name":"clock","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"city\":"}`,
+		`{"type":"response.function_call_arguments.delta","output_index":7,"delta":"not"}`,
+		`{"type":"response.function_call_arguments.done","item_id":"fc_1","arguments":"{\"city\":\"上海\"}"}`,
+		`{"type":"response.function_call_arguments.done","output_index":7,"arguments":"not-json"}`,
+		`{"type":"response.output_item.done","output_index":3,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"city\":\"上海\"}"}}`,
+		`{"type":"response.completed","response":{"status":"completed"}}`,
+		`{"type":"response.completed","response":{"status":"completed"}}`,
+	}
+	_, rec := responsesStreamUpstream(t, events)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态 %d：%s", rec.Code, rec.Body.String())
+	}
+	frames := chatFrames(t, rec)
+	done, errors, texts, reasoning := 0, 0, "", ""
+	var final map[string]any
+	for _, frame := range frames {
+		switch frame["type"] {
+		case "done":
+			done++
+			final, _ = frame["final"].(map[string]any)
+		case "error":
+			errors++
+		case "text":
+			texts += anyText(frame["text"])
+		case "reasoning":
+			reasoning += anyText(frame["text"])
+		}
+	}
+	if errors != 0 || done != 1 || final == nil {
+		t.Fatalf("completed 应由唯一的成功结果收尾：errors=%d done=%d frames=%v", errors, done, frames)
+	}
+	if texts != "正文" || reasoning != "思考" {
+		t.Fatalf("正文或思考增量错误：text=%q reasoning=%q", texts, reasoning)
+	}
+	if final["finishReason"] != "completed" {
+		t.Fatalf("结束原因错误：%v", final)
+	}
+	calls, _ := final["toolCalls"].([]any)
+	if len(calls) != 2 {
+		t.Fatalf("应保留两个工具调用：%v", calls)
+	}
+	first := calls[0].(map[string]any)
+	second := calls[1].(map[string]any)
+	if first["id"] != "call_1" || first["name"] != "lookup" || first["raw"] != `{"city":"上海"}` || first["badArgs"] != false {
+		t.Fatalf("item_id 关联或完整参数快照错误：%v", first)
+	}
+	if second["id"] != "call_2" || second["name"] != "clock" || second["raw"] != "not-json" || second["badArgs"] != true {
+		t.Fatalf("output_index 关联或非法参数标记错误：%v", second)
+	}
+}
+
+func TestChatResponsesStreamFailedAndIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		event  string
+		code   string
+		needle string
+	}{
+		{
+			name:  "failed",
+			event: `{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"上游炸了"}}}`,
+			code:  "server_error", needle: "上游炸了",
+		},
+		{
+			name:   "incomplete",
+			event:  `{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`,
+			needle: "max_output_tokens",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, rec := responsesStreamUpstream(t, []string{
+				`{"type":"response.output_text.delta","delta":"半截"}`,
+				tc.event,
+				`{"type":"response.completed","response":{"status":"completed"}}`,
+			})
+			frames := chatFrames(t, rec)
+			errors, done := 0, 0
+			for _, frame := range frames {
+				switch frame["type"] {
+				case "error":
+					errors++
+					if tc.code != "" && frame["code"] != tc.code {
+						t.Fatalf("错误码没有取上游值：%v", frame)
+					}
+					if !strings.Contains(anyText(frame["message"]), tc.needle) {
+						t.Fatalf("错误文案没有带上游原因：%v", frame)
+					}
+					if anyText(frame["status"]) != "" && anyText(frame["status"]) != "0" {
+						t.Fatalf("失败终态不得伪造上游 HTTP 状态：%v", frame)
+					}
+				case "done":
+					done++
+				}
+			}
+			if errors != 1 || done != 0 {
+				t.Fatalf("%s 应只报一次失败且不得补成功 final：errors=%d done=%d frames=%v", tc.name, errors, done, frames)
+			}
+		})
+	}
+}
+
 func TestStripThinkTagsForms(t *testing.T) {
 	// 与前端 stripThinkTags 同义：三种成对标签都剥；DeepSeek 特殊格式按既有逻辑剥。
 	cases := [][2]string{
@@ -763,5 +955,27 @@ func TestChatStreamHonorsTimeoutMs(t *testing.T) {
 	}
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("应为 502 超时信封：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 空 Key 是合法配置（本地网关 / 免鉴权中转）：请求直接发，鉴权由上游判定。
+func TestChatKeylessUpstreamAllowed(t *testing.T) {
+	var gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"无鉴权"}}]}`))
+	}))
+	defer upstream.Close()
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderChat(rec, providerRequest(t, map[string]any{
+		"baseUrl": upstream.URL + "/v1", "apiFormat": "openai-compatible", "key": "",
+		"model": "m", "messages": []any{map[string]any{"role": "user", "content": "hi"}},
+	}))
+	if rec.Code != http.StatusOK || chatBody(t, rec)["text"] != "无鉴权" {
+		t.Fatalf("空 Key 应放行：%d %s", rec.Code, rec.Body.String())
+	}
+	if gotAuth != "" {
+		t.Fatalf("空 Key 不应带 Authorization：%q", gotAuth)
 	}
 }

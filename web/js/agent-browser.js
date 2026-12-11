@@ -14,7 +14,7 @@ function browserFailureText(payload) {
         case 'AGENT_DISABLED':
             return AGENT_DISABLED_NOTE;
         case 'BROWSER_DISABLED':
-            return '浏览器功能没有打开。需要的话请在「设置 → 能力 → 浏览器」里打开「允许 AI 用浏览器」。';
+            return '网瘾鱼模式没有打开。需要的话请在「设置 → 能力 → 网瘾鱼模式」里打开「允许 AI 上网学习」。';
         default:
             return fallback;
     }
@@ -66,7 +66,7 @@ async function runAgentBrowserOperation(args, traceItem) {
     }
     // 注册表 available() 只影响工具清单，标签通道仍会派发到这里，开关必须在执行器里再判一次。
     if (state.settings.agentBrowserEnabled !== true) {
-        const m = '浏览器功能没有打开。需要的话请在「设置 → 能力 → 浏览器」里打开「允许 AI 用浏览器」。';
+        const m = '网瘾鱼模式没有打开。需要的话请在「设置 → 能力 → 网瘾鱼模式」里打开「允许 AI 上网学习」。';
         updateTurnTool(traceItem, { state: 'stopped', result: m });
         agentSessionRouteResult(m, { progress: false, summary: '浏览器功能没有打开' });
         return { ok: false, text: m };

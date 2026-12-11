@@ -116,16 +116,13 @@ func (h *Handler) HandleProviderChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Key = strings.TrimSpace(req.Key)
-	if req.Key == "" {
-		writeProviderFailure(w, http.StatusBadRequest, 0, codeAppKeyMissing, "请先在设置中填写 API Key")
-		return
-	}
 	format := normalizeChatFormat(req.APIFormat)
 	baseURL := stripChatFunctionSuffix(req.BaseURL)
 	if baseURL == "" {
 		writeProviderFailure(w, http.StatusBadRequest, 0, codeAppBadURL, "请先在设置中填写 API Base URL")
 		return
 	}
+	// 空 Key 是合法配置（本地网关 / 免鉴权中转）；需要鉴权的服务商由上游回 401。
 	if req.Stream {
 		h.handleChatStream(w, r, req, format, baseURL)
 		return
@@ -409,7 +406,11 @@ func buildOpenAIChat(req chatRequest, baseURL string, stream bool) (string, map[
 	if stream {
 		body["stream"] = true
 	}
-	headers := map[string]string{"Authorization": "Bearer " + req.Key, "Content-Type": "application/json"}
+	headers := map[string]string{"Content-Type": "application/json"}
+	// 本地无鉴权网关：不要发空的 Bearer，部分实现会把它当成“无效凭据”而不是“没带凭据”。
+	if key := strings.TrimSpace(req.Key); key != "" {
+		headers["Authorization"] = "Bearer " + key
+	}
 	return baseURL + "/chat/completions", headers, body, nil
 }
 
@@ -445,7 +446,10 @@ func buildAnthropicChat(req chatRequest, baseURL string, stream bool) (string, m
 		body["stream"] = true
 	}
 	headers := map[string]string{
-		"x-api-key": req.Key, "anthropic-version": anthropicVersionHeader, "Content-Type": "application/json",
+		"anthropic-version": anthropicVersionHeader, "Content-Type": "application/json",
+	}
+	if key := strings.TrimSpace(req.Key); key != "" {
+		headers["x-api-key"] = key
 	}
 	endpoint := baseURL + "/messages"
 	if !regexp.MustCompile(`(?i)/v\d+$`).MatchString(baseURL) {
@@ -481,7 +485,10 @@ func buildResponsesChat(req chatRequest, baseURL string, stream bool) (string, m
 	if stream {
 		body["stream"] = true
 	}
-	headers := map[string]string{"Authorization": "Bearer " + req.Key, "Content-Type": "application/json"}
+	headers := map[string]string{"Content-Type": "application/json"}
+	if key := strings.TrimSpace(req.Key); key != "" {
+		headers["Authorization"] = "Bearer " + key
+	}
 	return baseURL + "/responses", headers, body, nil
 }
 
@@ -831,16 +838,20 @@ func parseChatPayload(format string, payload map[string]any) chatResult {
 			ToolCalls: toolCalls, FinishReason: anyText(payload["stop_reason"]),
 		}
 	case "openai-responses":
-		if text := anyText(payload["output_text"]); strings.TrimSpace(text) != "" {
-			return chatResult{Text: text}
+		items, hasOutput := payload["output"].([]any)
+		topText := anyText(payload["output_text"])
+		if !hasOutput && strings.TrimSpace(topText) != "" {
+			return chatResult{Text: topText}
 		}
-		items, _ := payload["output"].([]any)
 		textParts, reasoningParts := []string{}, []string{}
 		toolCalls := []chatToolCall{}
 		for _, raw := range items {
 			item, _ := raw.(map[string]any)
 			switch anyText(item["type"]) {
 			case "message":
+				if strings.TrimSpace(topText) != "" {
+					continue
+				}
 				content, _ := item["content"].([]any)
 				for _, blockRaw := range content {
 					block, _ := blockRaw.(map[string]any)
@@ -860,8 +871,12 @@ func parseChatPayload(format string, payload map[string]any) chatResult {
 				))
 			}
 		}
+		text := strings.Join(textParts, "")
+		if strings.TrimSpace(topText) != "" {
+			text = topText
+		}
 		return chatResult{
-			Text: strings.Join(textParts, ""), Reasoning: strings.Join(reasoningParts, ""),
+			Text: text, Reasoning: strings.Join(reasoningParts, ""),
 			ToolCalls: toolCalls, FinishReason: anyText(payload["status"]),
 		}
 	default:

@@ -1,6 +1,7 @@
 package pccmd
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -55,8 +56,15 @@ func TestBuildArgv(t *testing.T) {
 	}
 }
 
+// 真执行一段命令：shell 与命令体必须按平台取，否则在 Linux 上会找 powershell.exe 而失败。
+// 这条用例守的是「能跑、能拿到输出、超时能掐断」，不是某个具体 shell 的行为。
 func TestRunAndTimeout(t *testing.T) {
-	result := Run("Write-Output hi", "powershell", "", 10*time.Second)
+	shell, echoCmd, sleepCmd := "sh", "echo hi", "sleep 5"
+	if runtime.GOOS == "windows" {
+		shell, echoCmd, sleepCmd = "powershell", "Write-Output hi", "Start-Sleep -Seconds 5"
+	}
+
+	result := Run(echoCmd, shell, "", 10*time.Second)
 	if !result.OK || !strings.Contains(result.Stdout, "hi") {
 		t.Fatalf("命令执行失败：%+v", result)
 	}
@@ -64,7 +72,7 @@ func TestRunAndTimeout(t *testing.T) {
 		t.Fatalf("退出码应为 0：%+v", result)
 	}
 
-	timeout := Run("Start-Sleep -Seconds 5", "powershell", "", 300*time.Millisecond)
+	timeout := Run(sleepCmd, shell, "", 300*time.Millisecond)
 	if !timeout.TimedOut {
 		t.Fatalf("应判定超时：%+v", timeout)
 	}

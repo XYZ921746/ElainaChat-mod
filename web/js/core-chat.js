@@ -34,6 +34,9 @@ function getApiErrorText(payload, rawText = '') {
 function inferApiErrorCode(status, payload, rawText = '') {
     const explicitCode = String(payload?.code || '').trim();
     if (explicitCode) return explicitCode;
+    // keyRef 查不到凭据是「这家提供商没有 Key」的可重试形态：服务端用 409 + 该布尔标记，
+    // 页面若没有 inline Key 可重试，就只剩这条文案；不归到 APP_KEY_MISSING 会落进「请求失败」。
+    if (payload?.keyUnresolved === true) return 'APP_KEY_MISSING';
     // 两个字段名都认：网关信封（server/internal/relay/chat.go 的 writeChatUpstreamFailure）用驼峰
     // baseRespCode，直连服务商拿到的原样响应是下划线 base_resp.status_code。只认后者时，MiniMax
     // 的业务码会落到下面的 status>=500，把「额度耗尽 / Key 失效」报成「服务暂时不可用」。
@@ -67,8 +70,15 @@ function toClientApiError(error) {
 function getClientErrorPresentation(error) {
     const apiError = toClientApiError(error);
     switch (apiError.code) {
-        case 'APP_KEY_MISSING':
-            return { title: '需要填写 Key', message: apiError.message || '请先在设置中填写对应服务商的 API Key。' };
+        case 'APP_KEY_MISSING': {
+            const detail = String(apiError.message || '').trim();
+            // keyUnresolved 的原始文案是给「页面刚填、密钥表防抖未落盘」准备的；页面没有 inline Key 时
+            // 它只会出现在「这家根本没配」的场景，照抄会让人去查同步而不是去填 Key。
+            const message = /还没同步到服务端/.test(detail)
+                ? '这家提供商还没有填 API Key：到 设置 → 模型 → 我的模型 里打开它填写，再重试。'
+                : (detail || '请先在设置中填写对应服务商的 API Key。');
+            return { title: '需要填写 Key', message };
+        }
         case 'DEFAULT_MODEL_NOT_SET':
             return { title: '还没选默认模型', message: apiError.message || '已配置的模型还没有被设为默认：到 设置 → 模型 → 总览 选择默认对话模型。' };
         case 'NO_CHAT_PROVIDER':
@@ -184,7 +194,9 @@ function showClientApiError(error) {
     // 本机登录态失效：文案说"点确定会跳登录页"就必须真的跳，否则用户按提示刷新还是撞同一个 401；其它错误维持"只提示、不跳转"。
     if (error && error.code === 'LOCAL_SERVER_UNAUTHORIZED') {
         showCustomAlert(presentation.message, presentation.title).then(() => {
-            try { location.href = '/login'; } catch { /* 忽略 */ }
+            // 走统一入口：它会把当前页带进 next，登录后回到用户原来那一屏。
+            if (window.ElainaSession) window.ElainaSession.goToLogin();
+            else { try { location.href = '/login'; } catch { /* 忽略 */ } }
         });
         return;
     }
@@ -210,6 +222,8 @@ function chatProviderById(id) {
 function chatProviderToSettings(prov, model) {
     const s = state.settings;
     const keys = (s.chatProviderKeys && typeof s.chatProviderKeys === 'object') ? s.chatProviderKeys : {};
+    const sampling = modelSamplingOverride(prov, model);
+    const thinkingEffort = modelThinkingEffort(prov, model);
     return {
         ...s,
         // providerId 供对话网关按 keyRef 取凭据（Web 端请求体不再带 Key）。
@@ -217,8 +231,35 @@ function chatProviderToSettings(prov, model) {
         apiFormat: CHAT_API_FORMATS[prov.apiFormat] ? prov.apiFormat : (s.apiFormat || 'openai-compatible'),
         baseUrl: String(prov.baseUrl || '').trim() || s.baseUrl,
         model: String(model || '').trim() || String(prov.model || '').trim() || s.model,
-        apiKey: String(keys[prov.id] || '')
+        apiKey: String(keys[prov.id] || ''),
+        // 模型级覆盖随请求 settings 一起走：采样与思考强度只认这一份，回退链逐项调用本函数时各自拿到自己的参数。
+        ...(sampling ? { modelSampling: sampling } : {}),
+        ...(thinkingEffort ? { modelThinkingEffort: thinkingEffort } : {})
     };
+}
+
+/** 模型级参数表按（提供商, 模型）精确取；参数页只给已勾选的模型写入，这里不做模糊匹配。 */
+function modelSettingsEntry(prov, model) {
+    const table = prov && prov.modelSettings;
+    if (!table || typeof table !== 'object') return null;
+    return table[String(model || '').trim()] || null;
+}
+
+function modelSamplingOverride(prov, model) {
+    const entry = modelSettingsEntry(prov, model);
+    return entry && entry.sampling && entry.sampling.enabled === true ? entry.sampling : null;
+}
+
+function modelThinkingEffort(prov, model) {
+    const entry = modelSettingsEntry(prov, model);
+    return entry && THINKING_EFFORTS.includes(entry.thinkingEffort) ? entry.thinkingEffort : '';
+}
+
+/** 图片转述覆盖：null = 没设置（跟随全局）；空对 = 明确不使用；有效对 = 用这一对。 */
+function modelVisionPairOverride(prov, model) {
+    const entry = modelSettingsEntry(prov, model);
+    if (!entry || !Object.prototype.hasOwnProperty.call(entry, 'visionModelPair')) return null;
+    return entry.visionModelPair;
 }
 
 /** 「提供商×模型」对的合法性：卡在、模型在其勾选列表里。 */
@@ -248,6 +289,12 @@ function conversationChatSettings(conv) {
     const pair = validChatModelPair(conv.modelPair);
     if (!pair) return null;
     return chatProviderToSettings(chatProviderById(pair.providerId), pair.model);
+}
+
+/** 当前对话实际生效的请求 settings：会话覆盖优先，否则默认模型；显式传 settings 的调用方不需要它。 */
+function effectiveChatSettings() {
+    const conv = (typeof getCurrentConversation === 'function') ? getCurrentConversation() : null;
+    return conversationChatSettings(conv) || activeChatSettings();
 }
 
 // 记忆整理（记忆摘要/日记）用的请求 settings：「对话优化」里指定了整理模型且对仍有效时用它；

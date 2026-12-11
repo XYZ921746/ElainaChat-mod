@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,12 +24,14 @@ import (
 )
 
 const (
-	apiRoot      = "https://api.github.com/repos/"
-	apiHost      = "api.github.com"
-	DefaultRepo  = "XYZ921746/ElainaChat-mod"
-	defaultTTL   = 10 * time.Minute
-	defaultLimit = 8 * time.Second
-	maxBody      = 512 * 1024
+	apiRoot     = "https://api.github.com/repos/"
+	apiHost     = "api.github.com"
+	DefaultRepo = "XYZ921746/ElainaChat-mod"
+	// 对外下载 / 更新入口统一走项目站点；GitHub Release 只作为版本来源。
+	DefaultReleasePage = "https://xyz921746.github.io/web/"
+	defaultTTL         = 10 * time.Minute
+	defaultLimit       = 8 * time.Second
+	maxBody            = 512 * 1024
 )
 
 // PublicDNS 只用来解析 api.github.com（hosts 被加速工具劫持时系统解析必失败）。
@@ -266,6 +269,88 @@ func (c *Checker) ttl() time.Duration {
 	return defaultTTL
 }
 
+// customRelease 是自定义更新源的 JSON 形状。tag / version 二选一，assets 可省略。
+type customRelease struct {
+	Tag         string  `json:"tag"`
+	Version     string  `json:"version"`
+	Name        string  `json:"name"`
+	URL         string  `json:"url"`
+	PublishedAt string  `json:"publishedAt"`
+	Notes       string  `json:"notes"`
+	Assets      []Asset `json:"assets"`
+}
+
+// FetchCustomSource 读取用户填写的更新源 JSON（http/https），供设置里的「自定义源」使用。
+// 只接受最小发布形状，避免把任意页面内容直接回灌到前端。
+func FetchCustomSource(ctx context.Context, source string, timeout time.Duration) (*Release, error) {
+	parsed, err := url.Parse(strings.TrimSpace(source))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, errors.New("自定义更新源必须是 http/https 地址")
+	}
+	if timeout <= 0 {
+		timeout = defaultLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "ElainaChat")
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("更新源返回 HTTP " + strconv.Itoa(resp.StatusCode))
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxBody {
+		return nil, errBodyTooLarge
+	}
+	var payload customRelease
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, errors.New("更新源不是有效 JSON：" + err.Error())
+	}
+	tag := strings.TrimSpace(payload.Tag)
+	if tag == "" {
+		tag = strings.TrimSpace(payload.Version)
+	}
+	if tag == "" {
+		return nil, errors.New("更新源缺少 tag / version")
+	}
+	page := strings.TrimSpace(payload.URL)
+	if page == "" || !IsHTTPURL(page) {
+		page = DefaultReleasePage
+	}
+	assets := make([]Asset, 0, len(payload.Assets))
+	for _, asset := range payload.Assets {
+		if strings.TrimSpace(asset.Name) == "" || !IsHTTPURL(asset.URL) {
+			continue
+		}
+		assets = append(assets, asset)
+	}
+	return &Release{
+		Tag:         tag,
+		Name:        strings.TrimSpace(payload.Name),
+		URL:         page,
+		PublishedAt: strings.TrimSpace(payload.PublishedAt),
+		Notes:       payload.Notes,
+		Assets:      assets,
+	}, nil
+}
+
+// IsHTTPURL 只放行 http/https：自定义更新源与发布页链接都会进外部浏览器。
+func IsHTTPURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https")
+}
+
 func (c *Checker) timeout() time.Duration {
 	if c.Timeout > 0 {
 		return c.Timeout
@@ -275,6 +360,24 @@ func (c *Checker) timeout() time.Duration {
 
 func (c *Checker) fetchOnce(ctx context.Context) Result {
 	checkedAt := time.Now().UnixMilli()
+	// 本地预览用：设置 ELAINA_UPDATE_MOCK_VERSION=v9.9.9 时不访问 GitHub，直接返回一个虚拟新版，
+	// 用来检查启动自动检查与更新弹窗。未设置时走真实 GitHub Release。
+	if mock := strings.TrimSpace(os.Getenv("ELAINA_UPDATE_MOCK_VERSION")); mock != "" && mock != "0" {
+		if !strings.HasPrefix(strings.ToLower(mock), "v") {
+			mock = "v" + mock
+		}
+		return Result{
+			OK:        true,
+			CheckedAt: checkedAt,
+			Release: &Release{
+				Tag:         mock,
+				Name:        "预览更新 " + mock,
+				URL:         DefaultReleasePage,
+				PublishedAt: time.Now().UTC().Format(time.RFC3339),
+				Notes:       "## 预览更新\n\n- 这是虚拟更新源，用来验证「发现新版本」提示与启动自动检查。\n- 不会真的替换程序；去掉环境变量后恢复真实 GitHub 检测。",
+			},
+		}
+	}
 	if !IsValidRepo(c.Repo) {
 		return Result{OK: false, Code: "CONFIG", Message: "更新检查的仓库名不合法：" + c.Repo, CheckedAt: checkedAt}
 	}

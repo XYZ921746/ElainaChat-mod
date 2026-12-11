@@ -53,7 +53,7 @@ func (h *Handler) HandleProviderEmbeddings(w http.ResponseWriter, r *http.Reques
 		writeKeyUnresolved(w)
 		return
 	}
-	baseURL, model, ok := providerModelTarget(w, req.BaseURL, req.Model, req.Key)
+	baseURL, model, ok := providerModelTarget(w, req.BaseURL, req.Model)
 	if !ok {
 		return
 	}
@@ -66,7 +66,7 @@ func (h *Handler) HandleProviderEmbeddings(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	body := mustJSONBytes(map[string]any{"model": model, "input": input})
-	headers := map[string]string{"Authorization": "Bearer " + strings.TrimSpace(req.Key), "Content-Type": "application/json"}
+	headers := bearerJSONHeaders(req.Key)
 	resp, written := h.fetchProvider(w, r, http.MethodPost, baseURL+"/embeddings", headers, body, embedProxyTimeout, "Embeddings")
 	if written {
 		return
@@ -99,7 +99,7 @@ func (h *Handler) HandleProviderRerank(w http.ResponseWriter, r *http.Request) {
 		writeKeyUnresolved(w)
 		return
 	}
-	baseURL, model, ok := providerModelTarget(w, req.BaseURL, req.Model, req.Key)
+	baseURL, model, ok := providerModelTarget(w, req.BaseURL, req.Model)
 	if !ok {
 		return
 	}
@@ -117,7 +117,7 @@ func (h *Handler) HandleProviderRerank(w http.ResponseWriter, r *http.Request) {
 		bodyFields["top_n"] = req.TopN
 	}
 	body := mustJSONBytes(bodyFields)
-	headers := map[string]string{"Authorization": "Bearer " + strings.TrimSpace(req.Key), "Content-Type": "application/json"}
+	headers := bearerJSONHeaders(req.Key)
 	resp, written := h.fetchProvider(w, r, http.MethodPost, baseURL+"/rerank", headers, body, embedProxyTimeout, "Rerank")
 	if written {
 		return
@@ -137,14 +137,10 @@ func (h *Handler) HandleProviderRerank(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// providerModelTarget 校验 baseUrl / model / key 三件套（与前端早拦的文案保持一致）。
-func providerModelTarget(w http.ResponseWriter, rawBaseURL, rawModel, rawKey string) (string, string, bool) {
+// providerModelTarget 校验 baseUrl / model。空 Key 是合法配置（本地网关），由上游按 401 判定。
+func providerModelTarget(w http.ResponseWriter, rawBaseURL, rawModel string) (string, string, bool) {
 	baseURL := strings.TrimRight(strings.TrimSpace(rawBaseURL), "/")
 	model := strings.TrimSpace(rawModel)
-	if strings.TrimSpace(rawKey) == "" {
-		writeProviderFailure(w, http.StatusBadRequest, 0, codeAppKeyMissing, "缺少这家服务的 API Key")
-		return "", "", false
-	}
 	if baseURL == "" {
 		writeProviderFailure(w, http.StatusBadRequest, 0, codeAppBadURL, "还没填接口地址")
 		return "", "", false
@@ -154,6 +150,15 @@ func providerModelTarget(w http.ResponseWriter, rawBaseURL, rawModel, rawKey str
 		return "", "", false
 	}
 	return baseURL, model, true
+}
+
+// bearerJSONHeaders：空 Key 时不发 Authorization —— 本地无鉴权服务会把空 Bearer 当成无效凭据。
+func bearerJSONHeaders(key string) map[string]string {
+	headers := map[string]string{"Content-Type": "application/json"}
+	if text := strings.TrimSpace(key); text != "" {
+		headers["Authorization"] = "Bearer " + text
+	}
+	return headers
 }
 
 func parseEmbeddings(payload map[string]any) [][]float64 {

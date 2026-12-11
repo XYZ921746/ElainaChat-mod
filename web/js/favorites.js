@@ -180,10 +180,12 @@ function jumpToOriginal(fav) {
 // 语笺页面
 
 function enterNotesMode() {
+    if (typeof hideConversationPromptCard === 'function') hideConversationPromptCard();
     state.notesMode = true;
     state.diaryMode = false;
-    // 与 enterDiaryMode 同一条约束：三个整页互斥，状态和页面一起切。
+    // 与 enterDiaryMode 同一条约束：整页互斥，状态和页面一起切。
     state.memoryPageMode = false;
+    state.achievementsMode = false;
     if (isMobile()) {
         // 窄屏也能在两栏之间切换，所以不强制切回「消息收藏」，只把按钮状态对齐当前栏（否则进出一次按钮与内容就对不上）。
         document.querySelectorAll('.notes-tab').forEach(btn => {
@@ -201,6 +203,7 @@ function enterNotesMode() {
     elements.floatingMic.classList.add('hidden');
     elements.diaryPage.classList.add('hidden');
     elements.memoryPage.classList.add('hidden');
+    elements.achievementsPage.classList.add('hidden');
     elements.notesPage.classList.remove('hidden');
     elements.currentConversationTitle.textContent = '语笺';
     renderNotesPage(elements.notesSearch.value);
@@ -222,8 +225,8 @@ function exitNotesMode() {
 }
 
 function setRailActive(action) {
-    // 竖栏上只有「成就」一个按钮，分类弹窗由成就面板内部的按钮打开，所以两者当成同一组处理：
-    // 打开分类弹窗时高亮的是成就按钮（同一个入口），切到别的动作时两个浮层都要收起来。
+    // 竖栏上只有「成就」一个按钮，分类弹窗由成就页内部的按钮打开，所以两者当成同一组处理：
+    // 打开分类弹窗时高亮的是成就按钮（同一个入口），切到别的动作时分类弹窗收起。
     // 不这么写，点开分类弹窗后竖栏会没有任何按钮高亮，看起来像"点了没反应"。
     const ACH = 'achievements';
     const isAchGroup = (a) => a === ACH || a === 'categories';
@@ -233,11 +236,6 @@ function setRailActive(action) {
             elements.categoriesModalOverlay.classList.add('hidden');
             elements.categoriesModalOverlay.classList.remove('flex');
         }
-        try {
-            if (window.ElainaAchievements && window.ElainaAchievements.isOpen()) {
-                window.ElainaAchievements.close();
-            }
-        } catch (e) { /* 成就模块不在时忽略 */ }
     }
     // 分类弹窗开着时，高亮的仍是成就按钮（它们共用一个入口）
     const want = action === 'categories' ? ACH : action;
@@ -259,7 +257,8 @@ function syncMainHeaderVisibility() {
 }
 
 function syncRailActive() {
-    if (state.memoryPageMode) setRailActive('memory');
+    if (state.achievementsMode) setRailActive('achievements');
+    else if (state.memoryPageMode) setRailActive('memory');
     else if (state.diaryMode) setRailActive('diary');
     else if (state.notesMode) setRailActive('notes');
     else setRailActive('chat');

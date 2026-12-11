@@ -129,6 +129,32 @@ window.agentActions = {
         }
         void runAgentBrowserOperation(parsed);
     },
+    // 网瘾鱼：[操作:网瘾鱼 首页推荐] 或 [操作:网瘾鱼 学一下 人工智能入门]；只读阅读，结果回灌给模型提炼。
+    agentBiliLearn(raw) {
+        let topic = String(raw || '').trim();
+        topic = topic.replace(/^(?:网瘾鱼|B站学习|哔哩学习|学习视频|学一下)\s*[:：]?\s*/i, '')
+            .replace(/^(?:学一下|学点|学习)\s*/, '').trim();
+        if (!topic || /首页|推荐/.test(topic)) {
+            void ElainaOps.invoke('bili_learn', { source: 'home' });
+            return;
+        }
+        void ElainaOps.invoke('bili_learn', { topic });
+    },
+    // 学习记录：[操作:学习记录 标题|摘要|来源|标签1,标签2]；写入记忆页的网瘾鱼分区。
+    agentLearnSave(raw) {
+        const text = String(raw || '').trim().replace(/^学习记录\s*[:：]?\s*/, '');
+        const parts = text.split('|');
+        const title = String(parts[0] || '').trim();
+        const summary = String(parts[1] || '').trim();
+        const source = String(parts[2] || '').trim();
+        const tags = String(parts[3] || '').split(/[,，、]/).map((s) => s.trim()).filter(Boolean);
+        if (!title || !summary) {
+            agentSessionRecordFailure('学习记录要写成 [操作:学习记录 标题|摘要|来源|标签]。',
+                { progress: false, summary: '学习记录缺少标题或摘要' });
+            return;
+        }
+        void ElainaOps.invoke('learn_save', { title, summary, source, tags });
+    },
     // 电脑命令：[操作:电脑命令 dir]；三档都可执行，区别只在要不要问（见 doAgentCommand 与 server 的 agentExec）。
     agentCommandOperation(raw) {
         if (agentAccessDisabled()) { agentSessionRecordFailure(AGENT_DISABLED_NOTE, { progress: false, summary: 'AI 权限已关闭' }); return; }

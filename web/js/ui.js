@@ -14,6 +14,8 @@ function showInitialState() {
     state.notesMode = false;
     state.diaryMode = false;
     state.memoryPageMode = false;
+    state.achievementsMode = false;
+    if (typeof hideConversationPromptCard === 'function') hideConversationPromptCard();
 
     elements.settingsOverlay.classList.add('hidden');
     elements.settingsOverlay.classList.remove('flex');
@@ -25,6 +27,7 @@ function showInitialState() {
     elements.notesPage.classList.add('hidden');
     elements.diaryPage.classList.add('hidden');
     elements.memoryPage.classList.add('hidden');
+    elements.achievementsPage.classList.add('hidden');
     elements.floatingMic.classList.add('hidden');
     const greetingEl = document.getElementById('greetingText');
     if (greetingEl) greetingEl.textContent = '';
@@ -448,51 +451,26 @@ async function catDeleteSelected() {
 
 // 消息渲染
 
-// AI 头像内容（思考气泡与流式预览用）：会话自定义头像 > 绑卡首字 > 软件图标。
-//   消息行的头像由 rd 主题的 .message-item-ai::before 绘制（走 has-bot-avatar / is-bound-card 分支）。
+// AI 头像内容（思考气泡与流式预览用）：会话自定义头像 > 默认应用图标。
+//   头像不跟随对话人设卡切换；消息行的头像由 rd 主题的 .message-item-ai::before 绘制。
 function aiAvatarInnerHtml() {
     const conv = getCurrentConversation();
     const avatar = typeof conversationBotAvatar === 'function' ? conversationBotAvatar(conv) : '';
     if (avatar) return '<img src="' + avatar + '" alt="" draggable="false">';
-    let bound = null;
-    try {
-        bound = typeof conversationBoundCard === 'function' ? conversationBoundCard(conv) : null;
-    } catch (e) { /* 数据层未就绪时按跟随全局显示 */ }
-    if (bound) {
-        const ch = String(bound.name || '').trim().slice(0, 1) || '伊';
-        return '<span class="ai-av-letter">' + escapeHtml(ch) + '</span>';
-    }
     return '<img src="/icons/icon-512.png" alt="" draggable="false">';
 }
 
-/** 没有自定义头像时编辑器预览用的回落：绑卡首字 / 软件图标。 */
-function conversationBotAvatarFallbackHtml(conv) {
-    let bound = null;
-    try {
-        bound = typeof conversationBoundCard === 'function' ? conversationBoundCard(conv) : null;
-    } catch (e) { bound = null; }
-    if (bound) {
-        const ch = String(bound.name || '').trim().slice(0, 1) || '伊';
-        return '<span class="conversation-bot-initial">' + escapeHtml(ch) + '</span>';
-    }
+/** 没有自定义头像时编辑器预览用的默认头像。 */
+function conversationBotAvatarFallbackHtml() {
     return '<img src="/icons/icon-512.png" alt="" draggable="false">';
 }
 
-/** 消息行根节点上的身份标记：rd 主题据此画头像（自定义图片 / 绑卡首字 / 图标）。 */
+/** 消息行根节点上的身份标记：只有自定义头像才换图，未设置时主题画默认图标。 */
 function applyBoundCardToMessageItem(div) {
     const conv = typeof getCurrentConversation === 'function' ? getCurrentConversation() : null;
-    let bound = null;
-    try {
-        bound = typeof conversationBoundCard === 'function' ? conversationBoundCard(conv) : null;
-    } catch (e) { bound = null; }
-    if (bound) {
-        div.classList.add('is-bound-card');
-        div.dataset.cardInitial = String(bound.name || '').trim().slice(0, 1) || '伊';
-    } else {
-        div.classList.remove('is-bound-card');
-        delete div.dataset.cardInitial;
-    }
     const avatar = typeof conversationBotAvatar === 'function' ? conversationBotAvatar(conv) : '';
+    div.classList.remove('is-bound-card');
+    delete div.dataset.cardInitial;
     if (avatar) {
         div.classList.add('has-bot-avatar');
         div.style.setProperty('--rd-ai-avatar', 'url("' + avatar + '")');
@@ -502,18 +480,10 @@ function applyBoundCardToMessageItem(div) {
     }
 }
 
-// 对话列表行的头像内容：会话自定义头像 > 绑卡首字 > 应用图标；桌面侧栏与手机首页列表共用。
+// 对话列表行的头像内容：会话自定义头像 > 默认应用图标；桌面侧栏与手机首页列表共用。
 function conversationAvatarMarkup(conv) {
     const avatar = typeof conversationBotAvatar === 'function' ? conversationBotAvatar(conv) : '';
     if (avatar) return '<img class="conv-avatar-img" src="' + avatar + '" alt="" draggable="false">';
-    let bound = null;
-    try {
-        bound = typeof conversationBoundCard === 'function' ? conversationBoundCard(conv) : null;
-    } catch (e) { bound = null; }
-    if (bound) {
-        const ch = String(bound.name || '').trim().slice(0, 1) || '伊';
-        return '<span class="conv-avatar-chip">' + escapeHtml(ch) + '</span>';
-    }
     return '<img class="conv-avatar-img" src="/icons/icon-512.png" alt="" draggable="false">';
 }
 

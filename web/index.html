@@ -122,6 +122,30 @@
         })();
     </script>
     <script>
+        // 侧栏 / 顶栏收展是纯呈现状态：按本地快照在首帧前回放，避免刷新时先闪一下默认态；
+        // data/ 读完后再由 applyStoredChromeState（shell.js）校准。
+        // localStorage 访问与主题快照同一例外：首帧必须早于任何 defer 脚本。
+        (function () {
+            try {
+                var snap = JSON.parse(localStorage.getItem('elaina_chrome_boot') || 'null');
+                if (!snap || typeof snap !== 'object') return;
+                if (snap.hidden === true) document.documentElement.classList.add('rd-sidebar-hidden');
+                if (snap.collapsed === true) document.documentElement.classList.add('rd-sidebar-collapsed');
+                if (snap.topbarHidden === true) document.documentElement.classList.add('rd-topbar-hidden');
+                var px = Number(snap.pullX);
+                var py = Number(snap.pullY);
+                if (isFinite(px)) {
+                    px = Math.min(0.94, Math.max(0.06, px));
+                    document.documentElement.style.setProperty('--topbar-pull-x', (px * 100).toFixed(3) + '%');
+                }
+                if (isFinite(py)) {
+                    py = Math.min(26, Math.max(4, py));
+                    document.documentElement.style.setProperty('--topbar-pull-y', py.toFixed(1) + 'px');
+                }
+            } catch (e) { /* 快照缺失或损坏时按默认展开 */ }
+        })();
+    </script>
+    <script>
         // 首帧门：首屏真正建好之前，先别把半成品画出来。
         // 必须在 body 解析之前挂上 data-ui-boot，否则第一帧已经露出来了；隐藏规则住在 base.css
         // （内联样式块被前端结构检查禁止），这里只负责挂属性与判定何时摘掉。
@@ -237,6 +261,10 @@
     <link rel="stylesheet" href="/css/tailwind.css">
 </head>
 <body>
+    <button id="sidebarHandle" type="button" title="隐藏侧边栏" aria-label="隐藏侧边栏" aria-controls="sidebar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+
     <div id="appShell" class="flex h-full w-full">
         <aside id="sidebar" class="glass-panel fixed left-4 top-4 bottom-4 w-[280px] rounded-2xl z-40 flex flex-col overflow-hidden animate-slide-in-left" style="isolation:isolate">
             <div class="sidebar-rail" aria-label="主导航">
@@ -244,7 +272,9 @@
                                         <img src="/icons/icon-512.png" alt="" draggable="false">
                 </div>
                 <button id="railChatBtn" class="sidebar-rail-btn active" type="button" title="对话" aria-label="对话" data-rail-action="chat">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M5 6.5h14v9H9l-4 3v-12z"/><path stroke-linecap="round" d="M8 10h8M8 13h5"/></svg>
+                    <svg class="rail-chat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M5 6.5h14v9H9l-4 3v-12z"/><path stroke-linecap="round" d="M8 10h8M8 13h5"/></svg>
+                    <svg class="rail-panel-icon rail-panel-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path stroke-linecap="round" d="M9 3v18"/><path stroke-linecap="round" stroke-linejoin="round" d="m16 15-3-3 3-3"/></svg>
+                    <svg class="rail-panel-icon rail-panel-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path stroke-linecap="round" d="M9 3v18"/><path stroke-linecap="round" stroke-linejoin="round" d="m14 9 3 3-3 3"/></svg>
                 </button>
                 <button id="railNotesBtn" class="sidebar-rail-btn" type="button" title="语笺" aria-label="语笺" data-rail-action="notes">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M6 4.5h12v15l-6-3-6 3v-15z"/><path stroke-linecap="round" d="M9 8.5h6M9 11.5h4"/></svg>
@@ -302,7 +332,7 @@
             <div id="sidebarModSlot" class="px-3 flex-shrink-0"></div>
 
             <div id="sidebarFooter" class="px-4 py-3 border-t border-white/50 flex-shrink-0">
-                <div id="appVersionFooter" data-version="2.2.2" class="text-center text-[10px] text-dim select-none">v2.2.2 · 魔女之旅</div>
+                <div id="appVersionFooter" data-version="2.3.0" class="text-center text-[10px] text-dim select-none">v2.3.0 · 魔女之旅</div>
             </div>
         </aside>
 
@@ -311,9 +341,6 @@
         <div id="mainContent" class="flex-1 flex flex-col min-w-0 ml-[320px]">
 
                         <header id="chatHeader" class="glass-panel h-16 mx-4 mt-4 rounded-2xl flex items-center px-4 gap-3 flex-shrink-0 z-10 relative">
-                <button id="showSidebar" class="hidden p-2 rounded-xl hover:bg-white/50 transition-colors" title="打开侧边栏">
-                    <svg class="w-5 h-5 text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
-                </button>
                 <div class="rd-header-copy">
                     <div id="currentConversationTitle" class="text-sm font-semibold text-ink whitespace-nowrap overflow-hidden text-ellipsis min-w-0 max-w-[220px]">伊蕾娜</div>
                     <div id="rdHeaderSub" class="rd-header-sub">灰之魔女 · 本地存储</div>
@@ -325,14 +352,14 @@
                         <span id="quoteSource" class="text-[11px] text-dim flex-shrink-0"></span>
                         <div class="flex items-center gap-0.5 flex-shrink-0">
 
-                            <button id="quoteFavBtn" class="p-1 rounded-full hover:bg-white/60 transition-colors" title="收藏金句">
+                            <button id="quoteFavBtn" class="p-1 rounded-full hover:bg-white/60 transition-colors" title="收藏金句" aria-pressed="false">
                                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"/></svg>
                             </button>
                         </div>
                     </div>
                 </div>
                 <span id="headerModSlot" style="display:contents"></span>
-                <button id="rdModelPill" class="rd-model-pill" type="button" title="模型与会话人设">
+                <button id="rdModelPill" class="rd-model-pill" type="button" title="模型与会话人设" aria-haspopup="dialog" aria-controls="conversationPromptCard" aria-expanded="false">
                     <span class="rd-model-dot"></span><span id="rdModelLabel" class="rd-model-label">BYOK 模型</span>
                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 9.5l6 6 6-6"/></svg>
                 </button>
@@ -371,6 +398,10 @@
                         <svg class="icon-moon" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg>
                     </button>
                 </div>
+                <button id="topbarPull" type="button" title="卷起顶栏" aria-label="卷起顶栏" aria-controls="chatHeader">
+                    <span id="topbarPullCord" class="topbar-pull-cord" aria-hidden="true"></span>
+                    <img src="/icons/elaina-curtain.png" alt="" draggable="false">
+                </button>
             </header>
 
             <div id="initialState" class="flex-1 flex flex-col items-center justify-center px-6">
@@ -490,6 +521,7 @@
                 </div>
             </div>
 
+
                         <div id="diaryPage" class="hidden flex-1 flex flex-col min-h-0">
                 <div class="page-secondary-header flex-shrink-0">
                     <div class="page-secondary-copy">
@@ -534,6 +566,7 @@
                 <div class="memory-view-tabs flex-shrink-0" role="tablist" aria-label="记忆视图">
                     <button id="memoryViewTiers" class="memory-view-tab is-active" type="button" role="tab" aria-selected="true">🧠 分层记忆</button>
                     <button id="memoryViewDiary" class="memory-view-tab" type="button" role="tab" aria-selected="false">📖 日记</button>
+                    <button id="memoryViewBili" class="memory-view-tab" type="button" role="tab" aria-selected="false">🐟 网瘾鱼</button>
                 </div>
                 <div class="flex-1 min-h-0 overflow-y-auto scroll-soft">
                     <div id="memoryEmpty" class="diary-empty hidden">
@@ -544,124 +577,22 @@
                 </div>
             </div>
 
-            <div id="inputBar" class="hidden flex-shrink-0">
-                <div class="conversation-composer glass-panel mx-auto flex items-center">
-                    <div class="composer-tools">
-                        <button id="composerMoreBtn" type="button" class="composer-more-btn" title="对话工具" aria-label="打开对话工具" aria-expanded="false">
-                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m7-7H5"/></svg>
-                        </button>
-                        <div id="composerMoreMenu" class="composer-more-menu hidden" role="menu" aria-label="对话工具">
-                            <div class="composer-menu-label">对话工具</div>
-                            <button id="composerImageBtn" type="button" class="composer-menu-row" role="menuitem">
-                                <span class="composer-menu-icon">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path stroke-linecap="round" stroke-linejoin="round" d="M3 16l5-5 4 4 3-3 6 6M15.5 8.5h.01"/></svg>
-                                </span>
-                                <span class="composer-menu-copy">
-                                    <span class="composer-menu-title">添加图片</span>
-                                    <span class="composer-menu-hint">拍照或从相册选择，支持图片+文字</span>
-                                </span>
-                            </button>
-                            <button id="composerMemoryBtn" type="button" class="composer-menu-row" role="menuitem">
-                                <span class="composer-menu-icon">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h7"/></svg>
-                                </span>
-                                <span class="composer-menu-copy">
-                                    <span class="composer-menu-title">整理当前记忆</span>
-                                    <span class="composer-menu-hint">自动整理开启时也可再次执行</span>
-                                </span>
-                                    <span id="composerMemoryStatus" class="composer-memory-status hidden">整理中</span>
-                                </button>
-                                <button id="composerPromptBtn" type="button" class="composer-menu-row" role="menuitem">
-                                    <span class="composer-menu-icon">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z"/><path stroke-linecap="round" d="M4 5.5v15M8 7h8M8 11h6"/></svg>
-                                    </span>
-                                    <span class="composer-menu-copy">
-                                        <span class="composer-menu-title">当前会话设定</span>
-                                        <span class="composer-menu-hint">独立世界观与人设，合计 400 字</span>
-                                    </span>
-                                </button>
-                            </div>
+            <div id="achievementsPage" class="hidden flex-1 flex flex-col min-h-0">
+                <div class="page-secondary-header flex-shrink-0">
+                    <div class="page-secondary-copy">
+                        <div class="page-secondary-title">成就</div>
+                        <div class="page-secondary-subtitle">旅途留下的证明，事件成就会停在解锁的那一天</div>
                     </div>
-                    <div id="composerImagePreview" class="composer-image-preview hidden"></div>
-                    <input id="textInput" autocomplete="off" type="text" readonly onfocus="this.removeAttribute('readonly')" placeholder="和伊蕾娜说点什么...（Enter 发送）" class="flex-1 text-sm" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229)handleTextSubmit()">
-                    <span id="composerModSlot" style="display:contents"></span>
-                    <button onclick="handleMicClick()" class="conversation-mic-btn mic-btn rounded-full flex items-center justify-center" title="语音输入" aria-label="语音输入">
-                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
-                    </button>
-                    <button id="conversationSendBtn" onclick="handleComposerButtonClick()" class="composer-send-transition is-hidden conversation-send-btn btn-primary flex items-center text-xs flex-shrink-0" type="button" title="发送" aria-label="发送">
-                        <svg class="composer-state-icon w-3.5 h-3.5" viewBox="0 0 24 24" aria-hidden="true"></svg>
+                    <span id="achCount" class="ach-count"></span>
+                    <button id="exitAchievementsBtn" class="page-secondary-back" type="button" aria-label="返回对话">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>
+                        <span>返回对话</span>
                     </button>
                 </div>
-            </div>
-        </div>
-    </div>
-
-    <input id="composerImageInput" type="file" accept="image/*" class="hidden" aria-hidden="true">
-
-    <div id="screenWatchPanel" class="hidden fixed inset-0 flex items-center justify-center modal-overlay">
-        <div class="modal-panel w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-modal-pop">
-            <div class="flex items-center gap-3 px-5 py-3.5 border-b border-white/60 flex-shrink-0">
-                <span class="w-2 h-2 rounded-full flex-none" id="screenWatchDot" style="background:var(--rd-text-3)"></span>
-                <div class="text-sm font-bold text-ink">副屏监视</div>
-                <span id="screenWatchMeta" class="text-[11px] text-dim ml-1">检测中…</span>
-                <button id="closeScreenWatch" class="ml-auto p-1.5 rounded-lg hover:bg-white/60 transition-colors" type="button" title="关闭" aria-label="关闭">
-                    <svg class="w-4 h-4 text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-                </button>
+                <div id="achList" class="flex-1 min-h-0 overflow-y-auto scroll-soft px-6 py-4 space-y-3"></div>
             </div>
 
-            <div class="px-5 py-4 overflow-y-auto flex-1">
-                <div class="rounded-xl overflow-hidden bg-slate-900/95 flex items-center justify-center"
-                     style="min-height:220px;max-height:52vh">
-                    <img id="screenWatchImg" alt="副屏画面" class="hidden max-w-full max-h-[52vh] object-contain" style="image-rendering:auto">
-                    <div id="screenWatchEmpty" class="text-center px-6 py-10">
-                        <div class="text-[13px] text-slate-300 mb-1">副屏暂时没有画面</div>
-                        <div class="text-[11px] text-slate-400 leading-relaxed" id="screenWatchEmptyHint">
-                            副屏是空的（只有壁纸）。让 AI 先执行一次「手机打开 某应用」。
-                        </div>
-                    </div>
-                </div>
-
-                                <div class="mt-3">
-                    <div class="text-[11px] text-dim font-semibold mb-1">AI 最近的动作</div>
-                    <div id="screenWatchLog" class="text-[11px] text-soft leading-relaxed rounded-lg bg-white/60 px-3 py-2"
-                         style="max-height:96px;overflow-y:auto">（还没有动作）</div>
-                </div>
-            </div>
-
-            <div class="px-5 py-3 border-t border-white/60 flex items-center gap-2 flex-shrink-0">
-                <button id="screenWatchAutoBtn" class="btn-secondary text-xs" type="button">自动刷新：开</button>
-                <button id="screenWatchRefreshBtn" class="btn-secondary text-xs" type="button">立即刷新</button>
-                <button id="screenWatchPowerBtn" class="btn-secondary text-xs ml-auto" type="button">启动副屏</button>
-            </div>
-        </div>
-    </div>
-
-        <div id="floatingMic" class="hidden fixed left-1/2 -translate-x-1/2 bottom-24 z-40">
-        <div class="floating-mic-surface glass-panel flex items-center gap-3">
-            <button id="floatingCancelBtn" class="floating-dock-btn w-10 h-10 rounded-full bg-white/50 text-dim flex items-center justify-center" title="取消">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
-            </button>
-            <div class="floating-voice-status" aria-live="polite">
-                <span class="floating-live-dot" aria-hidden="true"></span>
-                <span>
-                    <strong id="floatingVoiceTitle">正在聆听</strong>
-                    <small id="floatingVoiceHint">说完后点击麦克风发送</small>
-                </span>
-            </div>
-            <div class="relative">
-                <div id="floatingPulse1" class="pulse-ring hidden"></div>
-                <div id="floatingPulse2" class="pulse-ring hidden" style="animation-delay: 0.9s;"></div>
-                <button id="floatingMicBtn" class="mic-btn w-14 h-14 rounded-full flex items-center justify-center" title="结束并发送">
-                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
-                </button>
-            </div>
-            <button id="floatingEndBtn" class="floating-dock-btn w-10 h-10 rounded-full grad-accent text-white flex items-center justify-center" title="结束并发送">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
-            </button>
-        </div>
-    </div>
-
-    <div id="settingsOverlay" class="fixed inset-0 z-50 hidden items-center justify-center p-4 modal-overlay">
+            <div id="settingsOverlay" class="hidden flex-1 flex flex-col min-h-0">
         <div id="settingsPanel" class="modal-panel w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden animate-modal-pop">
             <div id="settingsTopBar" class="flex items-center gap-2 px-4 flex-shrink-0">
                 <div class="settings-brand">
@@ -693,7 +624,7 @@
                         </button>
                         <button type="button" class="settings-tab-btn" data-settings-tab="tab-capability" data-title="能力">
                             <span class="settings-nav-ic" aria-hidden="true"></span>
-                            <span class="settings-nav-copy"><b>能力</b><i>AI 权限、手机操作与浏览器</i></span>
+                            <span class="settings-nav-copy"><b>能力</b><i>AI 权限、手机操作与网瘾鱼</i></span>
                         </button>
                         <button type="button" class="settings-tab-btn" data-settings-tab="tab-timers" data-title="定时任务">
                             <span class="settings-nav-ic" aria-hidden="true"></span>
@@ -718,11 +649,15 @@
                         <span class="settings-nav-label">系统</span>
                         <button type="button" class="settings-tab-btn" data-settings-tab="tab-advanced" data-title="高级设置">
                             <span class="settings-nav-ic" aria-hidden="true"></span>
-                            <span class="settings-nav-copy"><b>高级设置</b><i>备份、密码与更新</i></span>
+                            <span class="settings-nav-copy"><b>高级设置</b><i>备份与访问密码</i></span>
                         </button>
                         <button type="button" class="settings-tab-btn" data-settings-tab="tab-log" data-title="日志">
                             <span class="settings-nav-ic" aria-hidden="true"></span>
                             <span class="settings-nav-copy"><b>日志</b><i>运行记录与排查</i></span>
+                        </button>
+                        <button type="button" class="settings-tab-btn" data-settings-tab="tab-about" data-title="关于">
+                            <span class="settings-nav-ic" aria-hidden="true"></span>
+                            <span class="settings-nav-copy"><b>关于</b><i>版本、作者与仓库</i></span>
                         </button>
                     </div>
                 </div>
@@ -1376,7 +1311,7 @@
                 <header class="settings-page-head">
                     <p class="settings-page-eyebrow">Capabilities</p>
                     <h1>能力</h1>
-                    <p class="settings-page-sub">AI 权限档位、手机操作与浏览器。</p>
+                    <p class="settings-page-sub">AI 权限档位、手机操作与网瘾鱼。</p>
                 </header>
 
 
@@ -1521,28 +1456,66 @@
                         </div>
                     </section>
 
-<section id="agentBrowserSection" class="settings-span-2">
-                        <div class="modal-label flex items-center gap-2"><span class="text-accent">🌐</span> 浏览器</div>
-                        <div class="rd-field-hint mb-2">独立窗口与临时配置，不碰你平时那个浏览器的书签与登录状态。</div>
+                    <section id="agentBrowserSection" class="settings-span-2">
+                        <div class="modal-label flex items-center gap-2"><span class="text-accent">🐟</span> 网瘾鱼模式</div>
+                        <div class="rd-field-hint mb-2">让 AI 去 B 站搜索、看视频，把学到的知识写进「记忆 → 网瘾鱼」。只读，不发评论、不点赞、不私信。</div>
 
                         <div class="flex items-center justify-between gap-3 mb-3">
-                            <div class="text-xs text-soft">允许 AI 用浏览器</div>
-                            <label class="mod-switch" title="开启 / 关闭 AI 用浏览器">
-                                <input type="checkbox" id="settingAgentBrowserEnabled" aria-label="允许 AI 用浏览器">
+                            <div class="text-xs text-soft">允许 AI 上网学习</div>
+                            <label class="mod-switch" title="开启 / 关闭网瘾鱼模式">
+                                <input type="checkbox" id="settingAgentBrowserEnabled" aria-label="允许 AI 上网学习">
                                 <span class="track"></span><span class="knob"></span>
                             </label>
                         </div>
 
                         <div class="mb-3 set-note">
-                            <div class="text-[11px] font-semibold mb-1 text-soft">当前状态</div>
-                            <p id="settingBrowserStatus" class="text-[11px] text-dim leading-relaxed">检测中…</p>
-                            <button id="settingBrowserRefreshBtn" type="button" class="btn-secondary text-[11px] mt-2" style="padding:3px 10px">重新检测</button>
+                            <div class="text-[11px] font-semibold mb-1 text-soft">运行方式</div>
+                            <p class="text-[11px] text-dim leading-relaxed">直接请求 B 站公开页面与接口，不启动本机 Chrome，也不占用你正在用的浏览器。</p>
+                            <p id="settingBrowserStatus" class="hidden"></p>
+                            <button id="settingBrowserRefreshBtn" type="button" class="hidden"></button>
+                        </div>
+
+                        <div class="mb-3 set-note">
+                            <div class="flex items-center justify-between gap-3 mb-2">
+                                <div class="text-[11px] font-semibold text-soft">自主学习</div>
+                                <label class="mod-switch" title="开启 / 关闭自动学习">
+                                    <input type="checkbox" id="settingBiliAutoEnabled" aria-label="开启自动学习">
+                                    <span class="track"></span><span class="knob"></span>
+                                </label>
+                            </div>
+                            <label for="settingBiliAutoTopics" class="text-[11px] text-dim block mb-1">学习方向（留空 = 首页推荐）</label>
+                            <input id="settingBiliAutoTopics" type="text" class="modal-input text-xs w-full mb-2" placeholder="留空直接读首页推荐；填了按关键词搜" autocomplete="off">
+                            <div class="flex items-center gap-2 mb-2">
+                                <label for="settingBiliAutoEvery" class="text-[11px] text-dim flex-shrink-0">间隔</label>
+                                <select id="settingBiliAutoEvery" class="modal-input text-xs flex-1" aria-label="自动学习间隔">
+                                    <option value="3">每 3 小时</option>
+                                    <option value="6">每 6 小时</option>
+                                    <option value="12">每 12 小时</option>
+                                    <option value="24">每 24 小时</option>
+                                </select>
+                            </div>
+                            <p id="settingBiliAutoStatus" class="text-[11px] text-dim leading-relaxed">还没有自动学习记录</p>
+                            <div class="flex items-center gap-2 mt-2">
+                                <button id="biliAutoNowBtn" type="button" class="btn-secondary text-[11px]" style="padding:3px 10px">立即学一轮</button>
+                                <span class="text-[10.5px] text-dim">应用打开时自动运行；留空就读首页推荐，每次会消耗一次模型调用。</span>
+                            </div>
+                        </div>
+
+                        <div class="mb-3 set-note">
+                            <div class="text-[11px] font-semibold mb-1 text-soft">怎么用</div>
+                            <p class="text-[11px] text-dim leading-relaxed">
+                                在对话里说「去 B 站学一下 <b>人工智能入门</b>」；它会自己搜视频、读简介/字幕，
+                                再把提炼后的知识写进记忆。学习结果可以在
+                                <button id="openBiliMemoryBtn" type="button" class="bili-memory-link">记忆 → 网瘾鱼</button>
+                                查看。
+                            </p>
                         </div>
 
                         <div class="mb-3 set-note set-note-warn">
-                            <div class="text-[11px] font-semibold mb-1 set-warn-text">⚠️ 它以你的身份发生</div>
+                            <div class="text-[11px] font-semibold mb-1 set-warn-text">⚠️ 只读，仍以你的本机身份上网</div>
                             <p class="text-[11px] leading-relaxed set-warn-text">
-                                能打开网页、读页面、点按钮、填表单，不能读本地文件；需要登录的站点在它打开的窗口里自己登一次，「逐条确认」档每次打开都询问。AI 做的事<b>就是你在做的事</b>（提交表单、下单、发帖都一样）——重要操作前请看着它做，或先关掉这个开关。
+                                网瘾鱼只做搜索与阅读，不会发评论、点赞、投币、收藏或私信；需要登录才能看的字幕会跳过，
+                                改用公开简介与评论。它用的是独立临时浏览器配置，不碰你平时那个浏览器的登录状态。
                             </p>
                         </div>
                 </section>
@@ -1592,8 +1565,7 @@
                             </div>
                         </section>
 
-                        <div class="adv-duo">
-                            <section id="authSettingsSection" class="adv-group">
+                        <section id="authSettingsSection" class="adv-group">
                                 <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 访问密码（启动解锁 / 局域网）</div>
                                 <div id="authStatusBox" class="text-[11px] text-dim mb-2 leading-relaxed">检测中…</div>
                                 <div class="flex flex-wrap items-center gap-2">
@@ -1611,25 +1583,226 @@
                                 </div>
                             </section>
 
-                            <section id="updateSettingsSection" class="adv-group">
-                                <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 版本与更新</div>
-                                <div id="appUpdateVersionLine" class="text-[11px] text-dim leading-relaxed mb-2">读取中…</div>
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <button id="appUpdateCheckBtn" class="btn-secondary text-xs" type="button">检查更新</button>
-                                    <span id="appUpdateHint" class="text-[11px] text-dim" aria-live="polite"></span>
+                        <section id="externalSettingsSection" class="adv-group">
+                            <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 外部接口</div>
+                            <div class="rd-field-hint mb-2">
+                                把 QQ / 微信接进来，外部消息由 AI 自动回复。点末尾的「＋ 添加」弹出配置窗；多个平台可同时启用。全部是出站连接，不需要公网地址。
+                            </div>
+
+                            <!-- 接口方块条：已添加的平台各一个方块，末尾是「＋ 添加」方块。
+                                 点方块打开浮窗编辑；点「＋ 添加」打开浮窗选平台。 -->
+                            <ul id="externalList" class="ext-strip" aria-label="外部接口列表">
+                                <!-- 方块由 external-bridge.js 渲染（含末尾的添加方块） -->
+                            </ul>
+
+                            <!-- 浮窗：选平台 + 配置都在这里面完成 -->
+                            <div id="externalModal" class="ext-modal hidden" role="dialog" aria-modal="true" aria-label="外部接口配置">
+                                <div class="ext-modal-panel">
+                                    <div class="ext-modal-head">
+                                        <div class="ext-modal-title">
+                                            <img id="externalModalIcon" class="ext-modal-icon" src="" alt="" width="26" height="26" hidden>
+                                            <span id="externalModalTitle">添加外部接口</span>
+                                        </div>
+                                        <button type="button" id="externalModalClose" class="ext-modal-close" aria-label="关闭">✕</button>
+                                    </div>
+
+                                    <!-- 视图一：选平台 -->
+                                    <div id="externalModalPicker" class="ext-modal-body">
+                                        <p class="ext-modal-hint">选择要接入的平台：</p>
+                                        <div class="ext-modal-grid">
+                                            <button type="button" class="ext-pick" data-platform="onebot11">
+                                                <img class="ext-pick-icon" src="/icons/external-onebot.png" alt="" width="40" height="40" decoding="async">
+                                                <span class="ext-pick-copy">
+                                                    <b>OneBot v11</b>
+                                                    <span>NapCat / LLOneBot / go-cqhttp</span>
+                                                </span>
+                                                <span class="ext-pick-chevron">›</span>
+                                            </button>
+                                            <button type="button" class="ext-pick" data-platform="wechat">
+                                                <img class="ext-pick-icon" src="/icons/external-wechat.png" alt="" width="40" height="40" decoding="async">
+                                                <span class="ext-pick-copy">
+                                                    <b>微信 iLink</b>
+                                                    <span>扫码登录，官方 Bot 接口</span>
+                                                </span>
+                                                <span class="ext-pick-chevron">›</span>
+                                            </button>
+                                            <button type="button" class="ext-pick" data-platform="qq">
+                                                <img class="ext-pick-icon" src="/icons/external-qq.svg" alt="" width="40" height="40" decoding="async">
+                                                <span class="ext-pick-copy">
+                                                    <b>QQ 官方机器人</b>
+                                                    <span>QQ 开放平台，AppID + AppSecret</span>
+                                                </span>
+                                                <span class="ext-pick-chevron">›</span>
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <!-- 视图二：配置某个平台 -->
+                                    <div id="externalModalForm" class="ext-modal-body hidden">
+                                        <div id="externalFormStatus" class="ext-form-status"></div>
+
+                                        <div class="ext-field-row">
+                                            <label class="ext-field-label">名称</label>
+                                            <input id="externalName" type="text" class="modal-input text-sm py-1.5"
+                                                   placeholder="显示在方块上" autocomplete="off" spellcheck="false">
+                                            <label class="ext-switch">
+                                                <input id="externalEnabled" type="checkbox" class="accent-current">
+                                                <span>启用</span>
+                                            </label>
+                                        </div>
+
+                                        <!-- OneBot v11 专属 -->
+                                        <div id="externalPaneOneBot" class="ext-pane hidden">
+                                            <label class="ext-field-label">WebSocket 地址</label>
+                                            <input id="externalWsUrl" type="text" class="modal-input text-sm w-full py-1.5"
+                                                   placeholder="ws://127.0.0.1:3001" autocomplete="off" spellcheck="false">
+                                            <label class="ext-field-label">访问令牌（实现侧没设就留空）</label>
+                                            <input id="externalToken_onebot11" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm w-full py-1.5 secret-input"
+                                                   placeholder="未设置">
+                                            <label class="ext-field-label">机器人 QQ 号</label>
+                                            <input id="externalSelfId" type="text" class="modal-input text-sm w-full py-1.5"
+                                                   placeholder="留空则连上后自动读取" autocomplete="off" spellcheck="false">
+                                        </div>
+
+                                        <!-- 微信 iLink 专属 -->
+                                        <div id="externalPaneWeChat" class="ext-pane hidden">
+                                            <div id="externalWeChatLogin" class="ext-qr-box">
+                                                <img id="externalWeChatQR" alt="微信登录二维码" hidden
+                                                     class="ext-qr-img">
+                                                <div class="ext-qr-side">
+                                                    <div class="flex flex-wrap items-center gap-2">
+                                                        <button id="externalWeChatLoginBtn" class="btn-secondary text-xs" type="button">扫码登录</button>
+                                                        <button id="externalWeChatLogoutBtn" class="btn-secondary text-xs" type="button" hidden>退出登录</button>
+                                                    </div>
+                                                    <span id="externalWeChatHint" class="text-[11px] text-dim">尚未登录</span>
+                                                </div>
+                                            </div>
+                                            <label class="ext-field-label">服务地址（一般不用改）</label>
+                                            <input id="externalWeChatBaseUrl" type="text" class="modal-input text-sm w-full py-1.5"
+                                                   placeholder="https://ilinkai.weixin.qq.com" autocomplete="off" spellcheck="false">
+                                            <label class="ext-field-label">机器人 ID（登录后自动回填）</label>
+                                            <input id="externalWeChatBotId" type="text" class="modal-input text-sm w-full py-1.5"
+                                                   placeholder="登录后自动读取" autocomplete="off" spellcheck="false">
+                                        </div>
+
+                                        <!-- QQ 官方专属 -->
+                                        <div id="externalPaneQQ" class="ext-pane hidden">
+                                            <div id="externalQQLogin" class="ext-qr-box">
+                                                <img id="externalQQQR" alt="QQ 扫码创建机器人二维码" hidden
+                                                     class="ext-qr-img">
+                                                <div class="ext-qr-side">
+                                                    <div class="flex flex-wrap items-center gap-2">
+                                                        <button id="externalQQLoginBtn" class="btn-secondary text-xs" type="button">扫码创建机器人</button>
+                                                    </div>
+                                                    <span id="externalQQHint" class="text-[11px] text-dim">用手机 QQ 扫码即可自动创建并填入凭据</span>
+                                                </div>
+                                            </div>
+                                            <label class="ext-field-label">AppID（QQ 开放平台的应用 ID）</label>
+                                            <input id="externalQQAppId" type="text" class="modal-input text-sm w-full py-1.5"
+                                                   placeholder="1020xxxxx" autocomplete="off" spellcheck="false">
+                                            <label class="ext-field-label">AppSecret</label>
+                                            <input id="externalToken_qq" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm w-full py-1.5 secret-input"
+                                                   placeholder="未设置">
+                                            <label class="ext-switch mt-1">
+                                                <input id="externalQQSandbox" type="checkbox" class="accent-current">
+                                                <span>使用沙箱环境（调试用）</span>
+                                            </label>
+                                        </div>
+                                    </div>
+
+                                    <div class="ext-modal-foot">
+                                        <button id="externalRemoveBtn" class="ext-btn ext-btn-danger" type="button" hidden>删除</button>
+                                        <span id="externalActionHint" class="ext-foot-hint"></span>
+                                        <button id="externalStopBtn" class="ext-btn" type="button" hidden>断开</button>
+                                        <button id="externalTestBtn" class="ext-btn" type="button" hidden>检查</button>
+                                        <button id="externalModalCancel" class="ext-btn" type="button">取消</button>
+                                        <button id="externalSaveBtn" class="ext-btn ext-btn-primary" type="button" hidden>保存并应用</button>
+                                    </div>
                                 </div>
-                                <div id="appUpdateResult" class="hidden mt-3 rounded-2xl border px-3 py-2.5" style="border-color: var(--pixso-line)">
-                                    <div id="appUpdateTitle" class="text-[12px] font-semibold mb-1"></div>
-                                    <div id="appUpdateMeta" class="text-[11px] text-dim mb-2"></div>
-                                    <div id="appUpdateDownloads" class="flex flex-wrap items-center gap-2 mb-2"></div>
-                                    <div id="appUpdateNotes" class="hidden readme-body app-update-notes"></div>
-                                    <a id="appUpdatePageLink" class="text-[11px] underline" href="https://github.com/XYZ921746/ElainaChat-mod/releases/latest" target="_blank" rel="noopener noreferrer">打开发布页</a>
-                                </div>
-                                <p class="text-[11px] text-dim leading-relaxed mt-2">
-                                    不会自动替换程序，安装前请先退出当前程序；数据不会被清空。
-                                </p>
-                            </section>
+                            </div>
+
+                            <div class="mt-2 set-note">
+                                <p class="text-[11px] leading-relaxed text-dim">外部消息复用「设置 → 模型」里的<b>默认对话模型</b>；换默认模型，这里跟着换。回复只发回对方，不写进本应用的对话记录。</p>
+                                <p class="text-[11px] leading-relaxed text-dim mt-1">OneBot 地址填本机或局域网上的实现即可，实现侧要先开启「正向 WebSocket 服务」。微信 iLink 需要先扫码登录；QQ 官方机器人需要在开放平台配置好机器人并拿到 AppID / AppSecret。</p>
+                            </div>
+                        </section>
+                    </section>
+                </div>
+
+                <div id="tab-about" class="settings-tab-panel">
+                    <header class="settings-page-head">
+                        <p class="settings-page-eyebrow">About</p>
+                        <h1>关于</h1>
+                    </header>
+
+                    <section class="about-hero">
+                        <img class="about-icon" src="/icons/icon-512.png" alt="ElainaChat Mod" width="88" height="88">
+                        <h2 class="about-app-name">ElainaChat Mod</h2>
+                        <p class="about-tagline">以依蕾娜围绕的可扩展长期记忆AI聊天软件</p>
+                        <div class="about-meta">
+                            <span id="appUpdateVersionLine" class="about-version">读取中…</span>
+                            <a class="about-license" href="https://github.com/XYZ921746/ElainaChat-mod/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0</a>
                         </div>
+                        <button id="appUpdateCheckBtn" class="about-check-btn" type="button">检查更新</button>
+                        <div class="about-auto-row">
+                            <div class="about-auto-copy">
+                                <b>自动检查更新</b>
+                                <span>每次启动软件时检查一次；发现新版本会弹窗提示</span>
+                            </div>
+                            <label class="mod-switch" title="自动检查更新">
+                                <input type="checkbox" id="autoUpdateCheck" checked>
+                                <span class="track"></span><span class="knob"></span>
+                            </label>
+                        </div>
+                        <div class="about-auto-row about-source-row">
+                            <div class="about-auto-copy">
+                                <b>更新源</b>
+                                <span>官方源或自定义 JSON 地址</span>
+                            </div>
+                            <div class="segmented about-source-seg" role="group" aria-label="更新源">
+                                <button type="button" data-update-source="official" class="active">官方源</button>
+                                <button type="button" data-update-source="custom">自定义</button>
+                            </div>
+                        </div>
+                        <div id="customUpdateSourceRow" class="about-source-input hidden">
+                            <input id="customUpdateSourceUrl" class="modal-input" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/update.json">
+                            <p class="about-source-hint">JSON 字段：tag / url / notes / assets</p>
+                        </div>
+                    </section>
+
+                    <section class="about-project">
+                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 项目</div>
+                        <div class="about-contributors">
+                            <div class="about-contributors-title">Contributors</div>
+                            <ul class="about-contributor-strip" aria-label="Contributors">
+                                <li class="about-contributor-item">
+                                    <a class="about-contributor-card" href="https://github.com/XYZ921746" target="_blank" rel="noopener noreferrer">
+                                        <img class="about-contributor-avatar" src="/icons/contributor-xyz921746.jpg" alt="" width="48" height="48" decoding="async">
+                                        <span class="about-contributor-name" title="不会取名（XYZ921746）">不会取名</span>
+                                    </a>
+                                </li>
+                                <li class="about-contributor-item">
+                                    <a class="about-contributor-card" href="https://github.com/shuixinggangzheng" target="_blank" rel="noopener noreferrer">
+                                        <img class="about-contributor-avatar" src="/icons/contributor-shuixinggangzheng.png" alt="" width="48" height="48" decoding="async">
+                                        <span class="about-contributor-name" title="水星刚正（shuixinggangzheng）">水星刚正</span>
+                                    </a>
+                                </li>
+                                <li class="about-contributor-item">
+                                    <a class="about-contributor-card" href="https://github.com/KaimeranFeran" target="_blank" rel="noopener noreferrer">
+                                        <img class="about-contributor-avatar" src="/icons/contributor-kaimeranferan.png" alt="" width="48" height="48" decoding="async">
+                                        <span class="about-contributor-name" title="Luca_Rocky（KaimeranFeran）· 前置项目作者">Luca_Rocky</span>
+                                    </a>
+                                </li>
+                            </ul>
+                        </div>
+                        <a class="about-link-row" href="https://github.com/XYZ921746/ElainaChat-mod" target="_blank" rel="noopener noreferrer">
+                            <span class="about-link-label">仓库</span>
+                            <span class="about-link">XYZ921746/ElainaChat-mod</span>
+                        </a>
+                        <a class="about-link-row" href="https://xyz921746.github.io/web/" target="_blank" rel="noopener noreferrer">
+                            <span class="about-link-label">发布页</span>
+                            <span class="about-link">xyz921746.github.io/web</span>
+                        </a>
                     </section>
                 </div>
 
@@ -1647,6 +1820,17 @@
                                 <button type="button" class="log-pill" data-level="ERROR" aria-pressed="true">ERROR</button>
                                 <button type="button" class="log-pill" data-level="CRITICAL" aria-pressed="true">CRITICAL</button>
                             </div>
+                            <div class="log-toolbar-actions">
+                                <button id="logRefreshBtn" type="button" class="log-icon-btn" title="重新拉取全部日志" aria-label="刷新">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M20 20v-6h-6"/><path stroke-linecap="round" stroke-linejoin="round" d="M20 8A8 8 0 006.3 5.3L4 8m16 8l-2.3 2.7A8 8 0 014 16"/></svg>
+                                </button>
+                                <button id="logExportBtn" type="button" class="log-icon-btn" title="导出当前日志为文本文件（手机拉起分享面板，电脑直接下载）" aria-label="导出日志">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2"/></svg>
+                                </button>
+                                <button id="logClearBtn" type="button" class="log-icon-btn" title="清空当前显示（不删除日志文件）" aria-label="清屏">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+                                </button>
+                            </div>
                             <div class="log-toolbar-right">
                                 <select id="logTagSelect" class="log-select" aria-label="按模块过滤">
                                     <option value="">全部模块</option>
@@ -1662,15 +1846,6 @@
                                     <span class="log-switch-track" aria-hidden="true"></span>
                                     <span class="log-switch-text">自动滚动</span>
                                 </label>
-                                <button id="logRefreshBtn" type="button" class="log-icon-btn" title="重新拉取全部日志" aria-label="刷新">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M20 20v-6h-6"/><path stroke-linecap="round" stroke-linejoin="round" d="M20 8A8 8 0 006.3 5.3L4 8m16 8l-2.3 2.7A8 8 0 014 16"/></svg>
-                                </button>
-                                <button id="logExportBtn" type="button" class="log-icon-btn" title="导出当前日志为文本文件（手机拉起分享面板，电脑直接下载）" aria-label="导出日志">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v11m0 0l-4-4m4 4l4-4M4 17v2a1 1 0 001 1h14a1 1 0 001-1v-2"/></svg>
-                                </button>
-                                <button id="logClearBtn" type="button" class="log-icon-btn" title="清空当前显示（不删除日志文件）" aria-label="清屏">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
-                                </button>
                             </div>
                         </div>
 
@@ -1751,6 +1926,123 @@
         </div>
     </div>
 
+            <div id="inputBar" class="hidden flex-shrink-0">
+                <div class="conversation-composer glass-panel mx-auto flex items-center">
+                    <div class="composer-tools">
+                        <button id="composerMoreBtn" type="button" class="composer-more-btn" title="对话工具" aria-label="打开对话工具" aria-expanded="false">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m7-7H5"/></svg>
+                        </button>
+                        <div id="composerMoreMenu" class="composer-more-menu hidden" role="menu" aria-label="对话工具">
+                            <div class="composer-menu-label">对话工具</div>
+                            <button id="composerImageBtn" type="button" class="composer-menu-row" role="menuitem">
+                                <span class="composer-menu-icon">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path stroke-linecap="round" stroke-linejoin="round" d="M3 16l5-5 4 4 3-3 6 6M15.5 8.5h.01"/></svg>
+                                </span>
+                                <span class="composer-menu-copy">
+                                    <span class="composer-menu-title">添加图片</span>
+                                    <span class="composer-menu-hint">拍照或从相册选择，支持图片+文字</span>
+                                </span>
+                            </button>
+                            <button id="composerMemoryBtn" type="button" class="composer-menu-row" role="menuitem">
+                                <span class="composer-menu-icon">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h7"/></svg>
+                                </span>
+                                <span class="composer-menu-copy">
+                                    <span class="composer-menu-title">整理当前记忆</span>
+                                    <span class="composer-menu-hint">自动整理开启时也可再次执行</span>
+                                </span>
+                                    <span id="composerMemoryStatus" class="composer-memory-status hidden">整理中</span>
+                                </button>
+                                <button id="composerPromptBtn" type="button" class="composer-menu-row" role="menuitem">
+                                    <span class="composer-menu-icon">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 016.5 3H20v15H6.5A2.5 2.5 0 004 20.5z"/><path stroke-linecap="round" d="M4 5.5v15M8 7h8M8 11h6"/></svg>
+                                    </span>
+                                    <span class="composer-menu-copy">
+                                        <span class="composer-menu-title">当前会话设定</span>
+                                        <span class="composer-menu-hint">独立世界观与人设，合计 400 字</span>
+                                    </span>
+                                </button>
+                            </div>
+                    </div>
+                    <div id="composerImagePreview" class="composer-image-preview hidden"></div>
+                    <input id="textInput" autocomplete="off" type="text" readonly onfocus="this.removeAttribute('readonly')" placeholder="和伊蕾娜说点什么...（Enter 发送）" class="flex-1 text-sm" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229)handleTextSubmit()">
+                    <span id="composerModSlot" style="display:contents"></span>
+                    <button onclick="handleMicClick()" class="conversation-mic-btn mic-btn rounded-full flex items-center justify-center" title="语音输入" aria-label="语音输入">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
+                    </button>
+                    <button id="conversationSendBtn" onclick="handleComposerButtonClick()" class="composer-send-transition is-hidden conversation-send-btn btn-primary flex items-center text-xs flex-shrink-0" type="button" title="发送" aria-label="发送">
+                        <svg class="composer-state-icon w-3.5 h-3.5" viewBox="0 0 24 24" aria-hidden="true"></svg>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <input id="composerImageInput" type="file" accept="image/*" class="hidden" aria-hidden="true">
+
+    <div id="screenWatchPanel" class="hidden fixed inset-0 flex items-center justify-center modal-overlay">
+        <div class="modal-panel w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden animate-modal-pop">
+            <div class="flex items-center gap-3 px-5 py-3.5 border-b border-white/60 flex-shrink-0">
+                <span class="w-2 h-2 rounded-full flex-none" id="screenWatchDot" style="background:var(--rd-text-3)"></span>
+                <div class="text-sm font-bold text-ink">副屏监视</div>
+                <span id="screenWatchMeta" class="text-[11px] text-dim ml-1">检测中…</span>
+                <button id="closeScreenWatch" class="ml-auto p-1.5 rounded-lg hover:bg-white/60 transition-colors" type="button" title="关闭" aria-label="关闭">
+                    <svg class="w-4 h-4 text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+
+            <div class="px-5 py-4 overflow-y-auto flex-1">
+                <div class="rounded-xl overflow-hidden bg-slate-900/95 flex items-center justify-center"
+                     style="min-height:220px;max-height:52vh">
+                    <img id="screenWatchImg" alt="副屏画面" class="hidden max-w-full max-h-[52vh] object-contain" style="image-rendering:auto">
+                    <div id="screenWatchEmpty" class="text-center px-6 py-10">
+                        <div class="text-[13px] text-slate-300 mb-1">副屏暂时没有画面</div>
+                        <div class="text-[11px] text-slate-400 leading-relaxed" id="screenWatchEmptyHint">
+                            副屏是空的（只有壁纸）。让 AI 先执行一次「手机打开 某应用」。
+                        </div>
+                    </div>
+                </div>
+
+                                <div class="mt-3">
+                    <div class="text-[11px] text-dim font-semibold mb-1">AI 最近的动作</div>
+                    <div id="screenWatchLog" class="text-[11px] text-soft leading-relaxed rounded-lg bg-white/60 px-3 py-2"
+                         style="max-height:96px;overflow-y:auto">（还没有动作）</div>
+                </div>
+            </div>
+
+            <div class="px-5 py-3 border-t border-white/60 flex items-center gap-2 flex-shrink-0">
+                <button id="screenWatchAutoBtn" class="btn-secondary text-xs" type="button">自动刷新：开</button>
+                <button id="screenWatchRefreshBtn" class="btn-secondary text-xs" type="button">立即刷新</button>
+                <button id="screenWatchPowerBtn" class="btn-secondary text-xs ml-auto" type="button">启动副屏</button>
+            </div>
+        </div>
+    </div>
+
+        <div id="floatingMic" class="hidden fixed left-1/2 -translate-x-1/2 bottom-24 z-40">
+        <div class="floating-mic-surface glass-panel flex items-center gap-3">
+            <button id="floatingCancelBtn" class="floating-dock-btn w-10 h-10 rounded-full bg-white/50 text-dim flex items-center justify-center" title="取消">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+            </button>
+            <div class="floating-voice-status" aria-live="polite">
+                <span class="floating-live-dot" aria-hidden="true"></span>
+                <span>
+                    <strong id="floatingVoiceTitle">正在聆听</strong>
+                    <small id="floatingVoiceHint">说完后点击麦克风发送</small>
+                </span>
+            </div>
+            <div class="relative">
+                <div id="floatingPulse1" class="pulse-ring hidden"></div>
+                <div id="floatingPulse2" class="pulse-ring hidden" style="animation-delay: 0.9s;"></div>
+                <button id="floatingMicBtn" class="mic-btn w-14 h-14 rounded-full flex items-center justify-center" title="结束并发送">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z"/></svg>
+                </button>
+            </div>
+            <button id="floatingEndBtn" class="floating-dock-btn w-10 h-10 rounded-full grad-accent text-white flex items-center justify-center" title="结束并发送">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
+            </button>
+        </div>
+    </div>
+
     <div id="categoriesModalOverlay" class="fixed inset-0 z-50 hidden items-center justify-center p-4 modal-overlay">
         <div class="modal-panel w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden animate-modal-pop">
             <div class="flex items-center gap-3 px-6 py-4 border-b border-white/60 flex-shrink-0">
@@ -1788,6 +2080,43 @@
         </div>
     </div>
 
+    <div id="modelFallbackOverlay" class="fixed inset-0 z-[1000] hidden items-center justify-center p-4 modal-overlay">
+        <div class="modal-panel w-full max-w-4xl max-h-[86vh] flex flex-col overflow-hidden animate-modal-pop">
+            <div class="flex items-center gap-3 px-5 py-4 border-b border-white/60">
+                <div class="min-w-0">
+                    <div class="text-base font-bold text-ink">失败回退模型</div>
+                    <div class="text-[11px] text-dim mt-0.5">默认对话模型失败时按顺序尝试；可添加多个。</div>
+                </div>
+                <button id="modelFallbackCloseBtn" type="button" class="ml-auto p-1.5 rounded-lg hover:bg-white/60 transition-colors" aria-label="关闭失败回退设置">
+                    <svg class="w-4 h-4 text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div id="modelFallbackBody" class="flex-1 min-h-0 overflow-y-auto scroll-soft px-5 py-4"></div>
+            <div class="flex items-center justify-end px-5 py-4 border-t border-white/60">
+                <button id="modelFallbackDoneBtn" type="button" class="btn-primary text-sm">完成</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modelParamsOverlay" class="fixed inset-0 z-[1000] hidden items-center justify-center p-4 modal-overlay">
+        <div class="modal-panel w-full max-w-2xl max-h-[86vh] flex flex-col overflow-hidden animate-modal-pop">
+            <div class="flex items-center gap-3 px-5 py-4 border-b border-white/60">
+                <div class="min-w-0">
+                    <div class="text-base font-bold text-ink">模型参数</div>
+                    <div id="modelParamsSub" class="text-[11px] text-dim mt-0.5"></div>
+                </div>
+                <button id="modelParamsCloseBtn" type="button" class="ml-auto p-1.5 rounded-lg hover:bg-white/60 transition-colors" aria-label="关闭模型参数">
+                    <svg class="w-4 h-4 text-dim" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+                </button>
+            </div>
+            <div id="modelParamsBody" class="flex-1 min-h-0 overflow-y-auto scroll-soft px-5 py-4"></div>
+            <div class="flex items-center justify-between gap-3 px-5 py-4 border-t border-white/60">
+                <button id="modelParamsResetBtn" type="button" class="btn-secondary text-sm">恢复跟随全局</button>
+                <button id="modelParamsDoneBtn" type="button" class="btn-primary text-sm">完成</button>
+            </div>
+        </div>
+    </div>
+
     <div id="announcementOverlay" class="fixed inset-0 hidden items-center justify-center p-4 modal-overlay">
         <div class="modal-panel guide-modal-panel animate-modal-pop">
             <div class="guide-modal-scroll scroll-soft">
@@ -1815,12 +2144,22 @@
         </div>
     </div>
 
-    <div id="conversationPromptOverlay" class="fixed inset-0 hidden items-center justify-center p-4 modal-overlay">
-        <div class="modal-panel guide-modal-panel animate-modal-pop">
-            <div class="guide-modal-scroll scroll-soft">
-                <div class="guide-eyebrow">仅对当前会话生效</div>
-                <h2 class="guide-title font-bold">当前会话设定</h2>
-                <p class="guide-field-hint mt-2">先选这段对话演谁，再按需补充世界观与人设。不会影响其他对话。</p>
+    <!-- 更新检查结果的应用级横幅：不依附设置页，用户在哪一屏都能看到；只读状态、不拦截点击。 -->
+    <div id="appUpdateBanner" class="app-update-banner" role="status" aria-live="polite"></div>
+
+    <aside id="conversationPromptCard" class="hidden" role="dialog" aria-modal="false" aria-label="当前会话设定">
+        <svg class="conversation-prompt-hang" aria-hidden="true"><path class="conversation-prompt-hang-shadow" d=""></path><path class="conversation-prompt-hang-line" d=""></path></svg>
+        <span class="conversation-prompt-hole" aria-hidden="true"></span>
+        <div class="conversation-prompt-drag">
+        <div class="conversation-prompt-shell">
+            <div class="conversation-prompt-head" title="拖动卡片">
+                <div class="conversation-prompt-head-copy">
+                    <b>当前会话设定</b>
+                    <i>只对这段对话生效 · 点上方模型按钮收起</i>
+                </div>
+            </div>
+            <div class="conversation-prompt-body scroll-soft">
+                <p class="guide-field-hint conversation-prompt-lead">先选这段对话演谁，再按需补充世界观与人设。不会影响其他对话。</p>
                 <div class="mt-4">
                     <label class="text-xs font-bold text-ink mb-1.5 block" for="conversationCardSelect">对话人设</label>
                     <select id="conversationCardSelect" class="modal-input text-sm w-full" aria-label="对话人设"></select>
@@ -1837,7 +2176,7 @@
                         <input id="conversationBotNameInput" type="text" maxlength="24" class="modal-input text-sm flex-1 min-w-0" placeholder="名字（留空跟随人设卡）" autocomplete="off">
                         <button id="conversationBotAvatarClear" type="button" class="btn-secondary text-xs flex-shrink-0">清除头像</button>
                     </div>
-                    <p class="guide-field-hint">只影响这段对话消息头上的头像与名字；名字留空、不选图片即跟随人设卡。</p>
+                    <p class="guide-field-hint">只影响这段对话消息头上的头像与名字；名字留空跟随人设卡，头像不选则使用默认头像。</p>
                 </div>
                 <input id="conversationBotAvatarInput" type="file" accept="image/*" class="hidden" aria-hidden="true">
                 <div class="conversation-prompt-grid mt-4">
@@ -1856,15 +2195,16 @@
                 </div>
                 <p id="conversationPromptError" class="guide-error hidden">两项内容合计不能超过 400 字。</p>
             </div>
-            <div class="px-6 py-4 border-t border-white/60 flex justify-end gap-2">
+            <div class="conversation-prompt-footer">
                 <button id="conversationPromptCancelBtn" type="button" class="btn-secondary text-sm">取消</button>
                 <button id="conversationPromptSaveBtn" type="button" class="btn-primary text-sm">保存设定</button>
             </div>
         </div>
-    </div>
+        </div>
+    </aside>
 
     <div id="agentRunBar" class="agent-run-bar hidden fixed items-center gap-2" role="status" aria-live="polite"
-         style="left:50%;transform:translateX(-50%);top:88px;z-index:100000;max-width:min(92vw,430px);
+         style="left:50%;transform:translateX(-50%);top:88px;z-index:100018;max-width:min(92vw,430px);
                 padding:7px 9px 7px 12px;border-radius:16px;background:rgba(28,25,42,.94);
                 backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
                 border:1px solid rgba(255,255,255,.16);box-shadow:0 8px 24px rgba(0,0,0,.3)">
@@ -1952,11 +2292,15 @@
 <script defer src="/js/core.js"></script>
     <script defer src="/js/core-native-mod.js"></script>
     <script defer src="/js/server-health.js"></script>
+    <!-- 会话到期检测排在所有会发 /api/* 的模块之前：各轮询点与保存路径经它的 watch() 上报，
+         晚加载会让首批请求漏检。 -->
+    <script defer src="/js/session-guard.js"></script>
     <script defer src="/js/agent-ops.js"></script>
     <script defer src="/js/agent-mod-tools.js"></script>
     <script defer src="/js/agent-tags.js"></script>
     <script defer src="/js/announcements.js"></script>
 <script defer src="/js/profile.js"></script>
+<script defer src="/js/bili-learning.js"></script>
 <script defer src="/js/memory.js"></script>
 <script defer src="/js/persistence.js"></script>
 <script defer src="/js/roleplay.js"></script>
@@ -1967,6 +2311,7 @@
 <script defer src="/js/agent-tasks.js"></script>
 <script defer src="/js/agent-result.js"></script>
 <script defer src="/js/agent-browser.js"></script>
+<script defer src="/js/agent-bili.js"></script>
 <script defer src="/js/agent-phone.js"></script>
 <script defer src="/js/agent-backend.js"></script>
 <script defer src="/js/agent-access.js"></script>
@@ -2000,6 +2345,7 @@
 <script defer src="/js/backup.js"></script>
 <script defer src="/js/mimo.js"></script>
 <script defer src="/js/auth.js"></script>
+<script defer src="/js/external-bridge.js"></script>
 <script defer src="/js/update-check.js"></script>
 <script defer src="/js/skills.js"></script>
 <script defer src="/js/drag.js"></script>

@@ -31,7 +31,8 @@ function loadDailyQuote() {
 
 function updateQuoteButtons() {
     const faved = state.favorites.some(f => f.type === 'quote' && f.quoteDate === getTodayKey());
-    elements.quoteFavBtn.className = `p-1 rounded-full hover:bg-white/60 transition-colors ${faved ? 'text-warn' : 'text-dim'}`;
+    elements.quoteFavBtn.className = `p-1 rounded-full hover:bg-white/60 transition-colors ${faved ? 'text-warn is-active' : 'text-dim'}`;
+    elements.quoteFavBtn.setAttribute('aria-pressed', faved ? 'true' : 'false');
 }
 
 function toggleQuoteFavorite() {

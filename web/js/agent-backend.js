@@ -232,7 +232,7 @@ function agentComputerUnavailableSkillText() {
     return '# 电脑操作：本设备没有这一侧（当前在安卓手机 App 里运行）\n'
         + '你现在运行在**手机**上，**没有**"电脑"这一侧的能力：\n'
         + '· 不能读写电脑上的文件、不能查看电脑目录（[操作:列出文件/查看文件/保存文件] 会被直接拒绝）；\n'
-        + '· 不能执行 PowerShell / cmd 命令（[操作:电脑命令] 会被直接拒绝）；\n'
+        + '· 不能执行电脑上的命令（[操作:电脑命令] 会被直接拒绝）；\n'
         + '· 也**不要**提桌面、文档、下载这类电脑路径。\n'
         // 这里不要把手机那四个文件标签逐个列出来 —— 手机操作没启用时 agentPhoneSkillText 是刻意「连标签名都不给」的，列出来就会自相矛盾。
         + '手机上的文件操作走的是另一套 [操作:手机…] 标签 —— '
@@ -251,8 +251,8 @@ function agentCommandSkillText() {
     const accessLabel = commandAccessLabel();
     // 提示词只留「索引 + 一句话用法」：标签与当前档位的确认规则 + 反幻觉一句。详细用法移到注册表里 pc_command 的说明书，由 agent_help 用到时才下发。
     return '# Agent 能力：电脑命令（当前权限：' + accessLabel + '）\n'
-        + '· [操作:电脑命令 <命令>] —— 在这台电脑上执行 PowerShell / cmd 命令并返回输出，'
-        + '例如 [操作:电脑命令 dir]、[操作:电脑命令 git status]\n'
+        + '· [操作:电脑命令 <命令>] —— 在这台电脑上执行 ' + commandShellLabel() + ' 命令并返回输出，'
+        + '例如 [操作:电脑命令 ' + (agentHostPlatform() === 'windows' ? 'dir' : 'ls') + ']、[操作:电脑命令 git status]\n'
         + commandConfirmPhrase() + '\n'
         + '⚠️ 只有真的输出了标签（或工具调用）才会执行，结果一律以系统回灌为准 —— '
         + '**绝不编造**"我已经执行了/命令输出是…"。输出较长时会被截断，需要看别的部分就换一条更精确的命令。';

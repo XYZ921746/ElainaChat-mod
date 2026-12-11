@@ -32,9 +32,14 @@ function toggleMemoryTierExpand(layerKey) {
 }
 
 function renderMemoryPage() {
+    elements.memoryPage.classList.toggle('is-bili-view', memoryView === 'bili');
     if (memoryView === 'diary') {
         ensureMemoryConvFilter();
         renderMemoryDiaryView();
+        return;
+    }
+    if (memoryView === 'bili') {
+        renderBiliLearningView();
         return;
     }
     ensureMemoryConvFilter();
@@ -209,20 +214,97 @@ function buildMemoryDiaryGroupHead(convId, title, count) {
     return head;
 }
 
-/** 页签切换：两个视图共用对话筛选状态与工具栏。 */
+function renderBiliLearningView() {
+    const items = typeof loadBiliLearnings === 'function' ? loadBiliLearnings() : [];
+    elements.memoryCount.textContent = items.length + ' 条 B 站学习';
+    const emptyText = elements.memoryEmpty.querySelector('p');
+    if (emptyText) emptyText.textContent = '还没有从 B 站学到东西。对伊蕾娜说「去 B 站学一下……」就会出现在这里。';
+    elements.memoryEmpty.classList.toggle('hidden', items.length > 0);
+    elements.memoryEmpty.querySelector('div').textContent = '🐟';
+    elements.memoryBody.innerHTML = '';
+    if (!items.length) return;
+
+    const list = document.createElement('div');
+    list.className = 'bili-learn-list';
+    items.forEach((item) => {
+        const card = document.createElement('article');
+        card.className = 'bili-learn-card';
+
+        const head = document.createElement('div');
+        head.className = 'bili-learn-head';
+        const title = document.createElement('h3');
+        title.className = 'bili-learn-title';
+        title.textContent = item.title;
+        head.appendChild(title);
+        const stamp = Date.parse(item.updatedAt || item.createdAt);
+        if (Number.isFinite(stamp)) {
+            const time = document.createElement('time');
+            time.className = 'bili-learn-time';
+            time.textContent = new Date(stamp).toLocaleDateString('zh-CN');
+            head.appendChild(time);
+        }
+        card.appendChild(head);
+
+        const summary = document.createElement('p');
+        summary.className = 'bili-learn-summary';
+        summary.textContent = item.summary;
+        card.appendChild(summary);
+
+        if (item.tags.length) {
+            const tags = document.createElement('div');
+            tags.className = 'bili-learn-tags';
+            item.tags.forEach((tag) => {
+                const chip = document.createElement('span');
+                chip.className = 'bili-learn-tag';
+                chip.textContent = tag;
+                tags.appendChild(chip);
+            });
+            card.appendChild(tags);
+        }
+
+        const foot = document.createElement('div');
+        foot.className = 'bili-learn-foot';
+        if (item.source) {
+            const link = document.createElement('a');
+            link.className = 'bili-learn-source';
+            link.href = item.source;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.textContent = '原视频';
+            foot.appendChild(link);
+        }
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'bili-learn-delete';
+        del.textContent = '删除';
+        del.addEventListener('click', async () => {
+            if (typeof showCustomConfirm === 'function') {
+                const ok = await showCustomConfirm('删除这条学习记录？', '网瘾鱼');
+                if (!ok) return;
+            }
+            if (typeof removeBiliLearning === 'function') removeBiliLearning(item.id);
+            renderBiliLearningView();
+        });
+        foot.appendChild(del);
+        card.appendChild(foot);
+        list.appendChild(card);
+    });
+    elements.memoryBody.appendChild(list);
+}
+
+/** 页签切换：分层 / 日记 / 网瘾鱼共用同一条页签栏，后两者不依赖对话筛选。 */
 function setMemoryView(view) {
     if (memoryView === view) return;
     memoryView = view;
-    const tiersBtn = document.getElementById('memoryViewTiers');
-    const diaryBtn = document.getElementById('memoryViewDiary');
-    if (tiersBtn) {
-        tiersBtn.classList.toggle('is-active', view === 'tiers');
-        tiersBtn.setAttribute('aria-selected', String(view === 'tiers'));
-    }
-    if (diaryBtn) {
-        diaryBtn.classList.toggle('is-active', view === 'diary');
-        diaryBtn.setAttribute('aria-selected', String(view === 'diary'));
-    }
+    [
+        ['tiers', document.getElementById('memoryViewTiers')],
+        ['diary', document.getElementById('memoryViewDiary')],
+        ['bili', document.getElementById('memoryViewBili')]
+    ].forEach(([key, btn]) => {
+        if (!btn) return;
+        btn.classList.toggle('is-active', view === key);
+        btn.setAttribute('aria-selected', String(view === key));
+    });
     renderMemoryPage();
 }
 
@@ -599,15 +681,18 @@ function saveMemoryTierSettings() {
 }
 
 function enterMemoryPage() {
+    if (typeof hideConversationPromptCard === 'function') hideConversationPromptCard();
     memoryTierExpanded.clear(); // 每次进记忆页回到默认收起：三层是索引视图，展开态不跨访问保留
     state.memoryPageMode = true;
     state.notesMode = false;
     state.diaryMode = false;
+    state.achievementsMode = false;
     elements.initialState.classList.add('hidden');
     elements.conversationHistory.classList.add('hidden');
     elements.inputBar.classList.add('hidden');
     elements.notesPage.classList.add('hidden');
     elements.diaryPage.classList.add('hidden');
+    elements.achievementsPage.classList.add('hidden');
     elements.floatingMic.classList.add('hidden');
     elements.memoryPage.classList.remove('hidden');
     elements.currentConversationTitle.textContent = '记忆';

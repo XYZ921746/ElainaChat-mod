@@ -260,47 +260,18 @@
         }));
     }
 
-    let overlay = null;
-
-    // 界面由 JS 建：只在打开成就页时需要，卡片数量也由 DEFS 决定。
-    // id 必须用 el.id 赋值 —— check-dom-refs 靠赋值识别动态创建的 id，只写 innerHTML 会被误报悬空引用。
-    // 页头沿用 page-secondary-* 类名，才能吃到 css/pages-luxe.css 的次级页排版。
-    function build() {
-        if (overlay) return;
-        overlay = document.createElement('div');
-        overlay.id = 'achievementsOverlay';
-        overlay.className = 'fixed inset-0 z-50 hidden items-center justify-center p-4 modal-overlay';
-        overlay.innerHTML =
-            '<div class="modal-panel w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden animate-modal-pop">'
-              + '<div class="page-secondary-header flex-shrink-0">'
-                + '<div class="page-secondary-copy">'
-                  + '<div class="page-secondary-title">成就</div>'
-                  + '<div class="page-secondary-subtitle">旅途留下的证明，事件成就会停在解锁的那一天</div>'
-                + '</div>'
-                + '<span id="achCount" class="ach-count"></span>'
-                + '<button id="achCloseBtn" class="page-secondary-back" type="button" aria-label="返回">'
-                  + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7"/></svg>'
-                  + '<span>返回</span>'
-                + '</button>'
-              + '</div>'
-              + '<div id="achList" class="flex-1 overflow-y-auto scroll-soft px-6 py-4 space-y-3"></div>'
-            + '</div>';
-        document.body.appendChild(overlay);
-
-        // 统一走公开接口：路由层包的是 ElainaAchievements.close，闭包里的 close 会绕过地址同步。
-        function closeFromUi() {
-            if (window.ElainaAchievements && typeof window.ElainaAchievements.close === 'function') window.ElainaAchievements.close();
-            else close();
-        }
-        overlay.querySelector('#achCloseBtn').addEventListener('click', closeFromUi);
-        overlay.addEventListener('click', (e) => { if (e.target === overlay) closeFromUi(); });
-    }
+    // 成就与语笺 / 日记 / 记忆同级：在主区页面里显示，页头沿用 page-secondary-* 类名。
+    function pageEl() { return document.getElementById('achievementsPage'); }
 
     function render() {
-        const box = overlay.querySelector('#achList');
+        const page = pageEl();
+        if (!page) return;
+        const box = page.querySelector('#achList');
+        const count = page.querySelector('#achCount');
+        if (!box || !count) return;
         const items = list();
         const got = items.filter((i) => i.unlocked).length;
-        overlay.querySelector('#achCount').textContent = got + ' / ' + items.length;
+        count.textContent = got + ' / ' + items.length;
 
         // 已解锁排前面、未解锁排后面；同组内保持定义顺序（sort 稳定）
         const ordered = items.slice().sort((a, b) => (b.unlocked ? 1 : 0) - (a.unlocked ? 1 : 0));
@@ -322,30 +293,65 @@
         }).join('');
     }
 
-    function open() {
-        build();
+    function enterAchievementsPage() {
+        const page = pageEl();
+        if (!page) return;
+        if (typeof hideConversationPromptCard === 'function') hideConversationPromptCard();
+        state.achievementsMode = true;
+        state.notesMode = false;
+        state.diaryMode = false;
+        state.memoryPageMode = false;
+        elements.initialState.classList.add('hidden');
+        elements.conversationHistory.classList.add('hidden');
+        elements.inputBar.classList.add('hidden');
+        elements.floatingMic.classList.add('hidden');
+        elements.notesPage.classList.add('hidden');
+        elements.diaryPage.classList.add('hidden');
+        elements.memoryPage.classList.add('hidden');
+        page.classList.remove('hidden');
         // 打开时重算一次进度成就 —— 用户可能是刚聊完/刚写完日记就点进来的
         evaluate();
         render();
-        openOverlayPanel(overlay);
-        // 成就页是"看内容"的整页：宽屏把对话面板收起来，页面拿整幅宽度。
-        // 浮层打开时才建，watchSidePanel 启动时观察不到它，所以这里显式同步。
-        try { if (typeof syncSidePanelForView === 'function') syncSidePanelForView(); } catch (e) { /* 忽略 */ }
-        try { if (typeof setRailActive === 'function') setRailActive('categories'); }
+        elements.currentConversationTitle.textContent = '成就';
+        try { if (typeof setRailActive === 'function') setRailActive('achievements'); }
         catch (e) { /* 忽略 */ }
     }
 
-    function close() {
-        if (!overlay) return;
-        closeOverlayPanel(overlay, function () {
-            try { if (typeof syncSidePanelForView === 'function') syncSidePanelForView(); } catch (e) { /* 忽略 */ }
-            try { if (typeof syncRailActive === 'function') syncRailActive(); }
-            catch (e) { /* 忽略 */ }
-        });
+    function exitAchievementsPage() {
+        const page = pageEl();
+        // 关闭接口会被其它页面的统一清理逻辑无条件调用；不在成就页时必须空转，
+        // 否则会把语笺 / 日记 / 记忆切回对话。
+        if (!state.achievementsMode && (!page || page.classList.contains('hidden'))) return;
+        state.achievementsMode = false;
+        if (page) page.classList.add('hidden');
+        const conv = state.conversations.find((c) => c.id === state.currentConversationId);
+        if (conv) {
+            updateCurrentConversationTitle();
+            elements.conversationHistory.classList.remove('hidden');
+            elements.inputBar.classList.remove('hidden');
+        } else {
+            showInitialState();
+        }
+        syncRailActive();
     }
 
+    // 统一走公开接口：路由层包的是 ElainaAchievements.close，闭包里的 exit 会绕过地址同步。
+    function closeFromUi() {
+        if (window.ElainaAchievements && typeof window.ElainaAchievements.close === 'function') {
+            window.ElainaAchievements.close();
+        } else {
+            exitAchievementsPage();
+        }
+    }
+    const exitBtn = document.getElementById('exitAchievementsBtn');
+    if (exitBtn) exitBtn.addEventListener('click', closeFromUi);
+
+    const open = enterAchievementsPage;
+    const close = exitAchievementsPage;
+
     function isOpen() {
-        return Boolean(overlay && !overlay.classList.contains('hidden'));
+        const page = pageEl();
+        return Boolean(page && !page.classList.contains('hidden'));
     }
 
     load();

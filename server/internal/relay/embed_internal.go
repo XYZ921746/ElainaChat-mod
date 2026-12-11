@@ -44,9 +44,7 @@ func (h *Handler) Embed(ctx context.Context, req EmbedRequest) (EmbedResult, err
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	model := strings.TrimSpace(req.Model)
-	if key == "" {
-		return EmbedResult{}, errMissingKey
-	}
+	// 空 Key 合法：本地 Ollama 等不校验凭据，由上游按 401 判定。
 	if baseURL == "" {
 		return EmbedResult{}, errMissingBaseURL
 	}
@@ -65,7 +63,7 @@ func (h *Handler) Embed(ctx context.Context, req EmbedRequest) (EmbedResult, err
 		return EmbedResult{}, &embedError{message: message}
 	}
 	body := mustJSONBytes(map[string]any{"model": model, "input": req.Input})
-	headers := map[string]string{"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+	headers := bearerJSONHeaders(key)
 	reqCtx, cancel := context.WithTimeout(ctx, embedInternalTimeout)
 	defer cancel()
 	resp, _, err := h.do(reqCtx, target, http.MethodPost, headers, body, embedInternalTimeout, allowInternal, false)
@@ -104,7 +102,6 @@ func (e *embedError) Error() string { return e.message }
 
 var (
 	errKeyUnresolved   = &embedError{message: "API Key 还没同步到服务端"}
-	errMissingKey      = &embedError{message: "缺少嵌入服务的 API Key"}
 	errMissingBaseURL  = &embedError{message: "缺少嵌入服务的接口地址"}
 	errMissingModel    = &embedError{message: "缺少嵌入服务的模型名"}
 	errMissingInput    = &embedError{message: "缺少嵌入输入"}

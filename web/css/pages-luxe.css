@@ -4,13 +4,14 @@
 
 html.rd #notesPage,
 html.rd #diaryPage,
-html.rd #memoryPage {
+html.rd #memoryPage,
+html.rd #achievementsPage {
     background: transparent !important;
 }
 
 html.rd #notesPage .page-secondary-header,
 html.rd #diaryPage .page-secondary-header,
-html.rd #achievementsOverlay .page-secondary-header,
+html.rd #achievementsPage .page-secondary-header,
 html.rd #memoryPage .page-secondary-header {
     padding: 36px 40px 20px !important;
     align-items: flex-end;
@@ -18,7 +19,7 @@ html.rd #memoryPage .page-secondary-header {
 
 html.rd #notesPage .page-secondary-copy,
 html.rd #diaryPage .page-secondary-copy,
-html.rd #achievementsOverlay .page-secondary-copy,
+html.rd #achievementsPage .page-secondary-copy,
 html.rd #memoryPage .page-secondary-copy {
     position: relative;
     padding-left: 18px;
@@ -26,7 +27,7 @@ html.rd #memoryPage .page-secondary-copy {
 
 html.rd #notesPage .page-secondary-copy::before,
 html.rd #diaryPage .page-secondary-copy::before,
-html.rd #achievementsOverlay .page-secondary-copy::before,
+html.rd #achievementsPage .page-secondary-copy::before,
 html.rd #memoryPage .page-secondary-copy::before {
     content: "";
     position: absolute;
@@ -40,7 +41,7 @@ html.rd #memoryPage .page-secondary-copy::before {
 
 html.rd #notesPage .page-secondary-title,
 html.rd #diaryPage .page-secondary-title,
-html.rd #achievementsOverlay .page-secondary-title,
+html.rd #achievementsPage .page-secondary-title,
 html.rd #memoryPage .page-secondary-title {
     font-size: 31px !important;
     font-weight: 600 !important;
@@ -50,7 +51,7 @@ html.rd #memoryPage .page-secondary-title {
 
 html.rd #notesPage .page-secondary-title::before,
 html.rd #diaryPage .page-secondary-title::before,
-html.rd #achievementsOverlay .page-secondary-title::before,
+html.rd #achievementsPage .page-secondary-title::before,
 html.rd #memoryPage .page-secondary-title::before {
     display: block;
     margin-bottom: 5px;
@@ -63,12 +64,12 @@ html.rd #memoryPage .page-secondary-title::before {
 
 html.rd #notesPage .page-secondary-title::before { content: "KEEPSAKES"; }
 html.rd #diaryPage .page-secondary-title::before { content: "TRAVEL JOURNAL"; }
-html.rd #achievementsOverlay .page-secondary-title::before { content: "MILESTONES"; }
+html.rd #achievementsPage .page-secondary-title::before { content: "MILESTONES"; }
 html.rd #memoryPage .page-secondary-title::before { content: "MEMORY"; }
 
 html.rd #notesPage .page-secondary-subtitle,
 html.rd #diaryPage .page-secondary-subtitle,
-html.rd #achievementsOverlay .page-secondary-subtitle,
+html.rd #achievementsPage .page-secondary-subtitle,
 html.rd #memoryPage .page-secondary-subtitle {
     margin-top: 5px !important;
     color: var(--rd-text-3) !important;
@@ -77,7 +78,7 @@ html.rd #memoryPage .page-secondary-subtitle {
 
 html.rd #notesPage .page-secondary-back,
 html.rd #diaryPage .page-secondary-back,
-html.rd #achievementsOverlay .page-secondary-back,
+html.rd #achievementsPage .page-secondary-back,
 html.rd #memoryPage .page-secondary-back {
     height: 34px;
     padding: 0 13px;
@@ -90,7 +91,7 @@ html.rd #memoryPage .page-secondary-back {
 
 html.rd #notesPage .page-secondary-back:hover,
 html.rd #diaryPage .page-secondary-back:hover,
-html.rd #achievementsOverlay .page-secondary-back:hover,
+html.rd #achievementsPage .page-secondary-back:hover,
 html.rd #memoryPage .page-secondary-back:hover {
     border-color: var(--rd-accent-border) !important;
     color: var(--rd-accent) !important;
@@ -424,34 +425,9 @@ html.rd .memory-item-text {
     word-break: break-word;
 }
 
-/* 成就：整页（页头走上面的公共结构） */
+/* 成就：主区整页（页头走上面的公共结构） */
 
-html.rd #achievementsOverlay {
-    inset: var(--rd-header-h) 0 0 var(--rd-sidebar-w) !important;
-    width: auto !important;
-    height: auto !important;
-    background: var(--rd-bg) !important;
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    align-items: stretch !important;
-    justify-content: stretch !important;
-    padding: 0 !important;
-}
-
-html.rd #achievementsOverlay .modal-panel {
-    width: 100% !important;
-    max-width: none !important;
-    height: 100% !important;
-    max-height: none !important;
-    border: 0 !important;
-    border-radius: 0 !important;
-    box-shadow: none !important;
-    background: var(--rd-bg) !important;
-    display: flex;
-    flex-direction: column;
-}
-
-html.rd #achievementsOverlay .ach-count {
+html.rd #achievementsPage .ach-count {
     margin-left: auto;
     flex: none;
 }
@@ -835,8 +811,8 @@ html.rd body.rd-page-overlay-open #mainContent > header {
 }
 
 html.rd #settingsOverlay {
-    /* 原型里设置是主区页面：让出外壳顶栏，别盖住汉堡、标题和右侧按钮。 */
-    inset: var(--rd-header-h) 0 0 var(--rd-sidebar-w) !important;
+    /* 设置是主区普通页：高度与左右边界都由 #mainContent 的 flex 列决定，不再按视口定位。 */
+    inset: auto !important;
     width: auto !important;
     height: auto !important;
     padding: 0 !important;
@@ -999,6 +975,7 @@ html.rd .settings-tab-btn[data-settings-tab="tab-capability"] { order: 4; }
 html.rd .settings-tab-btn[data-settings-tab="tab-advanced"] { order: 5; }
 html.rd .settings-tab-btn[data-settings-tab="tab-mods"] { order: 6; }
 html.rd .settings-tab-btn[data-settings-tab="tab-log"] { order: 7; }
+html.rd .settings-tab-btn[data-settings-tab="tab-about"] { order: 8; }
 /* 「扩展」被包进了 #settingsExtNav 分组，上面那条 order 只作用于按钮本身，分组容器必须显式继承"扩展"的位置（6）。 */
 html.rd #settingsExtNav { order: 6; }
 html.rd #settingsExtNav .settings-tab-btn[data-settings-tab="tab-mods"] { order: 0; }
@@ -1202,10 +1179,75 @@ html.rd[data-texture="off"] body::after { display: none !important; }
 
 html.rd[data-texture="off"] #mainContent { background-image: none !important; }
 
-html.rd[data-bubble="compact"] .bubble-ai,
-html.rd[data-bubble="compact"] .bubble-user {
-    border-radius: 4px !important;
-    padding: 6px 10px !important;
+/* 「圆润 / 紧凑」是全局的圆角偏好：消息气泡、输入条、输入框、下拉在用户眼里是同一种“框”，
+   只改消息气泡会让同一屏出现两种形状。两种形状共用同一套尺寸与内边距，只切换下面这组
+   圆角变量，避免重排。 */
+html.rd[data-bubble="round"] {
+    --rd-shape-bubble: var(--rd-radius-lg);
+    --rd-shape-input: var(--rd-radius-md);
+    --rd-shape-composer: var(--rd-radius-lg);
+    --rd-shape-popover: var(--rd-radius-md);
+}
+
+html.rd[data-bubble="compact"] {
+    --rd-shape-bubble: 4px;
+    --rd-shape-input: 4px;
+    --rd-shape-composer: 4px;
+    --rd-shape-popover: 4px;
+}
+
+/* 送话方那一角保持 4px 的方向感，只放大其余三角。 */
+html.rd[data-bubble] .bubble-ai {
+    border-radius: 4px var(--rd-shape-bubble, var(--rd-radius-lg)) var(--rd-shape-bubble, var(--rd-radius-lg)) var(--rd-shape-bubble, var(--rd-radius-lg)) !important;
+}
+html.rd[data-bubble] .bubble-user {
+    border-radius: var(--rd-shape-bubble, var(--rd-radius-lg)) 4px var(--rd-shape-bubble, var(--rd-radius-lg)) var(--rd-shape-bubble, var(--rd-radius-lg)) !important;
+}
+
+html.rd[data-bubble] .conversation-composer,
+html.rd[data-bubble] .initial-composer-shell {
+    border-radius: var(--rd-shape-composer, var(--rd-radius-lg)) !important;
+}
+
+html.rd[data-bubble] .composer-more-menu {
+    border-radius: var(--rd-shape-popover, var(--rd-radius-md)) !important;
+}
+
+html.rd[data-bubble] .modal-input,
+html.rd[data-bubble] .modal-textarea,
+html.rd[data-bubble] select.market-platform-select {
+    border-radius: var(--rd-shape-input, var(--rd-radius-md)) !important;
+}
+
+html.rd[data-bubble] #notesSearch,
+html.rd[data-bubble] #settingsOverlay .mo-picker-btn,
+html.rd[data-bubble] #settingsOverlay .mo-picker-menu,
+html.rd[data-bubble] #settingsOverlay #settingsContent :is(
+    input[type="text"], input[type="url"], input[type="password"], input[type="number"],
+    input[type="search"], input[type="email"], textarea, select, .modal-input, .modal-textarea
+),
+html.rd[data-bubble] #settingsPanel select,
+html.rd[data-bubble] #settingsPanel input[type="text"],
+html.rd[data-bubble] #settingsPanel input[type="url"],
+html.rd[data-bubble] #settingsPanel input[type="password"],
+html.rd[data-bubble] #settingsPanel input[type="number"],
+html.rd[data-bubble] #settingsPanel input[type="search"],
+html.rd[data-bubble] #settingsPanel input[type="email"],
+html.rd[data-bubble] #settingsPanel textarea,
+html.rd[data-bubble] #settingsOverlay #tab-log .log-select,
+html.rd[data-bubble] #settingsOverlay #tab-log .log-search,
+html.rd[data-bubble] #conversationPromptCard input.modal-input,
+html.rd[data-bubble] #conversationPromptCard select.modal-input,
+html.rd[data-bubble] #conversationPromptCard textarea.modal-input {
+    border-radius: var(--rd-shape-input, var(--rd-radius-md)) !important;
+}
+
+/* 自绘下拉面板贴着 select 的下/上沿，贴边侧保持直角，外侧跟随当前形状。 */
+html.rd[data-bubble] .cselect-panel {
+    border-radius: 0 0 var(--rd-shape-input, var(--rd-radius-md)) var(--rd-shape-input, var(--rd-radius-md)) !important;
+}
+html.rd[data-bubble] .cselect-panel--up {
+    border-radius: var(--rd-shape-input, var(--rd-radius-md)) var(--rd-shape-input, var(--rd-radius-md)) 0 0 !important;
 }
 
 /* 设置：卡片与表单 */
@@ -1610,7 +1652,6 @@ html.rd #marketList > * { margin-top: 0 !important; }
 @media (max-width: 980px) {
     /* redesign 全屏布局盖掉了为刘海屏预留的 safe-area 内边距，这里补回（普通设备 env() 为 0）。 */
     html.rd #settingsOverlay,
-    html.rd #achievementsOverlay,
     html.rd #marketOverlay {
         padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left) !important;
     }
@@ -1626,20 +1667,20 @@ html.rd #marketList > * { margin-top: 0 !important; }
 
     html.rd #notesPage .page-secondary-header,
     html.rd #diaryPage .page-secondary-header,
-    html.rd #achievementsOverlay .page-secondary-header,
+    html.rd #achievementsPage .page-secondary-header,
     html.rd #memoryPage .page-secondary-header {
         padding: 22px 16px 14px !important;
     }
 
     html.rd #notesPage .page-secondary-title,
     html.rd #diaryPage .page-secondary-title,
-    html.rd #achievementsOverlay .page-secondary-title,
+    html.rd #achievementsPage .page-secondary-title,
     html.rd #memoryPage .page-secondary-title { font-size: 25px !important; }
 
     /* 补回手机端顶栏「返回」的 38px 圆图标形态（redesign 层选择器优先级更高，会把文字重新显示出来并竖排换行）。 */
     html.rd #notesPage .page-secondary-back,
     html.rd #diaryPage .page-secondary-back,
-    html.rd #achievementsOverlay .page-secondary-back,
+    html.rd #achievementsPage .page-secondary-back,
     html.rd #memoryPage .page-secondary-back {
         width: 34px;
         min-width: 34px;
@@ -1651,15 +1692,15 @@ html.rd #marketList > * { margin-top: 0 !important; }
 
     html.rd #notesPage .page-secondary-back span,
     html.rd #diaryPage .page-secondary-back span,
-    html.rd #achievementsOverlay .page-secondary-back span,
+    html.rd #achievementsPage .page-secondary-back span,
     html.rd #memoryPage .page-secondary-back span { display: none; }
 
     html.rd #notesPage .page-secondary-back svg,
     html.rd #diaryPage .page-secondary-back svg,
-    html.rd #achievementsOverlay .page-secondary-back svg,
+    html.rd #achievementsPage .page-secondary-back svg,
     html.rd #memoryPage .page-secondary-back svg { width: 16px; height: 16px; }
 
-    html.rd #achievementsOverlay .ach-count { margin-left: 0; }
+    html.rd #achievementsPage .ach-count { margin-left: 0; }
 
     html.rd #notesPage > .flex-1 {
         padding: 16px calc(16px + var(--safe-right)) calc(30px + var(--safe-bottom)) calc(16px + var(--safe-left)) !important;
@@ -1720,8 +1761,6 @@ html.rd #marketList > * { margin-top: 0 !important; }
     html.rd #settingsTopBar::before,
     html.rd .rd-settings-title { display: none !important; }
 
-    html.rd #settingsOverlay,
-    html.rd #achievementsOverlay,
     html.rd #marketOverlay {
         inset: var(--rd-header-h) 0 0 0 !important;
         width: 100% !important;
@@ -1731,7 +1770,6 @@ html.rd #marketList > * { margin-top: 0 !important; }
     html.rd #sidebar { z-index: 100005 !important; }
     html.rd #sidebarOverlay { z-index: 100004 !important; }
 
-    html.rd #achievementsOverlay .modal-panel,
     html.rd #marketOverlay .modal-panel {
         width: 100% !important;
     }
@@ -2642,3 +2680,75 @@ html.rd .memory-view-tabs .mm-seg-thumb {
 @media (prefers-reduced-motion: reduce) {
     html.rd .memory-view-tabs .mm-seg-thumb { transition-duration: .01ms !important; }
 }
+
+/* 网瘾鱼：B 站学习记录卡片（记忆页第三个视图）。 */
+html.rd .bili-learn-list {
+    max-width: clamp(1120px, 92%, 1520px);
+    margin: 0 auto;
+    padding: 26px 40px 50px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 14px;
+    align-content: start;
+}
+html.rd .bili-learn-card {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 16px 18px;
+    border: 1px solid var(--rd-border);
+    border-radius: 16px;
+    background: var(--rd-surface);
+    box-shadow: var(--rd-shadow-1);
+}
+html.rd .bili-learn-head { display: flex; align-items: flex-start; gap: 10px; }
+html.rd .bili-learn-title {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+    color: var(--rd-text);
+    font-family: var(--rd-font-display);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.45;
+}
+html.rd .bili-learn-time { flex: none; color: var(--rd-text-3); font-size: 10.5px; }
+html.rd .bili-learn-summary {
+    margin: 0;
+    color: var(--rd-text-2);
+    font-size: 12.5px;
+    line-height: 1.7;
+}
+html.rd .bili-learn-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+html.rd .bili-learn-tag {
+    padding: 2px 8px;
+    border: 1px solid var(--rd-border);
+    border-radius: 999px;
+    background: var(--rd-surface-2);
+    color: var(--rd-text-3);
+    font-size: 10px;
+}
+html.rd .bili-learn-foot { display: flex; align-items: center; gap: 10px; margin-top: auto; }
+html.rd .bili-learn-source { color: var(--rd-accent); font-size: 11px; text-decoration: none; }
+html.rd .bili-learn-source:hover { text-decoration: underline; }
+html.rd .bili-learn-delete {
+    margin-left: auto;
+    padding: 2px 8px;
+    border: 1px solid var(--rd-border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--rd-text-3);
+    font-size: 10.5px;
+    cursor: pointer;
+}
+html.rd .bili-learn-delete:hover { border-color: var(--rd-danger-border, var(--rd-border)); color: var(--rd-danger, var(--rd-text)); }
+@media (max-width: 980px) {
+    html.rd .bili-learn-list {
+        padding: 14px calc(16px + var(--safe-right)) calc(30px + var(--safe-bottom)) calc(16px + var(--safe-left));
+        grid-template-columns: 1fr;
+    }
+}
+
+/* 网瘾鱼视图没有对话归属：隐藏对话筛选与分层设置，只保留数量。 */
+html.rd #memoryPage.is-bili-view .conv-filter-btn,
+html.rd #memoryPage.is-bili-view .memory-tier-settings-btn { display: none !important; }

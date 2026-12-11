@@ -1,4 +1,5 @@
-// Package wsx 是最小 WebSocket 客户端（RFC 6455），只为连 Chrome DevTools Protocol。
+// Package wsx 是最小 WebSocket 客户端（RFC 6455），供 Chrome DevTools Protocol 与外部
+// 聊天平台的出站连接使用。
 // 范围够用即止：客户端帧必须掩码、只发文本帧；服务端帧不掩码，处理分片、ping/pong、
 // close；不做压缩与子协议协商。掩码算错的表现是「连上但立刻断开」，光看日志看不出
 // 是这里错了，所以帧编解码单独成函数，便于不启浏览器也能断言。
@@ -8,6 +9,7 @@ import (
 	"bufio"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -46,6 +48,12 @@ type Conn struct {
 
 // Dial 完成 HTTP Upgrade 握手。timeout 只覆盖建连与握手，之后的消息按调用方自己的超时处理。
 func Dial(rawURL string, timeout time.Duration) (*Conn, error) {
+	return DialWithHeaders(rawURL, timeout, nil)
+}
+
+// DialWithHeaders 与 Dial 相同，额外在握手请求里带上给定头（如 Authorization）。
+// 头名与值由调用方决定，本函数只做拼接，不做校验。
+func DialWithHeaders(rawURL string, timeout time.Duration, headers map[string]string) (*Conn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -53,9 +61,10 @@ func Dial(rawURL string, timeout time.Duration) (*Conn, error) {
 	if u.Scheme != "ws" && u.Scheme != "wss" {
 		return nil, errors.New("只支持 ws/wss 地址")
 	}
+	secure := u.Scheme == "wss"
 	host := u.Host
 	if u.Port() == "" {
-		if u.Scheme == "wss" {
+		if secure {
 			host = net.JoinHostPort(u.Hostname(), "443")
 		} else {
 			host = net.JoinHostPort(u.Hostname(), "80")
@@ -66,6 +75,15 @@ func Dial(rawURL string, timeout time.Duration) (*Conn, error) {
 	conn, err := dialer.Dial("tcp", host)
 	if err != nil {
 		return nil, err
+	}
+	if secure {
+		// 服务端证书按主机名校验：wss 地址填的是哪个域名就用哪个域名验证。
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: u.Hostname()})
+		if err := tlsConn.Handshake(); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		conn = tlsConn
 	}
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
@@ -79,12 +97,20 @@ func Dial(rawURL string, timeout time.Duration) (*Conn, error) {
 	if path == "" {
 		path = "/"
 	}
+	var extra strings.Builder
+	for name, value := range headers {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		extra.WriteString(name + ": " + value + "\r\n")
+	}
 	request := "GET " + path + " HTTP/1.1\r\n" +
 		"Host: " + u.Host + "\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: " + key + "\r\n" +
-		"Sec-WebSocket-Version: 13\r\n\r\n"
+		"Sec-WebSocket-Version: 13\r\n" +
+		extra.String() + "\r\n"
 	if _, err := io.WriteString(conn, request); err != nil {
 		_ = conn.Close()
 		return nil, err

@@ -109,6 +109,12 @@ async function throwProviderResponseError(result, fallbackMessage) {
     const payload = result?.payload;
     const rawText = String(result?.rawText || '');
     let message = String(extractProviderErrorMessage(payload) || fallbackMessage).trim();
+    // 本机会话过期：码必须由这里给，否则 inferApiErrorCode 会按 401 判成 APP_KEY_INVALID，
+    // 把「该重新登录」说成「API Key 无效」。session-guard 负责在用户空闲时送去登录页。
+    if (Number(result?.status || 0) === 401 && payload && payload.needLogin === true) {
+        if (window.ElainaSession) window.ElainaSession.notify();
+        throw new ClientApiError('LOCAL_SERVER_UNAUTHORIZED', '访问密码的登录状态已过期，需要重新登录', { status: 401 });
+    }
     // 429 = 上游限流（不是请求写错）：补一句可执行提示，但不加重试 —— 无退避的自动重试只会撞得更狠。
     if (Number(result?.status || 0) === 429 && !/稍后|重试|频率|限流/.test(message)) {
         message += '（上游限流：请等 1～2 分钟再试；若同一个 Key 同时在跑语音识别和语音输出，两者共享同一份调用配额）';
@@ -150,11 +156,34 @@ async function providerProxyRequest(kind, body, timeoutMs, asBytes) {
 function providerKeyPayload(keyRef, inlineKey, forceInline = false) {
     // APK 的 Keystore 在启动后已同步到服务端（/api/secrets），所以两端都只发 keyRef。
     // 只有「还没落盘的草稿 Key」（设置页测试按钮）需要 inline —— 服务端查不到时回 409，本地再带 key 重试一次。
+    const ref = String(keyRef || '');
+    const inline = String(inlineKey || '');
+    // 存在表明确说这把 Key 不存在、页面也没有草稿 Key 时，不要把 keyRef 发出去：
+    // 本地网关（Ollama / LM Studio / 自建中转）可以完全不要 Key，发 keyRef 只会换来 409；
+    // 真需要鉴权的公网服务会收到空 Key，由服务端回 APP_KEY_MISSING。
+    const keyless = typeof secretKeylessMode !== 'undefined' && secretKeylessMode;
+    const sendRef = (keyless && !forceInline && !inline && ref && !secretRefHasConfiguredKey(ref)) ? '' : ref;
     return {
-        keyRef: String(keyRef || ''),
-        key: forceInline ? String(inlineKey || '') : '',
-        inlineKey: String(inlineKey || '')
+        keyRef: sendRef,
+        key: forceInline ? inline : '',
+        inlineKey: inline
     };
+}
+
+/** ref 在存在表里是否已有凭据；未知（读取失败）按“有”处理，别让页面替服务端做否定判断。 */
+function secretRefHasConfiguredKey(ref) {
+    const text = String(ref || '');
+    if (text.startsWith('provider:')) {
+        return (typeof providerSecretConfigured === 'function')
+            ? providerSecretConfigured(text.slice('provider:'.length))
+            : true;
+    }
+    if (text.startsWith('setting:')) {
+        return (typeof settingSecretConfigured === 'function')
+            ? settingSecretConfigured(text.slice('setting:'.length))
+            : true;
+    }
+    return true;
 }
 
 async function providerProxyOnce(kind, body, timeoutMs, asBytes) {
@@ -279,6 +308,12 @@ async function postProviderChat(body, timeoutMs, onDelta, signal) {
         if (!response.ok || !/text\/event-stream/i.test(contentType)) {
             let payload = null;
             try { payload = await response.json(); } catch (e) { payload = null; }
+            // 本机会话过期也是 401，但它不是服务商的 Key 问题：交给 session-guard 判定，
+            // 否则会被 inferApiErrorCode 误报成「API Key 无效」。
+            if (response.status === 401 && payload && payload.needLogin === true) {
+                if (window.ElainaSession) window.ElainaSession.notify();
+                return { ok: false, status: 401, rawText: JSON.stringify(payload), payload };
+            }
             if (payload && payload.keyUnresolved === true) {
                 const retryKey = String(body && body.inlineKey || '').trim();
                 if (retryKey) {

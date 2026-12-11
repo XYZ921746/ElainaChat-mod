@@ -228,6 +228,9 @@ func main() {
 		os.Exit(1)
 	}
 	server.SetPort(port)
+	// 外部接口：按已保存的配置决定是否自动连接（未启用时什么也不做）。
+	// 放在端口就绪之后：连接失败时的日志里带得上"服务已就绪"的上下文，排查更直观。
+	server.StartExternal()
 	if cfg.PortFile != "" {
 		if writeErr := writePortFileAtomic(cfg.PortFile, port); writeErr != nil {
 			log.Warnf("Core", "写入端口文件失败（Java 侧将拿不到端口）：%v", writeErr)

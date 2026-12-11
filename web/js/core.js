@@ -83,6 +83,9 @@ function getNativeByokHttpPlugin() {
 // 桌面/文档/下载 的真实位置由同源 Go 服务端从注册表读出：用户可能移动过，AI 按惯例猜会失败。
 let agentRootsProbe = null;
 let agentRootsCache = null;
+// 服务端自报的宿主平台（windows / linux / darwin …）：命令说明书要按它选 shell 提示，
+// 在 Linux 上仍按 PowerShell 教模型写命令，每条都会失败。
+let agentPlatformCache = '';
 function detectAgentRoots() {
     if (agentRootsProbe) return agentRootsProbe;
     agentRootsProbe = (async () => {
@@ -93,6 +96,7 @@ function detectAgentRoots() {
             const response = await fetchWithTimeout('/api/agent/roots?access=' + encodeURIComponent(access), { method: 'GET' }, 6000);
             if (!response.ok) return null;
             const info = await response.json();
+            if (info && typeof info.platform === 'string') agentPlatformCache = info.platform;
             return info && info.ok && Array.isArray(info.roots) ? info.roots : null;
         } catch {
             return null;
@@ -106,12 +110,32 @@ function detectAgentRoots() {
     return agentRootsProbe;
 }
 
+/** 宿主平台（小写）；还不知道时返回空串，调用方按「不写平台专属提示」处理。 */
+function agentHostPlatform() {
+    // typeof 守卫：检查脚本只抽取顶层函数进沙箱，平台缓存那个变量不在里面。
+    return typeof agentPlatformCache === 'undefined' ? '' : String(agentPlatformCache || '').toLowerCase();
+}
+
+/** 用户可见文案里该怎么称呼本机 shell：平台未探明时用中性说法，避免在 Linux 上指着 PowerShell。 */
+function commandShellLabel() {
+    const platform = agentHostPlatform();
+    if (platform === 'windows') return 'PowerShell / cmd';
+    if (platform === 'darwin') return 'sh / zsh';
+    if (platform) return 'sh';
+    return '本机 shell';
+}
+
 // 同步取真实位置拼提示：提示词构造函数是同步的，只能读缓存；off 档电脑操作整体关闭，真实路径也不注入。
 function agentRootsText() {
     if (typeof agentAccessDisabled === 'function' && agentAccessDisabled()) return '';
     const roots = Array.isArray(agentRootsCache) ? agentRootsCache.filter(r => r && r.path) : [];
     if (!roots.length) return '';
-    return '\n# 这台电脑的真实位置（用户可能把桌面/文档移动过，**不要**按惯例猜 C:\\Users\\<用户名>\\Desktop）\n'
+    const platform = agentHostPlatform();
+    // 反例按平台给：Linux 上写「不要猜 C:\Users\…」没有意义，反而让模型以为路径该带盘符。
+    const wrongGuess = platform === 'windows'
+        ? '**不要**按惯例猜 C:\\Users\\<用户名>\\Desktop）'
+        : '**不要**按惯例猜 $HOME/Desktop）';
+    return '\n# 这台电脑的真实位置（用户可能把桌面/文档移动过，' + wrongGuess + '\n'
         + roots.map(r => `${r.label} = ${r.path}`).join('\n')
         + '\n需要这些位置时直接用上面的绝对路径，或用别名 %DESKTOP% / %DOCUMENTS% / %DOWNLOADS%（服务端会自动换成真实路径）。路径猜错会直接失败，所以不确定就先 [操作:列出文件 %DESKTOP%] 看一眼。';
 }
@@ -199,6 +223,8 @@ async function callChatAPI(messages, opts = {}, settings = activeChatSettings())
             settings = Object.assign({}, settings, { apiKey: settings.dashscopeApiKey });
         }
     }
+    // 空 Key 是合法配置（本地网关、免鉴权中转）；需要鉴权的服务商会在上游回 401，
+    // 由上游错误直接说明，不在页面提前拦。
     const normalized = mergeLeadingSystemMessages(messages);
     if (opts.replyInfo) {
         opts.replyInfo.toolCalls = [];

@@ -65,6 +65,15 @@ const API_SECRET_NAMES = Object.freeze([
     // 不进这份清单时 persistSettings 不会剔除它，会以明文落进设置包与备份。
     'visionApiKey',
     'chatProviderKeys',
+    // 外部接口的凭据：OneBot 访问令牌、微信 iLink 的 bot_token、QQ 官方机器人的 AppSecret。
+    // 它们都是真实凭据，与其它 Key 同等敏感；不进这份清单时 persistSettings 不会剔除，
+    // 会以明文落进设置包与备份。
+    'onebotAccessToken',
+    'wechatBotToken',
+    'qqBotAppSecret',
+    // 外部接口按实例存的整张凭据表（{ 实例id: 凭据 }）：同一平台可加多条，
+    // 每条一个凭据，但不能给每个实例起一个新密钥名（两端白名单都是固定清单）。
+    'externalSecrets',
 ]);
 const LEGACY_DEFAULT_GREETING = '欢迎。先说明一下，我是伊蕾娜，正在旅行的灰之魔女。您似乎来自一个没有魔法的世界——那么，今天想和我聊些什么？';
 const DEFAULT_CHARACTER_PREFERENCES = `【你的好恶与偏好】
@@ -169,8 +178,8 @@ const CHAT_TIMEOUT_THINKING_MS = 300000;  // 开思考：5 分钟（首字延迟
 
 // 采样参数定义表：范围、UI、保存解析、请求注入都从这一份读；开关关 = 不发该字段（滑杆无法表达"不发送"），打开时落在 defaultValue。
 const CHAT_SAMPLING_FIELDS = Object.freeze([
-    { setting: 'optTemperature', element: 'settingOptTemperature', enableElement: 'settingOptTemperatureOn', valueElement: 'settingOptTemperatureValue', optsKey: 'temperature', bodyKey: 'temperature', min: 0, max: 2, step: 0.1, integer: false, decimals: 1, defaultValue: 1 },
-    { setting: 'optTopP', element: 'settingOptTopP', enableElement: 'settingOptTopPOn', valueElement: 'settingOptTopPValue', optsKey: 'topP', bodyKey: 'top_p', min: 0, max: 1, step: 0.05, integer: false, decimals: 2, defaultValue: 1 },
+    { setting: 'optTemperature', element: 'settingOptTemperature', enableElement: 'settingOptTemperatureOn', valueElement: 'settingOptTemperatureValue', optsKey: 'temperature', bodyKey: 'temperature', label: '温度 Temperature', shortLabel: '温度', min: 0, max: 2, step: 0.1, integer: false, decimals: 1, defaultValue: 1 },
+    { setting: 'optTopP', element: 'settingOptTopP', enableElement: 'settingOptTopPOn', valueElement: 'settingOptTopPValue', optsKey: 'topP', bodyKey: 'top_p', label: 'Top P', shortLabel: 'Top P', min: 0, max: 1, step: 0.05, integer: false, decimals: 2, defaultValue: 1 },
 ]);
 
 // 解析采样参数：留空 / 不合法 / 超范围返回 ''，语义是"没填"；保存（save.js）与请求注入（chat.js）必须走同一个解析。
@@ -182,6 +191,69 @@ function normalizeSamplingInput(raw, field) {
     if (field.integer && !Number.isInteger(n)) return '';
     if (n < field.min || n > field.max) return '';
     return n;
+}
+
+// 模型级参数的存储形状：只保存覆盖值，缺省 = 跟随全局。采样字段沿用 CHAT_SAMPLING_FIELDS 的范围校验，
+// 模型页与全局页对同一个参数不会出现两套合法区间。
+function normalizeModelSamplingEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = { enabled: raw.enabled === true };
+    let hasField = false;
+    for (const field of CHAT_SAMPLING_FIELDS) {
+        const entry = raw[field.optsKey];
+        if (!entry || typeof entry !== 'object') continue;
+        const value = normalizeSamplingInput(entry.value, field);
+        out[field.optsKey] = {
+            enabled: entry.enabled === true && value !== '',
+            value: value === '' ? field.defaultValue : value
+        };
+        hasField = true;
+    }
+    // 「主开关打开、字段全关」是合法状态（这个模型不发送任何采样参数），不能当空记录删掉。
+    return hasField || out.enabled ? out : null;
+}
+
+// 思考强度不在四档内就当作没设置（跟随全局）；请求层的 thinking 布尔量由档位派生，不单独存。
+function normalizeModelThinkingEffort(raw) {
+    const effort = String(raw || '').trim();
+    return THINKING_EFFORTS.includes(effort) ? effort : null;
+}
+
+// 图片转述模型：空对 {providerId:'', model:''} 表示这个模型明确「不做转述」；
+// 半截对（只填了一边）视为无效覆盖，回落跟随全局。
+function normalizeModelVisionPair(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const providerId = String(raw.providerId || '').trim();
+    const model = String(raw.model || '').trim();
+    if (!providerId && !model) return { providerId: '', model: '' };
+    if (!providerId || !model) return null;
+    return { providerId, model };
+}
+
+// 提供商对象里的模型参数表：键是模型名（精确匹配），值只保留认识的字段；
+// 空表直接删键，避免 `modelSettings:{}` 这种空壳随设置同步出去。
+function normalizeProviderModelSettings(prov) {
+    const raw = prov && prov.modelSettings;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (prov) delete prov.modelSettings;
+        return;
+    }
+    const out = {};
+    for (const key of Object.keys(raw)) {
+        const model = String(key || '').trim();
+        const entry = raw[key];
+        if (!model || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const clean = {};
+        const sampling = normalizeModelSamplingEntry(entry.sampling);
+        if (sampling) clean.sampling = sampling;
+        const thinking = normalizeModelThinkingEffort(entry.thinkingEffort);
+        if (thinking) clean.thinkingEffort = thinking;
+        const visionPair = normalizeModelVisionPair(entry.visionModelPair);
+        if (visionPair) clean.visionModelPair = visionPair;
+        if (Object.keys(clean).length) out[model] = clean;
+    }
+    if (Object.keys(out).length) prov.modelSettings = out;
+    else delete prov.modelSettings;
 }
 
 // 模型名后缀要求的输出上限下限（0 = 没要求）：只认结尾的 -thinking / -thinking-<数字>，后者要求 max_tokens 严格大于它。

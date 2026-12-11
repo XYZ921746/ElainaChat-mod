@@ -160,12 +160,22 @@ function renderChatProviderModels(block, p) {
     const candidates = Array.isArray(p.models) ? p.models : [];
     // 已配置但不在候选清单里的模型也要保留（迁移来的老勾选没有候选清单）。
     const models = Array.from(new Set([...candidates, ...selected]));
-    configuredBox.innerHTML = selected.length ? selected.map((m) => '<div class="cpc-configured-row" data-model="' + escapeHtml(m) + '">'
-        + '<span class="cpc-configured-name" title="' + escapeHtml(m) + '">' + escapeHtml(m) + '</span>'
-        + '<div class="cpc-configured-actions">'
-        + '<button type="button" class="btn-secondary text-xs cpc-test-model" data-cpc-model="' + escapeHtml(m) + '">检测</button>'
-        + '<button type="button" class="btn-secondary text-xs cpc-remove-model" data-cpc-model="' + escapeHtml(m) + '" title="移出已配置模型；来自候选清单的模型会回到下方可选模型">移除</button>'
-        + '</div></div>').join('') : '<p class="cpc-models-empty">还没有已配置模型，从下方可选模型里点「＋」加入。</p>';
+    configuredBox.innerHTML = selected.length ? selected.map((m) => {
+        const entry = modelSettingsEntry(p, m);
+        const custom = Boolean(entry && (
+            (entry.sampling && entry.sampling.enabled === true)
+            || entry.thinkingEffort
+            || Object.prototype.hasOwnProperty.call(entry, 'visionModelPair')
+        ));
+        return '<div class="cpc-configured-row" data-model="' + escapeHtml(m) + '">'
+            + '<span class="cpc-configured-name" title="' + escapeHtml(m) + '">' + escapeHtml(m) + '</span>'
+            + '<div class="cpc-configured-actions">'
+            + '<button type="button" class="btn-secondary text-xs cpc-model-params" data-cpc-model="' + escapeHtml(m) + '" title="单独设置该模型的生成参数与图片转述参数">参数'
+            + (custom ? '<span class="cpc-param-dot" aria-hidden="true"></span>' : '') + '</button>'
+            + '<button type="button" class="btn-secondary text-xs cpc-test-model" data-cpc-model="' + escapeHtml(m) + '">检测</button>'
+            + '<button type="button" class="btn-secondary text-xs cpc-remove-model" data-cpc-model="' + escapeHtml(m) + '" title="移出已配置模型；来自候选清单的模型会回到下方可选模型">移除</button>'
+            + '</div></div>';
+    }).join('') : '<p class="cpc-models-empty">还没有已配置模型，从下方可选模型里点「＋」加入。</p>';
 
     const available = models.filter((m) => selected.indexOf(m) === -1);
     // 可选段只负责「加入」：候选清单属于服务商返回的清单，不在这里逐条删除。
@@ -489,9 +499,6 @@ async function testChatProviderBlock(block, btn, model, providerId) {
     await withSettingsTestButton(btn, '测试中…', async () => {
         if (!draft.baseUrl) throw new ClientApiError('APP_BAD_URL', '请先填写 API Base URL');
         if (!draft.model) throw new ClientApiError('APP_BAD_URL', '没有可检测的模型');
-        if (!draft.apiKey && !providerSecretConfigured(draft.providerId)) {
-            throw new ClientApiError('APP_KEY_MISSING', '这家提供商还没有填 API Key');
-        }
         const reply = await callChatAPI([
             { role: 'system', content: '这是连接测试。' },
             { role: 'user', content: '只回复 OK' }
@@ -509,6 +516,11 @@ function removeChatProviderModelById(id, model) {
     const prov = (s.chatProviders || []).find((p) => p.id === id);
     if (!prov) return;
     prov.selectedModels = (Array.isArray(prov.selectedModels) ? prov.selectedModels : []).filter((m) => m !== model);
+    // 模型级参数跟着这一对走：不清掉的话，重新加入同名模型会悄悄继承上次的覆盖值。
+    if (prov.modelSettings && typeof prov.modelSettings === 'object') {
+        delete prov.modelSettings[model];
+        if (!Object.keys(prov.modelSettings).length) delete prov.modelSettings;
+    }
     if (s.defaultChatModel && s.defaultChatModel.providerId === id && s.defaultChatModel.model === model) {
         const next = prov.selectedModels[0] || '';
         s.defaultChatModel = next ? { providerId: id, model: next } : { providerId: '', model: '' };
@@ -516,6 +528,24 @@ function removeChatProviderModelById(id, model) {
     s.fallbackChatModels = (s.fallbackChatModels || []).filter((c) => !(c.providerId === id && c.model === model));
     if (s.visionProviderId === id && s.visionModel === model) { s.visionProviderId = ''; s.visionModel = ''; }
     if (s.memoryModelPair && s.memoryModelPair.providerId === id && s.memoryModelPair.model === model) s.memoryModelPair = null;
+    clearModelVisionPairRefs(id, model);
+}
+
+/** 某个「提供商 × 模型」被删时，清掉把这一对当作图片转述模型的其它模型覆盖，避免留下永远走不到的绑定。 */
+function clearModelVisionPairRefs(providerId, model) {
+    const list = Array.isArray(state.settings.chatProviders) ? state.settings.chatProviders : [];
+    for (const p of list) {
+        if (!p || !p.modelSettings || typeof p.modelSettings !== 'object') continue;
+        for (const key of Object.keys(p.modelSettings)) {
+            const entry = p.modelSettings[key];
+            const pair = entry && entry.visionModelPair;
+            if (!pair || pair.providerId !== providerId) continue;
+            if (model && pair.model !== model) continue;
+            delete entry.visionModelPair;
+            if (!Object.keys(entry).length) delete p.modelSettings[key];
+        }
+        if (!Object.keys(p.modelSettings).length) delete p.modelSettings;
+    }
 }
 
 /** 行内删除对话提供商：先提交编辑中的卡片草稿，再清这家（Key / 默认指向 / 回退链 / 视觉与记忆绑定一并清）。 */
@@ -526,6 +556,7 @@ async function deleteChatProviderById(id) {
     if (!ok) return;
     commitChatProviderDetail();
     s.chatProviders = (s.chatProviders || []).filter((p) => p.id !== id);
+    clearModelVisionPairRefs(id, '');
     // 置空而不是 delete：空值会作为“显式清空”的草稿发给服务端，服务端才会把已删的 Key 从密钥表清掉。
     setProviderSecret(id, '');
     if (s.defaultChatModel && s.defaultChatModel.providerId === id) s.defaultChatModel = { providerId: '', model: '' };
@@ -546,6 +577,8 @@ function applyChatProviderEditorToState() {
 }
 
 function bindChatProviderSettingsUI() {
+    if (typeof bindModelFallbackPanel === 'function') bindModelFallbackPanel();
+    if (typeof bindModelParamsPanel === 'function') bindModelParamsPanel();
     // 对话：右栏卡片上的操作（获取模型 / 手动加模型 / 测试 / 删除）。
     const card = document.getElementById('chatProviderCard');
     if (card) {
@@ -609,6 +642,13 @@ function bindChatProviderSettingsUI() {
                 await saveSettings({ silent: true });
                 return;
             }
+            if (ev.target.closest('.cpc-model-params')) {
+                const model = ev.target.closest('.cpc-model-params').getAttribute('data-cpc-model');
+                if (!model) return;
+                applyChatProviderEditorToState();
+                if (typeof openModelParamsPanel === 'function') openModelParamsPanel(id, model);
+                return;
+            }
             if (ev.target.closest('.cpc-remove-model')) {
                 const model = ev.target.closest('.cpc-remove-model').getAttribute('data-cpc-model');
                 if (!model) return;
@@ -644,12 +684,8 @@ function bindChatProviderSettingsUI() {
         openModelAddPage();
     });
     document.getElementById('modelOverviewCards')?.addEventListener('click', (ev) => {
-        const rm = ev.target.closest('[data-mo-fallback-remove]');
-        if (rm) { void removeModelFallback(rm.getAttribute('data-mo-fallback-remove')); return; }
-        const up = ev.target.closest('[data-mo-fallback-up]');
-        if (up) { void moveModelFallback(up.getAttribute('data-mo-fallback-up'), -1); return; }
-        const down = ev.target.closest('[data-mo-fallback-down]');
-        if (down) { void moveModelFallback(down.getAttribute('data-mo-fallback-down'), 1); return; }
+        const openFallback = ev.target.closest('[data-open-fallback]');
+        if (openFallback) { openModelFallbackPanel(); return; }
         const toggle = ev.target.closest('.mo-picker-btn');
         if (toggle) {
             const picker = toggle.closest('.mo-picker');
@@ -669,8 +705,7 @@ function bindChatProviderSettingsUI() {
             const kind = picker ? picker.getAttribute('data-mo-picker') : '';
             const value = opt.getAttribute('data-mo-value') || '';
             closeModelPickers();
-            if (kind === 'fallback') { if (value) void addModelFallback(value); }
-            else if (kind) void applyModelBinding(kind, value);
+            if (kind) void applyModelBinding(kind, value);
         }
     });
     // 浮层菜单不是原生 select，点击空白或按 Esc 要自己收。

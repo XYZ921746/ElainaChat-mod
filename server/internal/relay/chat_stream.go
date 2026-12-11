@@ -138,6 +138,10 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 	idleBody, stopIdle := newIdleReader(upstream.Body, timeout)
 	defer stopIdle()
 	acc := newChatAccumulator()
+	var responses *responsesStream
+	if format == "openai-responses" {
+		responses = newResponsesStream(acc)
+	}
 	scanner := bufio.NewScanner(idleBody)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	// 流式响应没有"整段原文"可交给 trace：边读边攒一份截断副本，
@@ -146,10 +150,16 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 	eventName := ""
 	dataLines := []string{}
 	emit := func(event, data string) bool {
-		for _, frame := range extractChatFrames(format, event, data) {
+		var frames []chatStreamFrame
+		if responses != nil {
+			frames = responses.frames(event, data)
+		} else {
+			frames = extractChatFrames(format, event, data)
+		}
+		for _, frame := range frames {
 			if frame.Type == "text" || frame.Type == "reasoning" {
 				acc.appendDelta(frame.Kind, frame.Text)
-			} else if frame.Type == "toolcall" {
+			} else if frame.Type == "toolcall" && responses == nil {
 				acc.accumulate(frame.Part)
 			} else if frame.Type == "done" && frame.FinishReason != "" {
 				acc.finishReason = frame.FinishReason
@@ -187,6 +197,17 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 	if len(dataLines) > 0 {
 		emit(eventName, strings.Join(dataLines, "\n"))
 	}
+	if responses != nil && responses.terminal {
+		h.traceExchange(http.MethodPost, target, reqText, http.StatusOK, time.Since(started), responses.traceText())
+		if responses.failed {
+			return
+		}
+		result := responses.result()
+		result.ToolsSkipped = len(req.Tools) > 0 && chatToolsRejected(baseURL, chatRequestModel(req, format, baseURL))
+		writeChatFrame(w, chatStreamFrame{Type: "done", FinishReason: result.FinishReason, Final: &result})
+		flush(w)
+		return
+	}
 	// 断流不是正常完成：空闲看门狗断开、网络中断、上游提前断开都会让 Scan 以错误退出。
 	// 这时半截回复必须报 error 帧而不是包上 done 帧发给页面 —— 否则截断的回复会被当成
 	// 完整回复渲染，用户无从得知内容缺了尾巴。
@@ -216,15 +237,18 @@ func (h *Handler) handleChatStream(w http.ResponseWriter, r *http.Request, req c
 // 抽取「回复」摘要：trace 的解析器认 openai-chat 形状，统一帧不认。
 // 思考与工具调用也一并入文 —— 排查"为什么只调工具不说话"需要看得到这两样。
 func chatStreamTraceText(acc *chatAccumulator) string {
+	return chatResultTraceText(acc.result())
+}
+
+func chatResultTraceText(result chatResult) string {
 	content := ""
-	if reasoning := acc.reasoning.String(); reasoning != "" {
+	if reasoning := result.Reasoning; reasoning != "" {
 		content += "[思考] " + reasoning + "\n"
 	}
-	content += acc.text.String()
-	for _, index := range acc.order {
-		rec := acc.toolCalls[index]
-		if name := anyText(rec["name"]); name != "" {
-			content += "\n[工具调用] " + name + "(" + anyText(rec["arguments"]) + ")"
+	content += result.Text
+	for _, call := range result.ToolCalls {
+		if call.Name != "" {
+			content += "\n[工具调用] " + call.Name + "(" + call.Raw + ")"
 		}
 	}
 	return string(mustJSONBytes(map[string]any{
@@ -361,8 +385,6 @@ func extractChatFrames(format, event, data string) []chatStreamFrame {
 			if text := anyText(payload["delta"]); text != "" {
 				return []chatStreamFrame{{Type: "reasoning", Kind: "reasoning", Text: text}}
 			}
-		case "response.completed", "response.failed":
-			return []chatStreamFrame{{Type: "done"}}
 		}
 	default:
 		choices, _ := payload["choices"].([]any)
@@ -394,6 +416,173 @@ func extractChatFrames(format, event, data string) []chatStreamFrame {
 		return frames
 	}
 	return nil
+}
+
+// responsesStream 只服务 openai-responses：function item 的标识、参数与终态语义
+// 都与另外两套协议不同，共用的增量累积器无法表达“完整快照覆盖增量”。
+type responsesStream struct {
+	acc      *chatAccumulator
+	byIndex  map[int]*responsesStreamTool
+	byItem   map[string]*responsesStreamTool
+	order    []*responsesStreamTool
+	terminal bool
+	failed   bool
+}
+
+type responsesStreamTool struct {
+	id        string
+	name      string
+	arguments string
+	index     int
+	announced bool
+}
+
+func newResponsesStream(acc *chatAccumulator) *responsesStream {
+	return &responsesStream{
+		acc:     acc,
+		byIndex: map[int]*responsesStreamTool{},
+		byItem:  map[string]*responsesStreamTool{},
+	}
+}
+
+func responsesOutputIndex(value any) (int, bool) {
+	number, ok := value.(float64)
+	if !ok || number < 0 {
+		return 0, false
+	}
+	return int(number), true
+}
+
+// toolFor 用 item_id 优先、output_index 兜底定位工具记录。
+// 两个键都登记，后续事件缺其中一个时仍能落到同一条记录上。
+func (s *responsesStream) toolFor(payload, item map[string]any) *responsesStreamTool {
+	itemID := firstText(payload["item_id"], item["id"])
+	index, hasIndex := responsesOutputIndex(payload["output_index"])
+	var rec *responsesStreamTool
+	if itemID != "" {
+		rec = s.byItem[itemID]
+	}
+	if rec == nil && hasIndex {
+		rec = s.byIndex[index]
+	}
+	if rec == nil {
+		rec = &responsesStreamTool{index: len(s.order)}
+		if hasIndex {
+			rec.index = index
+		}
+		s.order = append(s.order, rec)
+	}
+	if itemID != "" {
+		s.byItem[itemID] = rec
+	}
+	if id := anyText(item["id"]); id != "" {
+		s.byItem[id] = rec
+	}
+	if hasIndex {
+		s.byIndex[index] = rec
+	}
+	if callID := anyText(item["call_id"]); callID != "" {
+		rec.id = callID
+	} else if rec.id == "" {
+		rec.id = anyText(item["id"])
+	}
+	if name := anyText(item["name"]); name != "" {
+		rec.name = name
+	}
+	if args, exists := item["arguments"]; exists && args != nil {
+		rec.arguments = anyText(args)
+	}
+	return rec
+}
+
+func (s *responsesStream) frames(event, data string) []chatStreamFrame {
+	payload, ok := decodeJSONObject([]byte(strings.TrimSpace(data)))
+	if !ok || s.terminal {
+		return nil
+	}
+	kind := firstText(payload["type"], event)
+	switch kind {
+	case "response.output_text.delta":
+		if text := anyText(payload["delta"]); text != "" {
+			return []chatStreamFrame{{Type: "text", Kind: "text", Text: text}}
+		}
+	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		if text := anyText(payload["delta"]); text != "" {
+			return []chatStreamFrame{{Type: "reasoning", Kind: "reasoning", Text: text}}
+		}
+	case "response.output_item.added":
+		item, _ := payload["item"].(map[string]any)
+		if anyText(item["type"]) != "function_call" {
+			return nil
+		}
+		rec := s.toolFor(payload, item)
+		if rec.announced {
+			return nil
+		}
+		rec.announced = true
+		return []chatStreamFrame{{Type: "toolcall", Part: map[string]any{
+			"index": rec.index, "id": rec.id, "type": "function",
+			"function": map[string]any{"name": rec.name, "arguments": ""},
+		}}}
+	case "response.function_call_arguments.delta":
+		rec := s.toolFor(payload, nil)
+		rec.arguments += anyText(payload["delta"])
+	case "response.function_call_arguments.done":
+		rec := s.toolFor(payload, nil)
+		if args, exists := payload["arguments"]; exists && args != nil {
+			rec.arguments = anyText(args)
+		}
+	case "response.output_item.done":
+		item, _ := payload["item"].(map[string]any)
+		if anyText(item["type"]) == "function_call" {
+			s.toolFor(payload, item)
+		}
+	case "response.completed":
+		s.terminal = true
+		s.acc.finishReason = "completed"
+	case "response.failed", "response.incomplete":
+		s.terminal = true
+		s.failed = true
+		response, _ := payload["response"].(map[string]any)
+		if response == nil {
+			response = payload
+		}
+		message := providerErrorMessage(response)
+		if message == "" {
+			message = providerErrorMessage(payload)
+		}
+		if kind == "response.incomplete" {
+			reason := anyText(nestedValue(response, "incomplete_details", "reason"))
+			if message == "" {
+				message = "上游返回的响应不完整"
+			}
+			if reason != "" {
+				message += "（原因：" + reason + "）"
+			}
+		} else if message == "" {
+			message = "上游返回了失败终态"
+		}
+		code := firstText(nestedValue(response, "error", "code"), nestedValue(payload, "error", "code"))
+		return []chatStreamFrame{{Type: "error", Message: message, Code: code}}
+	}
+	return nil
+}
+
+func (s *responsesStream) result() chatResult {
+	result := s.acc.result()
+	result.ToolCalls = []chatToolCall{}
+	for _, rec := range s.order {
+		if rec.name == "" {
+			continue
+		}
+		result.ToolCalls = append(result.ToolCalls, makeToolCall(rec.id, rec.name, rec.arguments))
+	}
+	result.FinishReason = "completed"
+	return result
+}
+
+func (s *responsesStream) traceText() string {
+	return chatResultTraceText(s.result())
 }
 
 type chatAccumulator struct {

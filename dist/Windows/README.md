@@ -56,4 +56,4 @@ dist/Windows/
 - 单实例：同目录重复启动会唤出已有窗口
 - 数据：应用数据在 `app\data\`（便携式）；WebView2 缓存在 `%LOCALAPPDATA%\ElainaChat`
 - 运行形态：给服务端传 `ELAINA_EDITION=windows`，服务端经 `/api/server-info` 转给
-  「设置 → 高级 → 版本与更新」，据此把 WebView2 安装包标为当前平台
+  「设置 → 关于 → 检查更新」，据此把 WebView2 安装包标为当前平台

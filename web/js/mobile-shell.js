@@ -213,17 +213,10 @@
         return bar;
     }
 
-    function ensureAchHub() {
-        var panel = document.querySelector('#achievementsOverlay .modal-panel');
-        if (!panel || panel.querySelector('.mobile-hub-seg')) return;
-        panel.insertBefore(makeHubBar(), panel.firstChild);
-    }
-
-    /** 成就浮层是否「正开着」：退场淡出期间（animate-overlay-out）算已关 —— isOpen() 在淡出的 300ms 里仍返回 true，分段条与底栏的高亮会滞留在成就上，等淡出结束才跳回目标格。 */
-    function achOverlayOpen() {
-        var overlay = byId('achievementsOverlay');
-        if (!overlay) return false;
-        return !overlay.classList.contains('hidden') && !overlay.classList.contains('animate-overlay-out');
+    /** 成就页是否「正开着」：它和语笺 / 日记 / 记忆一样是主区页面，不再有退场淡出。 */
+    function achPageOpen() {
+        var page = byId('achievementsPage');
+        return Boolean(page && !page.classList.contains('hidden'));
     }
 
     function closeAchievements() {
@@ -235,7 +228,7 @@
     }
 
     function buildHubBars() {
-        ['notesPage', 'diaryPage', 'memoryPage'].forEach(function (pageId) {
+        ['notesPage', 'diaryPage', 'memoryPage', 'achievementsPage'].forEach(function (pageId) {
             var page = byId(pageId);
             if (!page || page.querySelector('.mobile-hub-seg')) return;
             var bar = makeHubBar();
@@ -372,11 +365,10 @@
                 if (wasOpen) closeAchievements();
                 else if (window.ElainaAchievements && typeof window.ElainaAchievements.open === 'function') {
                     window.ElainaAchievements.open();
-                    ensureAchHub();
                     syncHubBars();
-                    var panel = document.querySelector('#achievementsOverlay .modal-panel');
-                    if (panel) slideChildren(panel, 1);
-                    var achBar = panel && panel.querySelector('.mobile-hub-seg');
+                    var page = byId('achievementsPage');
+                    if (page) slideChildren(page, 1);
+                    var achBar = page && page.querySelector('.mobile-hub-seg');
                     if (achBar && prevLeft != null) slideThumbFrom(achBar, 4, prevLeft);
                 }
             } catch (err) { /* 成就模块不在时忽略 */ }
@@ -398,7 +390,7 @@
     var HUB_PAGE = { diary: 'diaryPage', memory: 'memoryPage', notes: 'notesPage' };
 
     function currentHubKey() {
-        if (achOverlayOpen()) return 'ach';
+        if (achPageOpen()) return 'ach';
         try {
             if (state.diaryMode) return 'diary';
             if (state.notesMode) return 'notes';
@@ -455,7 +447,9 @@
 
     function closeSheet() {
         var box = byId('mobileShellSheet');
-        if (box) box.classList.remove('open');
+        if (!box) return;
+        box.classList.remove('open');
+        box.setAttribute('aria-hidden', 'true');
     }
 
     // 系统返回（安卓硬件键 / 返回手势）交给页面自己决定：壳层只把这次返回转成一次调用，页面从最上层往下关。
@@ -519,12 +513,12 @@
     // 返回 false 表示已经在主界面，由 handleSystemBack 决定是提示还是退出。
     function closeTopLayer() {
         var overlay = topVisibleOverlay();
-        if (overlay) {
-            if (overlay.id === 'settingsOverlay') {
-                // 顶栏返回键自己会先退「添加模型 / 提供商详情」这些设置内的二级页，退到根才关设置。
-                if (clickExisting('closeSettings')) return true;
-            }
-            return dismissOverlay(overlay);
+        if (overlay) return dismissOverlay(overlay);
+
+        // 设置是主区普通页，不在 .modal-overlay 集合里；系统返回复用顶栏返回键的分层退出。
+        var settings = byId('settingsOverlay');
+        if (settings && !settings.classList.contains('hidden')) {
+            if (clickExisting('closeSettings')) return true;
         }
 
         if (document.body.classList.contains('sidebar-open') && typeof closeSidebarDrawer === 'function') {
@@ -547,9 +541,14 @@
         if (mine && mine.classList.contains('open')) { closeMine(); return true; }
 
         try {
+            if (state.conversationPromptMode && typeof closeConversationPromptEditor === 'function') { closeConversationPromptEditor(); return true; }
             if (state.notesMode && typeof exitNotesMode === 'function') { exitNotesMode(); return true; }
             if (state.diaryMode && typeof exitDiaryMode === 'function') { exitDiaryMode(); return true; }
             if (state.memoryPageMode && typeof exitMemoryPage === 'function') { exitMemoryPage(); return true; }
+            if (state.achievementsMode && window.ElainaAchievements && typeof window.ElainaAchievements.close === 'function') {
+                window.ElainaAchievements.close();
+                return true;
+            }
         } catch (e) { /* state 未就绪时按主界面处理 */ }
 
         if (inConversationView()) { showMobileList(); return true; }
@@ -591,6 +590,7 @@
         if (byId('mobileShellSheet')) return;
         var wrap = document.createElement('div');
         wrap.id = 'mobileShellSheet';
+        wrap.setAttribute('aria-hidden', 'true');
         var backdrop = document.createElement('div');
         backdrop.className = 'mss-backdrop';
         var panel = document.createElement('div');
@@ -620,6 +620,23 @@
             closeSheet();
         }));
 
+        // 插件按钮统一收进这里：顶栏 / 输入栏不再把插件按钮逐个排开。
+        var modSection = document.createElement('div');
+        modSection.id = 'mobileModSection';
+        modSection.className = 'mss-mod-section hidden';
+        var modTitle = document.createElement('div');
+        modTitle.className = 'mss-mod-title';
+        modTitle.textContent = '插件';
+        var modSlots = document.createElement('div');
+        modSlots.id = 'mobileModSlots';
+        // 点插件按钮后收起菜单（插件自己的 click 先跑完再冒泡到这里）；插件面板里的非按钮区域不误关。
+        modSlots.addEventListener('click', function (ev) {
+            if (ev.target && ev.target.closest && ev.target.closest('button, a, [role="button"]')) closeSheet();
+        });
+        modSection.appendChild(modTitle);
+        modSection.appendChild(modSlots);
+        body.appendChild(modSection);
+
         panel.appendChild(handle);
         panel.appendChild(head);
         panel.appendChild(body);
@@ -629,6 +646,67 @@
 
         close.addEventListener('click', closeSheet);
         backdrop.addEventListener('click', closeSheet);
+    }
+
+    // 插件插槽在两个宿主位置（顶栏 / 输入栏）与「更多」菜单之间搬运；元素本身不销毁，
+    // 插件注册的回调、事件与 data-mod 标记都跟着容器走，插件不需要知道移动端的排布。
+    var modSlotHomes = null;
+    var modSlotObserver = null;
+
+    function captureModSlotHomes() {
+        if (modSlotHomes) return;
+        modSlotHomes = {};
+        ['headerModSlot', 'composerModSlot'].forEach(function (id) {
+            var el = byId(id);
+            if (!el || !el.parentElement) return;
+            modSlotHomes[id] = { parent: el.parentElement, next: el.nextSibling };
+        });
+    }
+
+    function syncModSection() {
+        var section = byId('mobileModSection');
+        if (!section) return;
+        var host = byId('mobileModSlots');
+        var count = 0;
+        Object.keys(modSlotHomes || {}).forEach(function (id) {
+            var el = byId(id);
+            if (el && host && el.parentElement === host) count += el.children.length;
+        });
+        section.classList.toggle('hidden', count === 0);
+        var btn = byId('mobileMoreBtn');
+        if (btn) {
+            var label = count > 0 ? '更多（' + count + ' 个插件操作）' : '更多';
+            btn.title = label;
+            btn.setAttribute('aria-label', label);
+            btn.classList.toggle('has-mod-actions', count > 0);
+        }
+    }
+
+    function syncModSlots() {
+        captureModSlotHomes();
+        var host = byId('mobileModSlots');
+        if (!host) return;
+        Object.keys(modSlotHomes).forEach(function (id) {
+            var el = byId(id);
+            var home = modSlotHomes[id];
+            if (!el || !home || !home.parent) return;
+            if (isMobile()) {
+                if (el.parentElement !== host) host.appendChild(el);
+            } else if (el.parentElement === host) {
+                var next = home.next && home.next.parentNode === home.parent ? home.next : null;
+                home.parent.insertBefore(el, next);
+            }
+        });
+        syncModSection();
+    }
+
+    function watchModSlots() {
+        if (modSlotObserver || !window.MutationObserver) return;
+        modSlotObserver = new MutationObserver(function () { syncModSection(); });
+        ['headerModSlot', 'composerModSlot'].forEach(function (id) {
+            var el = byId(id);
+            if (el) modSlotObserver.observe(el, { childList: true });
+        });
     }
 
     /** 会话页与列表页共用同一块主区，只靠 hidden 类区分；这里给出唯一判据。 */
@@ -644,10 +722,8 @@
 
         var active = 'chat';
         try {
-            if (state.notesMode || state.diaryMode || state.memoryPageMode) active = 'memories';
+            if (state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode) active = 'memories';
         } catch (e) { /* state 未就绪时按「对话」显示 */ }
-
-        if (achOverlayOpen()) active = 'memories';
 
         var minePage = byId('mobileMine');
         if (minePage && minePage.classList.contains('open')) active = 'mine';
@@ -695,7 +771,7 @@
             if (state.diaryMode) active = 'diary';
             else if (state.notesMode) active = 'notes';
         } catch (e) { /* state 未就绪时按「记忆」显示 */ }
-        if (achOverlayOpen()) active = 'ach';
+        if (achPageOpen()) active = 'ach';
         Array.prototype.forEach.call(document.querySelectorAll('.mobile-hub-seg button'), function (b) {
             b.classList.toggle('active', b.getAttribute('data-hub') === active);
         });
@@ -716,7 +792,7 @@
     /** 底栏高亮与分段条都跟着页面状态走，而状态是既有函数用一个 hidden 类表达的：监听那几个节点的 class 比在每个 enter/exit 函数里各加一句调用更省事，也不会把移动端知识渗进窄屏无关的模块。 */
     function watchState() {
         if (!window.MutationObserver) return;
-        var targets = ['notesPage', 'diaryPage', 'memoryPage', 'achievementsOverlay', 'settingsOverlay', 'composerMoreMenu', 'initialComposerMoreMenu', 'announceStatusDot', 'conversationHistory'];
+        var targets = ['notesPage', 'diaryPage', 'memoryPage', 'achievementsPage', 'settingsOverlay', 'composerMoreMenu', 'initialComposerMoreMenu', 'announceStatusDot', 'conversationHistory'];
         var ob = new MutationObserver(function () { scheduleSyncNav(); });
         targets.forEach(function (id) {
             var el = byId(id);
@@ -993,7 +1069,7 @@
         // 三个高级设置子页（数据 / 密码 / 更新）相邻成组，日志（独立页）放最后。
         var dataSystemRows = [
             { icon: MINE_ICONS.data, title: '我的数据', desc: '导入 / 导出 / 局域网共享', onClick: function () { openSettingsSection('tab-advanced', 'dataSettingsSection', '我的数据'); } },
-            { icon: MINE_ICONS.about, title: '版本与更新', desc: '检测新版本与安装包', onClick: function () { openSettingsSection('tab-advanced', 'updateSettingsSection', '版本与更新'); } },
+            { icon: MINE_ICONS.about, title: '关于', desc: '版本、作者与 GitHub 仓库', onClick: function () { openSettingsAt('tab-about'); } },
             { icon: MINE_ICONS.log, title: '日志', desc: '按级别与模块排查', onClick: function () { openSettingsAt('tab-log'); } }
         ];
         // 访问密码在两端都能设：局域网共享也用它做凭据，手机端与电脑同规则。
@@ -1978,7 +2054,7 @@
         if (!header) return;
         var inConv = inConversationView();
         var inPages = false;
-        try { inPages = !!(state.notesMode || state.diaryMode || state.memoryPageMode); } catch (e) { inPages = false; }
+        try { inPages = !!(state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode); } catch (e) { inPages = false; }
         var settingsOpen = false;
         var settings = byId('settingsOverlay');
         if (settings) settingsOpen = !settings.classList.contains('hidden');
@@ -2021,7 +2097,10 @@
         b.addEventListener('click', function () {
             buildSheet();
             var box = byId('mobileShellSheet');
-            if (box) box.classList.add('open');
+            if (box) {
+                box.classList.add('open');
+                box.setAttribute('aria-hidden', 'false');
+            }
         });
         header.appendChild(b);
     }
@@ -2048,16 +2127,14 @@
         wireHomeComposer();
         buildBackBtn();
         buildHomeHeader();
+        buildSheet();
+        syncModSlots();
+        watchModSlots();
         ensureAnnounceHost();
         renderMobileConvList();
         syncMobileQuote();
         watchState();
         watchSettings();
-        if (window.MutationObserver) {
-            new MutationObserver(function () {
-                if (byId('achievementsOverlay')) ensureAchHub();
-            }).observe(document.body, { childList: true });
-        }
         syncNav();
         document.addEventListener('click', onHubClick);
         document.addEventListener('keydown', function (e) {
@@ -2068,6 +2145,9 @@
         });
         window.addEventListener('resize', function () {
             if (!isMobile()) closeMine();
+            if (!isMobile()) closeSheet();
+            buildSheet();
+            syncModSlots();
             ensureAnnounceHost();
             renderMobileConvList();
             syncNav();

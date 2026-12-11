@@ -22,6 +22,7 @@ import (
 	"elainachat/server/internal/auth"
 	"elainachat/server/internal/browser"
 	"elainachat/server/internal/config"
+	"elainachat/server/internal/external"
 	"elainachat/server/internal/fsx"
 	"elainachat/server/internal/lanshare"
 	"elainachat/server/internal/logx"
@@ -54,6 +55,9 @@ type Server struct {
 	update   *updatecheck.Checker
 	announce *announcements.Service
 	market   *market.Service
+	// external 是外部聊天平台（OneBot v11 / 微信 iLink / QQ 官方机器人）的接入管理器；
+	// nil 表示本进程没有装配。它只读设置、只连外部平台，不碰业务数据（见 internal/external 的包注释）。
+	external *external.Manager
 	// secrets 是「只活在内存」的密钥覆盖层：APK 的 Key 在 Keystore，页面启动后同步过来，
 	// 服务商代理据此按 keyRef 取值，请求体不再携带 Key。进程退出即消失。
 	secrets  *store.SecretOverlay
@@ -128,6 +132,11 @@ func New(cfg *config.Config, log *logx.Logger, authStore *auth.Store, guard *aut
 	s.lan = lanshare.New(s.buildBackupWithSecrets, maxBackupUpload, log)
 	s.lan.SetMainHostAllInterfaces(hostAllInterfaces(cfg.Host))
 	s.lan.SetShareHandler(s.lanShareHandler())
+	// 外部接口引擎：模型调用依赖 relay 与密钥表，两者此时都已就位。
+	// 装配在这里而不是 main，是因为它读的是本服务自己的设置与密钥解析口径。
+	s.external = external.New(external.Logger{L: log}, s.buildExternalModelFunc(), externalSecretStore{s: s})
+	// 扫码登录会改写实例字段（AppID / baseurl / 启用状态），必须落盘，否则重启即丢。
+	s.external.SetPersist(s.persistExternalInstance)
 	return s
 }
 
@@ -183,6 +192,10 @@ func (s *Server) BeginShutdown() {
 		}
 		if s.browser != nil {
 			s.browser.Close()
+		}
+		// 外部接口是长连接：不收尾会留下半死的连接，实现侧还要等心跳超时。
+		if s.external != nil {
+			s.external.StopAll()
 		}
 	})
 }
@@ -387,7 +400,7 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	if !s.isAuthenticated(r) {
 		if strings.HasPrefix(pathname, "/api/") {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"ok": false, "message": "需要访问密码", "needLogin": true,
+				"ok": false, "code": "AUTH_REQUIRED", "message": "需要访问密码", "needLogin": true,
 			}, nil)
 			return
 		}
@@ -398,6 +411,13 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 			target += "?next=" + url.QueryEscape(r.URL.RequestURI())
 		}
 		redirect(w, target, "")
+		return
+	}
+	// 会话续期只在用户真实操作时发生（见 renewSessionForInteraction 的注释：
+	// 后台轮询参与续期会让「24 小时无操作失效」形同虚设）。
+	// 前端在点击发送 / 切换会话 / 保存设置等动作前调 /api/auth/touch。
+	if pathname == "/api/auth/touch" && r.Method == http.MethodPost {
+		s.handleAuthTouch(w, r)
 		return
 	}
 
@@ -441,6 +461,51 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		return
 	case pathname == "/api/auth/clear-password" && r.Method == http.MethodPost:
 		s.handleClearPassword(w, r)
+		return
+	// 外部接口（OneBot v11 / 微信 iLink / QQ 官方机器人）：状态 / 保存并启停 / 连通性检查 / 断开。
+	// 都要求已登录：外部接口能替用户对外发消息，不能对未登录的本机请求开放。
+	case pathname == "/api/external/status" && r.Method == http.MethodGet:
+		s.handleExternalStatus(w, r)
+		return
+	case pathname == "/api/external/config" && r.Method == http.MethodPost:
+		s.handleExternalConfig(w, r)
+		return
+	case pathname == "/api/external/test" && r.Method == http.MethodPost:
+		s.handleExternalTest(w, r)
+		return
+	case pathname == "/api/external/stop" && r.Method == http.MethodPost:
+		s.handleExternalStop(w, r)
+		return
+	// 删除一条外部接口：停连接 + 清凭据 + 从列表移除。
+	case pathname == "/api/external/remove" && r.Method == http.MethodPost:
+		s.handleExternalRemove(w, r)
+		return
+	// 写某条实例的凭据（按实例 id 存进密钥表）。
+	case pathname == "/api/external/secret" && r.Method == http.MethodPost:
+		s.handleExternalSecretSet(w, r)
+		return
+	// 微信 iLink 扫码登录：发起 / 查进度 / 取消 / 退出登录。凭据只在服务端流转。
+	case pathname == "/api/external/wechat/login" && r.Method == http.MethodPost:
+		s.handleWeChatLoginStart(w, r)
+		return
+	case pathname == "/api/external/wechat/login-status" && r.Method == http.MethodGet:
+		s.handleWeChatLoginStatus(w, r)
+		return
+	case pathname == "/api/external/wechat/login-cancel" && r.Method == http.MethodPost:
+		s.handleWeChatLoginCancel(w, r)
+		return
+	case pathname == "/api/external/wechat/logout" && r.Method == http.MethodPost:
+		s.handleWeChatLogout(w, r)
+		return
+	// QQ 官方机器人的扫码创建：发起 / 查进度 / 取消。凭据只在服务端流转。
+	case pathname == "/api/external/qq/login" && r.Method == http.MethodPost:
+		s.handleQQLoginStart(w, r)
+		return
+	case pathname == "/api/external/qq/login-status" && r.Method == http.MethodGet:
+		s.handleQQLoginStatus(w, r)
+		return
+	case pathname == "/api/external/qq/login-cancel" && r.Method == http.MethodPost:
+		s.handleQQLoginCancel(w, r)
 		return
 	case pathname == "/api/agent/roots" && r.Method == http.MethodGet:
 		s.handleAgentRoots(w, r)
@@ -586,6 +651,9 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 		return
 	case pathname == "/api/agent/browser" && r.Method == http.MethodPost:
 		s.handleAgentBrowser(w, r)
+		return
+	case pathname == "/api/agent/bili" && r.Method == http.MethodPost:
+		s.handleAgentBili(w, r)
 		return
 	case pathname == "/api/agent/browser/status" && r.Method == http.MethodGet:
 		s.handleAgentBrowserStatus(w, r)
@@ -768,8 +836,21 @@ func (s *Server) isAllowedHost(r *http.Request) bool {
 	if hostname == "" {
 		return false
 	}
-	_, ok := s.allowedHosts[hostname]
-	return ok
+	if _, ok := s.allowedHosts[hostname]; ok {
+		return true
+	}
+	// IP 字面量直接放行：白名单防的是 DNS rebinding —— 攻击页面用**域名**指向内网 IP，
+	// 于是请求带着一个我们没见过的域名 Host。纯 IP 的 Host 头没有可劫持的域名，
+	// 浏览器也发不出「IP 显示但实际连别处」的请求，所以它不构成 rebinding 风险。
+	//
+	// 为什么必须放行：容器部署（docker run -p 3999:3999）时，用户从别的设备用
+	// 「宿主机IP:端口」访问；容器内看不到宿主机 IP，无法预先把它写进白名单。
+	// 不放行就只能要求每个用户手动传 ALLOWED_HOSTS，照抄 docker run 的人一律 403。
+	ipText := strings.Trim(hostname, "[]")
+	if net.ParseIP(ipText) != nil {
+		return true
+	}
+	return false
 }
 
 func (s *Server) sameOrigin(r *http.Request) bool {
@@ -872,6 +953,46 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(raw[len(prefix):])
 }
 
+// sessionRenewThreshold 是「剩余寿命低于多少才换新凭据」。
+// TTL 现在是 24 小时，取 12 小时：用户持续使用时会稳定续期，
+// 但不会每个请求都写一次 Set-Cookie。
+const sessionRenewThreshold = auth.SessionTTL / 2
+
+// renewSessionForInteraction 在用户真正操作时续期。
+//
+// 与「每个请求都续」的区别：后台轮询（日志缓存 15s、网瘾鱼定时器、SSE 重连）
+// 也算请求，如果它们参与续期，页面开着不动就会永久有效，24 小时空闲失效就形同虚设。
+// 所以续期由前端在**真实交互**（点发送、切换会话、保存设置等）时调专用接口触发，
+// 这里只负责「给这张凭据换新的」这一件事。
+func (s *Server) renewSessionForInteraction(w http.ResponseWriter, r *http.Request) {
+	token := s.currentSessionToken(r)
+	if token == "" {
+		return
+	}
+	// 剩余寿命还很充裕就不换：连续操作时每一下都换 cookie 没有意义。
+	if remaining, ok := s.auth.SessionRemaining(token); ok && remaining > sessionRenewThreshold {
+		return
+	}
+	s.issueRenewedSession(w, r)
+}
+
+// currentSessionToken 取本实例的会话凭据（只认 cookie；Bearer 由调用方自持，无法替它续）。
+func (s *Server) currentSessionToken(r *http.Request) string {
+	return parseCookies(r)[s.auth.SessionCookieName()]
+}
+
+// issueRenewedSession 换发一张新凭据并写进响应。
+// 续期不能影响本次响应：任何异常都只当没续上，下次操作再试。
+func (s *Server) issueRenewedSession(w http.ResponseWriter, r *http.Request) {
+	fresh, err := s.auth.NewSessionWithTTL(auth.SessionTTL)
+	if err != nil {
+		return
+	}
+	for _, c := range s.sessionCookie(fresh, r, auth.SessionTTL) {
+		w.Header().Add("Set-Cookie", c)
+	}
+}
+
 func (s *Server) handleLogin(w *logWriter, r *http.Request) {
 	ip := clientIP(r)
 	// 无密码态没有可校验的密码，登录无意义（应用本来就谁都能进）。
@@ -959,6 +1080,25 @@ func (s *Server) expiredSessionCookie(r *http.Request) []string {
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已退出登录"},
 		map[string]string{"Set-Cookie": s.sessionCookie("", r, 0)[0]})
+}
+
+// handleAuthTouch 是「用户还在用」的信号：前端在真实交互时调它，把会话的
+// 24 小时滑动窗口往后推。与所有请求都自动续期的区别在于信号源 ——
+// 后台轮询也会发请求，如果它们能续期，页面开着不动就永远不过期。
+func (s *Server) handleAuthTouch(w http.ResponseWriter, r *http.Request) {
+	s.renewSessionForInteraction(w, r)
+	// 回给前端剩余寿命，便于它决定多久之后再 touch（也便于排障时确认续期生效）。
+	remainingSec := 0
+	if token := s.currentSessionToken(r); token != "" {
+		if remaining, ok := s.auth.SessionRemaining(token); ok {
+			remainingSec = int(remaining.Seconds())
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"expiresIn": int(auth.SessionTTL.Seconds()),
+		"remaining": remainingSec,
+	}, nil)
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {

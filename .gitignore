@@ -27,9 +27,12 @@ dist/*
 !dist/README.md
 !dist/Android/
 !dist/Windows/
+!dist/Docker/
 dist/Windows/*
 !dist/Windows/README.md
 !dist/Windows/shell/
+# Docker 部署文件入库（镜像定义与说明）；构建上下文与镜像产物不入库
+dist/Docker/build/
 
 # 安卓工程：入库源码，排除工具链、同步产物、构建中间态与签名材料
 dist/Android/node_modules/
@@ -53,6 +56,9 @@ dev-only/
 *.zip
 *.apk
 *.exe
+# 编译产物与手工备份（如 elaina-server.exe.bak-20261205）都不入库：
+# server/bin 是仓库外构建根，里面的东西随时可重建。
+*.exe.*
 *.jks
 *.keystore
 local.properties

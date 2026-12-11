@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -386,6 +386,9 @@ for (const [src, dest] of filesToCopy) {
     const localServer = !['0', 'false'].includes(String(process.env.ELAINA_LOCAL_SERVER || 'true').toLowerCase());
     const serverGoRoot = path.join(projectRoot, 'server');
     const jniRoot = path.join(androidAppRoot, 'android', 'app', 'src', 'main', 'jniLibsServer');
+    // 版本编进二进制：APK 里没有 package.json，服务端不注入版本就只能报占位值，
+    // 界面显示 0.0.0、更新检查把任何发布都当成新版本。
+    const serverVersion = String(JSON.parse(readFileSync(path.join(projectRoot, 'package.json'), 'utf8')).version || '').trim();
 
     // 旧 Node 资源必须先清：只复制不删除会让上次构建的东西一直留在 APK 里。
     await rm(nodeHostDestRoot, { recursive: true, force: true });
@@ -423,7 +426,8 @@ for (const [src, dest] of filesToCopy) {
                 env.CGO_ENABLED = '0';
             }
             const result = spawnSync('go', [
-                'build', '-trimpath', '-buildmode=pie', '-ldflags', '-s -w',
+                'build', '-trimpath', '-buildmode=pie',
+                '-ldflags', '-s -w -X elainachat/server/internal/config.BuildVersion=' + serverVersion,
                 '-o', path.join(outDir, 'libelaina_server.so'),
                 './cmd/elaina-server',
             ], {

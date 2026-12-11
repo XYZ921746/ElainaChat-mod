@@ -124,7 +124,6 @@ func TestProviderEmbeddingValidation(t *testing.T) {
 		name    string
 		payload map[string]any
 	}{
-		{"缺 Key", map[string]any{"baseUrl": "https://x/v1", "model": "m", "input": []string{"x"}}},
 		{"缺地址", map[string]any{"model": "m", "key": "k", "input": []string{"x"}}},
 		{"缺模型", map[string]any{"baseUrl": "https://x/v1", "key": "k", "input": []string{"x"}}},
 		{"缺输入", map[string]any{"baseUrl": "https://x/v1", "model": "m", "key": "k"}},
@@ -212,17 +211,6 @@ func TestProviderInlineKeyWinsOverKeyRef(t *testing.T) {
 	}
 }
 
-func TestProviderMissingKeyAndRef(t *testing.T) {
-	h := New(logx.Discard())
-	rec := httptest.NewRecorder()
-	h.HandleProviderEmbeddings(rec, providerRequest(t, map[string]any{
-		"baseUrl": "https://x/v1", "model": "m", "input": []string{"x"},
-	}))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("缺 Key/ref 应 400，实际 %d：%s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestProviderKeyUnresolvedMarker(t *testing.T) {
 	// keyRef 给了但密钥表没有：回 409 + keyUnresolved，页面据此带 inline key 重试。
 	h := New(logx.Discard())
@@ -240,15 +228,23 @@ func TestProviderKeyUnresolvedMarker(t *testing.T) {
 	}
 }
 
-func TestProviderNoKeyRefNoInlineIs400(t *testing.T) {
-	// 既没 keyRef 也没 inline key：这是真的没配，回 400（不是 409，别让页面白重试）。
+// 空 Key 是合法配置（本地 Ollama 等）：嵌入请求直接发，且不发空 Authorization。
+func TestProviderEmbeddingsKeylessAllowed(t *testing.T) {
+	var gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"data":[{"embedding":[0.1,0.2]}]}`))
+	}))
+	defer upstream.Close()
 	h := New(logx.Discard())
-	h.SetSecretResolver(func(ref string) string { return "" })
 	rec := httptest.NewRecorder()
 	h.HandleProviderEmbeddings(rec, providerRequest(t, map[string]any{
-		"baseUrl": "https://x/v1", "model": "m", "input": []string{"x"},
+		"baseUrl": upstream.URL + "/v1", "model": "bge-m3", "input": []string{"x"},
 	}))
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("应回 400，实际 %d：%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("空 Key 应放行：%d %s", rec.Code, rec.Body.String())
+	}
+	if gotAuth != "" {
+		t.Fatalf("空 Key 不应带 Authorization：%q", gotAuth)
 	}
 }

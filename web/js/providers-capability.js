@@ -250,39 +250,80 @@ function fillMemoryModelSelect() {
     select.value = Array.from(select.options).some((o) => o.value === key) ? key : '';
 }
 
-/** 图片转述实际用的地址 / Key / 模型：取选中的对话模型提供商；未选中（或缺模型）时走单独填写的地址与 Key。 */
-function resolveVisionConfig() {
+/** 当前对话模型指定的图片转述覆盖：null = 没设置；空对 = 明确不用；有效对 = 用这一对。 */
+function chatVisionOverride(chatSettings) {
+    const providerId = String(chatSettings && chatSettings.providerId || '');
+    const model = String(chatSettings && chatSettings.model || '').trim();
+    if (!providerId || !model) return null;
+    return modelVisionPairOverride(chatProviderById(providerId), model);
+}
+
+/**
+ * 图片转述实际用的地址 / Key / 模型：
+ * 当前对话模型在「参数」里指定了转述模型时优先用它；明确「不使用」时停用；
+ * 没覆盖才回落全局绑定（选中的对话模型提供商，或单独填写的地址与 Key）。
+ */
+function resolveVisionConfig(chatSettings) {
     const s = state.settings;
+    const settings = chatSettings || (typeof effectiveChatSettings === 'function' ? effectiveChatSettings() : null);
+    const providers = Array.isArray(s.chatProviders) ? s.chatProviders : [];
+    const override = chatVisionOverride(settings);
+    if (override && typeof override === 'object') {
+        const overrideProviderId = String(override.providerId || '');
+        const overrideModel = String(override.model || '').trim();
+        if (!overrideProviderId && !overrideModel) {
+            return { baseUrl: '', model: '', keyRef: '', key: '', enabled: false, perModel: true };
+        }
+        const overrideProvider = providers.find((p) => p.id === overrideProviderId);
+        const overrideBaseUrl = String(overrideProvider && overrideProvider.baseUrl || '').trim();
+        if (overrideProvider && overrideModel && overrideBaseUrl) {
+            const hasKey = providerSecretConfigured(overrideProvider.id);
+            return {
+                baseUrl: overrideBaseUrl,
+                model: overrideModel,
+                keyRef: hasKey ? 'provider:' + overrideProvider.id : '',
+                // 空 Key 是合法配置：服务端只在 Key 非空时发 Authorization，本地 / 免鉴权网关因此可用。
+                key: '',
+                enabled: true,
+                perModel: true
+            };
+        }
+        // 覆盖项失效（提供商被删 / 地址为空 / 模型名为空）：回落全局，不把这个模型静默变成「不可看图」。
+    }
     const model = String(s.visionModel || '').trim();
     const providerId = String(s.visionProviderId || '');
-    const providers = Array.isArray(s.chatProviders) ? s.chatProviders : [];
     const prov = providerId ? providers.find((p) => p.id === providerId) : null;
     if (prov && model) {
         const hasKey = providerSecretConfigured(prov.id);
+        const baseUrl = String(prov.baseUrl || '').trim();
         return {
-            baseUrl: String(prov.baseUrl || '').trim(),
+            baseUrl,
             model,
-            // 已保存的 Key 只给 keyRef，页面不取值；没有 Key 的本地服务仍给占位串。
+            // 已保存的 Key 只给 keyRef，页面不取值；没有 Key 的本地服务留空，服务端不会发 Authorization。
             keyRef: hasKey ? 'provider:' + prov.id : '',
-            key: hasKey ? '' : 'sk-no-key'
+            key: '',
+            enabled: s.visionEnabled === true && Boolean(baseUrl),
+            perModel: false
         };
     }
     const hasKey = settingSecretConfigured('visionApiKey');
+    const baseUrl = String(s.visionBaseUrl || '').trim();
     return {
-        baseUrl: String(s.visionBaseUrl || '').trim(),
+        baseUrl,
         model,
         keyRef: hasKey ? 'setting:visionApiKey' : '',
-        key: hasKey ? '' : 'sk-no-key'
+        key: '',
+        enabled: s.visionEnabled === true && Boolean(baseUrl && model),
+        perModel: false
     };
 }
 
-function visionReady() {
-    const cfg = resolveVisionConfig();
-    return Boolean(cfg.baseUrl && cfg.model);
+function visionReady(chatSettings) {
+    return resolveVisionConfig(chatSettings).enabled === true;
 }
 
-function visionConfigured() {
-    return state.settings.visionEnabled === true && visionReady();
+function visionConfigured(chatSettings) {
+    return resolveVisionConfig(chatSettings).enabled === true;
 }
 
 function fillVisionSettings() {

@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import { readFrontend, readWebFile, PROVIDERS_FILES, readProviders } from './frontend-sources.mjs';
 import { runChecks, ROOT, wait, freePort } from './check-harness.mjs';
 import { extractFunction as extractFnFrom, extractClass as extractClassFrom, extractVariable, extractTopLevelFunctions, makeVmSandbox, runClassicScripts } from './check-source.mjs';
+import { launchTestBrowser, resolveChromePath, resolvePlaywrightPath } from './test-browser.mjs';
 
 // 共用工具：从真实源码里抠函数 / 类 / 数字常量——抄一份到测试里等于自己测自己，实现改了测试照绿。
 // extractFnFrom / extractClassFrom 统一来自 check-source.mjs（跳过字符串与注释的花括号配对）。
@@ -112,6 +113,16 @@ async function caseProviders(c) {
     }
     c.ok(/inferApiErrorCode\(status, result\?\.payload \|\| null, message\)/.test(relayJs),
         'providerProxyError 把 payload 传给错误分类（否则 code 丢失）');
+    // keyless 模式下页面不持有 Key，keyUnresolved 不会再带 inline Key 重试；它等价于「这家没填 Key」。
+    c.ok(/payload\?\.keyUnresolved === true\) return 'APP_KEY_MISSING'/.test(coreChatJs),
+        '★ keyUnresolved 归类为 APP_KEY_MISSING（不是笼统的请求失败）');
+    c.ok(/还没同步到服务端[\s\S]{0,120}还没有填 API Key/.test(coreChatJs),
+        '★ keyUnresolved 的展示文案改成「这家提供商还没有填 Key」');
+    // 空 Key 是合法配置：页面不按「这家有没有 Key」提前拦，交给上游按 401 说明。
+    c.ok(!/还没有填 API Key：到 设置 → 模型 → 我的模型/.test(core),
+        '★ 聊天不再按「这家没 Key」提前拦（空 Key 交给上游判定）');
+    c.ok(/keyless && !forceInline && !inline && ref && !secretRefHasConfiguredKey\(ref\)/.test(relayJs),
+        '★ 存在表确认没有 Key 且无草稿时不发 keyRef（空 Key 请求不带引用）');
     // 服务端信封的字段是驼峰 baseRespCode（writeChatUpstreamFailure），直连上游的响应是
     // 下划线 base_resp.status_code。只认后者的话，MiniMax 的 1008/1004/1002 会落到 status>=500，
     // 把「额度耗尽 / Key 失效」报成「服务暂时不可用」。
@@ -523,8 +534,11 @@ async function caseModelList(c) {
 
         // 行为用例：直接跑移除函数，钉住「候选模型回到可选段 / 手工模型彻底消失」两种结果。
         const removeSandbox = makeVmSandbox({ state: { settings: {} } });
-        vm.runInContext(extractFnFrom(provSrc, 'removeChatProviderModelById')
-            + '\nglobalThis.removeChatProviderModelById = removeChatProviderModelById;',
+        vm.runInContext([
+            extractFnFrom(provSrc, 'clearModelVisionPairRefs'),
+            extractFnFrom(provSrc, 'removeChatProviderModelById')
+                + '\nglobalThis.removeChatProviderModelById = removeChatProviderModelById;',
+        ].join('\n'),
         removeSandbox, { filename: 'providers-chat.js#remove-model' });
         removeSandbox.state.settings = {
             chatProviders: [
@@ -552,6 +566,43 @@ async function caseModelList(c) {
         // 添加供应商页不再要求“先保存再进详情获取”：保存前就能拉候选。
         check('★ 添加页有「获取模型」入口', /data-ma-fetch/.test(provSrc) && /async function fetchModelAddModels/.test(provSrc), true);
         check('★ 可选模型行只提供「＋ 加入」，不设移除按钮', /cpc-forget-model/.test(provSrc), false);
+    }
+
+    console.log('\n— 失败回退的候选来源 —');
+    {
+        // 只认已配置模型时，只有一张卡且只勾了一个模型（默认模型）的界面没有任何回退候选，
+        // 「失败回退」就成了点不开的死功能；候选清单必须能兜底。
+        const provSrc = readProviders();
+        const fbSandbox = makeVmSandbox({});
+        vm.runInContext(extractFnFrom(provSrc, 'fallbackCandidatePairs')
+            + '\nglobalThis.fallbackCandidatePairs = fallbackCandidatePairs;',
+        fbSandbox, { filename: 'providers-model.js#fallback-candidates' });
+        fbSandbox.chatModelKey = (pair) => String(pair && pair.providerId || '') + '|' + String(pair && pair.model || '');
+        fbSandbox.chatModelLabel = (prov, model) => String(prov && prov.name || '未命名') + ' · ' + String(model || '');
+        fbSandbox.chatModelPairOptions = (providers) => {
+            const out = [];
+            providers.forEach((p) => (Array.isArray(p.selectedModels) ? p.selectedModels : []).forEach((m) => {
+                out.push({ key: p.id + '|' + m, providerId: p.id, model: m, label: p.name + ' · ' + m });
+            }));
+            return out;
+        };
+        const single = [{ id: 'p1', name: 'A', models: ['m1', 'm2', 'm3'], selectedModels: ['m1'] }];
+        check('★ 回退候选只取已配置模型（不把「获取模型」清单全倒出来）',
+            fbSandbox.fallbackCandidatePairs(single, new Set(['p1|m1'])).map((p) => p.key), []);
+        const multi = single.concat([{ id: 'p2', name: 'B', models: [], selectedModels: ['x1'] }]);
+        check('★ 回退候选 = 已配置模型，候选清单不参与',
+            fbSandbox.fallbackCandidatePairs(multi, new Set(['p1|m1'])).map((p) => p.key), ['p2|x1']);
+
+        const addStart = provSrc.indexOf('async function addModelFallback');
+        const addEnd = provSrc.indexOf('async function removeModelFallback', addStart);
+        const addFn = (addStart >= 0 && addEnd > addStart) ? provSrc.slice(addStart, addEnd) : '';
+        check('★ 选中候选清单里的回退模型时先加入已配置（否则会被当失效对清掉）',
+            /prov\.selectedModels[\s\S]{0,200}concat\(\[pair\.model\]\)/.test(addFn), true);
+        check('★ 失败回退仍按顺序追加（多级链）',
+            /s\.fallbackChatModels = chain\.concat\(\[pair\]\)/.test(addFn), true);
+        check('★ 失败回退配置收进悬浮页（总览只留一个入口按钮）',
+            /data-open-fallback/.test(provSrc) && /id="modelFallbackOverlay"/.test(readFrontend()), true);
+        await checkModelFallbackSearchDOM(c, provSrc);
     }
 
     console.log('\n— 走服务端代理（请求构造 / 认证降级 / 响应解析在 Go）—');
@@ -621,7 +672,78 @@ async function caseModelList(c) {
     void postCalls;
 }
 
-// 4. 思考参数的严格网关兼容
+async function checkModelFallbackSearchDOM(c, provSrc) {
+    if (!resolvePlaywrightPath() || !resolveChromePath()) {
+        console.log('  SKIP  回退搜索真实 DOM（环境缺少 Playwright 或 Chrome/Edge；用 node scripts/check-chat.mjs 模型列表 在具备浏览器的环境复核）');
+        return;
+    }
+    const browser = await launchTestBrowser();
+    try {
+        const page = await browser.newPage();
+        await page.setContent('<div id="modelFallbackOverlay" class="hidden"><div id="modelFallbackBody"></div></div>'
+            + '<button id="modelFallbackCloseBtn"></button><button id="modelFallbackDoneBtn"></button>');
+        const source = [
+            extractFnFrom(readFileSync(path.join(ROOT, 'web', 'js', 'ui.js'), 'utf8'), 'escapeHtml'),
+            extractFnFrom(readFileSync(path.join(ROOT, 'web', 'js', 'core-chat.js'), 'utf8'), 'chatProviderById'),
+            ...['chatModelKey', 'parseChatModelKey', 'chatModelLabel', 'chatModelPairOptions'].map((name) => extractFnFrom(readProviders(), name)),
+            'let modelFallbackSearchQuery = \'\';',
+            ...['modelProviderList', 'fallbackCandidatePairs', 'renderModelFallbackPanel', 'filterModelFallbackCandidates', 'bindModelFallbackPanel', 'addModelFallback', 'closeModelFallbackPanel'].map((name) => extractFnFrom(provSrc, name)),
+            'function closeOverlayPanel(overlay) { overlay.classList.add(\'hidden\'); }',
+        ].join('\n');
+        await page.addScriptTag({ content: source });
+        await page.evaluate(() => {
+            window.state = { settings: {
+                defaultChatModel: { providerId: 'p1', model: 'default' },
+                fallbackChatModels: [],
+                chatProviders: [
+                    { id: 'p1', name: 'Alpha', selectedModels: ['default', 'GPT-4o', '翻译模型'] },
+                    { id: 'p2', name: '乙 provider', selectedModels: ['Claude-Sonnet'] },
+                ],
+            } };
+            window.savedFallbacks = [];
+            window.renderChatBindings = () => {};
+            window.renderModelOverview = () => {};
+            window.saveSettings = async () => { window.savedFallbacks.push(JSON.parse(JSON.stringify(state.settings.fallbackChatModels))); };
+            bindModelFallbackPanel();
+            renderModelFallbackPanel();
+        });
+        const candidates = page.locator('[data-mfb-candidate]');
+        const search = page.locator('.mfb-search');
+        c.ok(await candidates.count() === 3, '回退候选有真实可搜索标记，默认模型不进候选');
+        await search.fill('gpt-4O');
+        c.ok(await page.locator('[data-mfb-candidate]:visible').count() === 1
+            && await page.locator('[data-mfb-add="p1|GPT-4o"]').isVisible(), '输入事件按模型名过滤且不区分大小写');
+        await search.fill('翻译');
+        c.ok(await page.locator('[data-mfb-candidate]:visible').count() === 1
+            && await page.locator('[data-mfb-add="p1|翻译模型"]').isVisible(), '中文候选可搜索');
+        await search.fill('  乙 PROVIDER  ');
+        c.ok(await page.locator('[data-mfb-candidate]:visible').count() === 1
+            && await page.locator('[data-mfb-add="p2|Claude-Sonnet"]').isVisible(), '提供商名、大小写和首尾空白按现有规则过滤');
+        await search.fill('没有匹配的模型');
+        c.ok(await page.locator('[data-mfb-candidate]:visible').count() === 0, '无匹配时全部候选隐藏');
+        await search.fill('');
+        c.ok(await page.locator('[data-mfb-candidate]:visible').count() === 3, '清空查询恢复全部候选');
+        await search.fill('gpt');
+        await page.locator('[data-mfb-add="p1|GPT-4o"] .mfb-candidate-label').click();
+        await page.waitForFunction(() => window.savedFallbacks.length === 1);
+        const selected = await page.evaluate(() => ({
+            chain: state.settings.fallbackChatModels,
+            saved: window.savedFallbacks,
+            candidates: [...document.querySelectorAll('[data-mfb-add]')].map((el) => el.getAttribute('data-mfb-add')),
+            visible: [...document.querySelectorAll('[data-mfb-candidate]')].filter((el) => getComputedStyle(el).display !== 'none').length,
+        }));
+        c.ok(JSON.stringify(selected.chain) === JSON.stringify([{ providerId: 'p1', model: 'GPT-4o' }])
+            && JSON.stringify(selected.saved) === JSON.stringify([selected.chain]), '过滤后点击内部标签仍添加原 key，回退链和静默保存不变');
+        c.ok(selected.candidates.length === 2 && selected.visible === 0
+            && await page.locator('[data-mfb-add="p1|GPT-4o"]').count() === 0, '添加后原候选移除，当前搜索继续过滤其余候选');
+        await page.locator('.mfb-search').fill('');
+        c.ok(await page.locator('[data-mfb-candidate]:visible').count() === 2, '添加后清空查询恢复其余候选');
+        await page.close();
+    } finally {
+        await browser.close();
+    }
+}
+
 // 没有哪个思考字段全网通用（参考 hermes-agent #34786）：先发 → 400 点名参数 → 按点名剥参数重试；
 // 认 thinking 的网关一次成功，不认的自动重发，其它 400 照常抛错。测试用假 fetch 真跑 callOpenAICompatibleChat。
 
@@ -780,6 +902,184 @@ async function caseStopAndAuth(c) {
     }
 }
 
+// 6. 模型级参数：只存覆盖、算法优先模型、思考强度与图片转述模型按模型覆盖、归一化与移除清理。
+async function caseModelParams(c) {
+    const configSrc = readFileSync(path.join(ROOT, 'web', 'js', 'core-config.js'), 'utf8');
+    const chatSrc = readFileSync(path.join(ROOT, 'web', 'js', 'chat.js'), 'utf8');
+    const coreChatSrc = readFileSync(path.join(ROOT, 'web', 'js', 'core-chat.js'), 'utf8');
+    const capSrc = readWebFile(path.join('js', 'providers-capability.js'));
+    const provSrc = readProviders();
+    const persistSrc = readFileSync(path.join(ROOT, 'web', 'js', 'persistence.js'), 'utf8');
+    const html = readFrontend();
+
+    console.log('\n=== 模型级参数 ===');
+    {
+        // 行为：chatSamplingOpts 先看请求 settings 上的 modelSampling，再回落全局。
+        const sb = makeVmSandbox({ state: { settings: { optTemperature: '0.8', optTopP: '' } } });
+        vm.runInContext([
+            extractVariable(configSrc, 'CHAT_SAMPLING_FIELDS'),
+            extractFnFrom(configSrc, 'normalizeSamplingInput'),
+            extractFnFrom(chatSrc, 'chatSamplingOpts'),
+        ].join('\n'), sb, { filename: 'chat.js#model-sampling' });
+        const sample = (settings) => JSON.stringify(sb.chatSamplingOpts(settings));
+        c.ok(sample(null) === JSON.stringify({ temperature: 0.8 }), '★ 无模型覆盖时用全局值');
+        const override = { modelSampling: { enabled: true, temperature: { enabled: true, value: 0.3 }, topP: { enabled: false, value: 0.9 } } };
+        c.ok(sample(override) === JSON.stringify({ temperature: 0.3 }), '★ 模型覆盖优先，字段关闭 = 不发送');
+        const allOff = { modelSampling: { enabled: true, temperature: { enabled: false, value: 1 }, topP: { enabled: false, value: 1 } } };
+        c.ok(sample(allOff) === '{}', '★ 模型覆盖打开但字段全关 = 一个都不发');
+        const disabled = { modelSampling: { enabled: false, temperature: { enabled: true, value: 0.3 } } };
+        c.ok(sample(disabled) === JSON.stringify({ temperature: 0.8 }), '★ 模型覆盖总开关关闭 = 回落全局');
+    }
+    {
+        // 行为：思考强度先看模型覆盖档位，再回落全局；thinking 布尔量由档位派生。
+        const sb = makeVmSandbox({ state: { settings: { thinkingEffort: 'high' } } });
+        vm.runInContext([
+            extractVariable(coreChatSrc, 'THINKING_EFFORTS'),
+            extractFnFrom(chatSrc, 'chatThinkingOpts'),
+        ].join('\n'), sb, { filename: 'chat.js#model-thinking' });
+        const thinking = (settings) => JSON.stringify(sb.chatThinkingOpts(settings));
+        c.ok(thinking(null) === JSON.stringify({ thinking: true, thinkingEffort: 'high' }), '★ 无模型覆盖时用全局思考档位');
+        c.ok(thinking({ modelThinkingEffort: 'off' }) === JSON.stringify({ thinking: false, thinkingEffort: 'off' }), '★ 模型覆盖 off = 这个模型不思考');
+        c.ok(thinking({ modelThinkingEffort: 'max' }) === JSON.stringify({ thinking: true, thinkingEffort: 'max' }), '★ 模型覆盖 max 优先于全局');
+    }
+    {
+        // 行为：归一化收敛脏值；空对表示「明确不使用图片转述」，半截对回落跟随全局。
+        const sb = makeVmSandbox({});
+        vm.runInContext([
+            extractVariable(configSrc, 'CHAT_SAMPLING_FIELDS'),
+            extractVariable(coreChatSrc, 'THINKING_EFFORTS'),
+            extractFnFrom(configSrc, 'normalizeSamplingInput'),
+            extractFnFrom(configSrc, 'normalizeModelSamplingEntry'),
+            extractFnFrom(configSrc, 'normalizeModelThinkingEffort'),
+            extractFnFrom(configSrc, 'normalizeModelVisionPair'),
+            extractFnFrom(configSrc, 'normalizeProviderModelSettings'),
+        ].join('\n'), sb, { filename: 'core-config.js#model-params-normalize' });
+        const p = { modelSettings: {
+            m: { sampling: { enabled: true, temperature: { enabled: true, value: 9 }, topP: { enabled: true, value: 0.5 } }, thinkingEffort: 'max', visionModelPair: { providerId: 'p2', model: 'vl' } },
+            empty: { sampling: { enabled: false } },
+            bad: 'x',
+            half: { visionModelPair: { providerId: 'p2', model: '' } },
+            off: { visionModelPair: { providerId: '', model: '' } },
+            badEffort: { thinkingEffort: 'ultra' },
+        } };
+        sb.normalizeProviderModelSettings(p);
+        c.ok(Boolean(p.modelSettings && p.modelSettings.m) && p.modelSettings.m.thinkingEffort === 'max', '★ 合法思考档位保留');
+        c.ok(Boolean(p.modelSettings && p.modelSettings.m && p.modelSettings.m.visionModelPair)
+            && p.modelSettings.m.visionModelPair.providerId === 'p2', '★ 合法转述模型对保留');
+        c.ok(Boolean(p.modelSettings && p.modelSettings.off && p.modelSettings.off.visionModelPair)
+            && p.modelSettings.off.visionModelPair.providerId === '', '★ 空对保留为「明确不使用」');
+        c.ok(!p.modelSettings || !p.modelSettings.half, '★ 半截转述对按无效覆盖丢弃');
+        c.ok(!p.modelSettings || !p.modelSettings.badEffort, '★ 非法思考档位丢弃');
+        c.ok(Boolean(p.modelSettings && p.modelSettings.m && p.modelSettings.m.sampling)
+            && p.modelSettings.m.sampling.temperature.enabled === false, '★ 超范围采样值被禁用');
+        c.ok(!p.modelSettings || !p.modelSettings.empty, '★ 未启用的空采样记录不落盘');
+        c.ok(!p.modelSettings || !p.modelSettings.bad, '★ 非对象记录被丢弃');
+    }
+    {
+        // 行为：resolveVisionConfig 按当前对话模型取覆盖；空对 = 停用；无覆盖 = 全局。
+        const sb = makeVmSandbox({
+            state: { settings: {
+                chatProviders: [
+                    { id: 'p1', baseUrl: 'https://chat.example/v1' },
+                    { id: 'p2', baseUrl: 'https://vision.example/v1' },
+                ],
+                visionEnabled: false, visionProviderId: '', visionModel: '', visionBaseUrl: '', visionApiKey: '',
+            } },
+            providerSecretConfigured: () => true,
+            settingSecretConfigured: () => true,
+        });
+        vm.runInContext([
+            extractFnFrom(coreChatSrc, 'modelSettingsEntry'),
+            extractFnFrom(coreChatSrc, 'modelVisionPairOverride'),
+            extractFnFrom(coreChatSrc, 'chatProviderById'),
+            extractFnFrom(capSrc, 'chatVisionOverride'),
+            extractFnFrom(capSrc, 'resolveVisionConfig'),
+        ].join('\n'), sb, { filename: 'providers-capability.js#vision-override' });
+        const resolve = (settings) => JSON.parse(JSON.stringify(sb.resolveVisionConfig(settings)));
+        sb.state.settings.chatProviders[0].modelSettings = { m1: { visionModelPair: { providerId: 'p2', model: 'vl-model' } } };
+        let cfg = resolve({ providerId: 'p1', model: 'm1' });
+        c.ok(cfg.enabled === true && cfg.model === 'vl-model' && /vision\.example/.test(cfg.baseUrl),
+            '★ 模型指定的转述模型优先生效');
+        sb.state.settings.chatProviders[0].modelSettings.m1.visionModelPair = { providerId: '', model: '' };
+        cfg = resolve({ providerId: 'p1', model: 'm1' });
+        c.ok(cfg.enabled === false, '★ 「不使用图片转述」= 停用');
+        delete sb.state.settings.chatProviders[0].modelSettings.m1.visionModelPair;
+        cfg = resolve({ providerId: 'p1', model: 'm1' });
+        c.ok(cfg.enabled === false, '★ 无覆盖且全局未启用 = 停用');
+    }
+    {
+        // 无 Key 的视觉提供商：请求体不再带占位 Key，服务端因此不会发 Authorization。
+        const sb = makeVmSandbox({
+            state: { settings: {
+                chatProviders: [{ id: 'p1', baseUrl: 'http://127.0.0.1:11434/v1' }],
+                visionEnabled: true, visionProviderId: 'p1', visionModel: 'm', visionBaseUrl: '', visionApiKey: '',
+            } },
+            providerSecretConfigured: () => false,
+            settingSecretConfigured: () => false,
+        });
+        vm.runInContext([
+            extractFnFrom(coreChatSrc, 'modelSettingsEntry'),
+            extractFnFrom(coreChatSrc, 'modelVisionPairOverride'),
+            extractFnFrom(coreChatSrc, 'chatProviderById'),
+            extractFnFrom(capSrc, 'chatVisionOverride'),
+            extractFnFrom(capSrc, 'resolveVisionConfig'),
+        ].join('\n'), sb, { filename: 'providers-capability.js#vision-keyless' });
+        const cfg = JSON.parse(JSON.stringify(sb.resolveVisionConfig()));
+        c.ok(cfg.enabled === true && cfg.key === '' && cfg.keyRef === '',
+            '★ 无 Key 的视觉提供商不再发送 sk-no-key 占位凭据');
+    }
+    {
+        // 行为：移除模型同步清掉该模型的参数，以及其它模型把它当转述模型的覆盖。
+        const sb = makeVmSandbox({ state: { settings: {} } });
+        vm.runInContext([
+            extractFnFrom(provSrc, 'clearModelVisionPairRefs'),
+            extractFnFrom(provSrc, 'removeChatProviderModelById'),
+        ].join('\n'), sb, { filename: 'providers-chat.js#remove-model-params' });
+        sb.state.settings = {
+            chatProviders: [
+                { id: 'p1', models: [], selectedModels: ['m1', 'm2'], modelSettings: { m1: { sampling: { enabled: true } }, m2: { thinkingEffort: 'high' } } },
+                { id: 'p2', models: [], selectedModels: ['x1', 'x2'], modelSettings: { x1: { visionModelPair: { providerId: 'p1', model: 'm1' } }, x2: { thinkingEffort: 'high' } } },
+            ],
+            fallbackChatModels: [],
+        };
+        sb.removeChatProviderModelById('p1', 'm1');
+        const left = sb.state.settings.chatProviders[0].modelSettings;
+        const other = sb.state.settings.chatProviders[1].modelSettings;
+        c.ok(Boolean(left && !left.m1 && left.m2), '★ 移除模型同步清掉该模型的参数');
+        c.ok(Boolean(other && !other.x1 && other.x2), '★ 其它模型指向被删模型的转述绑定一并清掉');
+        sb.removeChatProviderModelById('p1', 'm2');
+        c.ok(!sb.state.settings.chatProviders[0].modelSettings, '★ 最后一条参数清空后连空表一起删');
+        // 删除提供商：清掉所有指向它的转述绑定；同一模型的其它参数保留。
+        sb.state.settings.chatProviders = [
+            { id: 'p2', modelSettings: {
+                x1: { visionModelPair: { providerId: 'p1', model: 'm1' } },
+                x2: { thinkingEffort: 'high', visionModelPair: { providerId: 'p3', model: 'y' } },
+            } },
+            { id: 'p3' },
+        ];
+        sb.clearModelVisionPairRefs('p1', '');
+        const afterProvider = sb.state.settings.chatProviders[0].modelSettings;
+        c.ok(Boolean(afterProvider && !afterProvider.x1 && afterProvider.x2), '★ 删除提供商清掉指向它的转述绑定');
+        c.ok(Boolean(afterProvider && afterProvider.x2.thinkingEffort === 'high'
+            && afterProvider.x2.visionModelPair && afterProvider.x2.visionModelPair.providerId === 'p3'),
+        '★ 指向其它提供商的转述绑定与同模型其它参数保留');
+    }
+    {
+        const toSettings = extractFnFrom(coreChatSrc, 'chatProviderToSettings');
+        c.ok(/modelSampling/.test(toSettings) && /modelThinkingEffort/.test(toSettings),
+            '★ chatProviderToSettings 把模型级采样与思考档位带进请求 settings');
+        c.ok(/modelVisionPairOverride/.test(extractFnFrom(capSrc, 'chatVisionOverride')),
+            '★ 图片转述配置从模型参数表取');
+        c.ok(!/chatSamplingOpts\(\)/.test(chatSrc) && !/chatThinkingOpts\(\)/.test(chatSrc),
+            '★ 采样 / 思考调用都传入当前生效的模型 settings');
+        c.ok(/normalizeProviderModelSettings\(p\)/.test(persistSrc), '★ 加载设置时归一化模型参数表');
+        c.ok(/id="modelParamsOverlay"/.test(html) && /cpc-model-params/.test(html), '★ 我的模型行有「参数」入口，浮层已就位');
+        c.ok(/data-mps-thinking-effort/.test(provSrc) && /data-mps-vision-pair/.test(provSrc),
+            '★ 浮层含思考强度与图片转述模型两组控件');
+        c.ok(/modelParamsOverlay/.test(readWebFile(path.join('css', 'settings.css'))), '浮层样式在 settings.css');
+    }
+}
+
 // 按命令行参数过滤用例（便于只跑其中一段）
 const only = process.argv[2];
 const allCases = [
@@ -789,6 +1089,7 @@ const allCases = [
     { name: '思考参数网关兼容', fn: caseThinkingCompat },
     { name: '消息形状合并', fn: caseMessageShape },
     { name: '授权策略与停止按钮', fn: caseStopAndAuth },
+    { name: '模型级参数', fn: caseModelParams },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only)) : allCases;
 

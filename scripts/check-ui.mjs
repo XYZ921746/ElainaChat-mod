@@ -1706,6 +1706,65 @@ async function caseSecretInputMask(c) {
         passwordFields.join('、'));
 }
 
+// 会话设定的模型下拉是自绘面板：滚轮必须在面板内滚动选项，不能被页面滚动监听当成"页面滚了"而收起。
+async function caseConversationModelWheel(c) {
+    const browser = await launchTestBrowser();
+    try {
+        const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+        const baseCss = readFileSync(path.join(WEB, 'css', 'base.css'), 'utf8');
+        const shell = readFileSync(path.join(WEB, 'js', 'shell.js'), 'utf8');
+        await page.setContent('<style>' + baseCss + '</style>'
+            + '<div id="conversationPromptCard"><select id="conversationModelSelect" class="modal-input"></select></div>');
+        await page.addScriptTag({ content: `
+            const MOBILE_BREAKPOINT = 980;
+            const elements = {};
+            const state = {};
+            function isMobile() { return false; }
+            let selectedByChange = '';
+            ${shell}
+            window.readWheelState = function () {
+                const panel = document.querySelector('.cselect-panel');
+                return panel ? { open: true, scrollTop: panel.scrollTop } : { open: false, scrollTop: 0 };
+            };
+        ` });
+        await page.evaluate(() => {
+            const select = document.getElementById('conversationModelSelect');
+            for (let i = 0; i < 30; i++) {
+                const option = document.createElement('option');
+                option.value = 'provider|model-' + i;
+                option.textContent = '测试提供商 / 模型 ' + i;
+                select.appendChild(option);
+            }
+            select.value = 'provider|model-0';
+            select.addEventListener('change', () => { selectedByChange = select.value; });
+            initSettingsDropdowns();
+        });
+        await page.locator('#conversationModelSelect').click();
+        const panel = page.locator('.cselect-panel');
+        c.ok(await panel.count() === 1 && await panel.isVisible(), '模型下拉能打开自绘选项面板');
+        const box = await panel.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        // 滚轮事件按当前指针位置命中元素：鼠标移动后先让浏览器处理一次命中测试，紧接着发 wheel 会落到旧元素上。
+        await page.waitForTimeout(100);
+        await page.mouse.wheel(0, 240);
+        await page.waitForTimeout(120);
+        const wheeled = await page.evaluate(() => window.readWheelState());
+        c.ok(wheeled.open, '★ 在模型选项面板内滚动滚轮不会把面板收起');
+        c.ok(wheeled.scrollTop > 0, '★ 滚轮真的滚动了模型选项（scrollTop > 0）');
+        await page.locator('.cselect-panel .model-combo-item').nth(8).click();
+        const picked = await page.evaluate(() => ({
+            value: document.getElementById('conversationModelSelect').value,
+            changed: selectedByChange,
+            open: !!document.querySelector('.cselect-panel'),
+        }));
+        c.ok(picked.value === 'provider|model-8' && picked.changed === 'provider|model-8' && !picked.open,
+            '滚动后点击选项仍写回 select 并派发 change，随后正常收起');
+        await page.close();
+    } finally {
+        await browser.close();
+    }
+}
+
 const allCases = [
     { name: '主题系统', fn: caseTheme, from: 'check-theme' },
     { name: '日记浏览', fn: caseDiary, from: 'check-diary' },
@@ -1715,6 +1774,7 @@ const allCases = [
     { name: '原生响应形状', fn: caseNativeResponse, from: 'check-native-response' },
     { name: '场景背景资源包', fn: caseSceneBackgrounds, from: 'check-scene-backgrounds' },
     { name: '密钥输入框掩码', fn: caseSecretInputMask, from: 'check-secret-input' },
+    { name: '会话模型滚轮', fn: caseConversationModelWheel, from: 'check-conversation-model-wheel' },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only) || x.from.includes(only)) : allCases;
 

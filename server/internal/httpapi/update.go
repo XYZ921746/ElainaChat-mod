@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
+	"time"
 
 	"elainachat/server/internal/updatecheck"
 )
@@ -19,14 +21,43 @@ type updateResponse struct {
 
 // handleAppUpdate 只做检测与提示，不做自我更新。
 func (s *Server) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
-	result := s.update.Check(r.Context())
+	custom := strings.TrimSpace(r.URL.Query().Get("source"))
+	var result updatecheck.Result
+	if custom != "" {
+		release, err := updatecheck.FetchCustomSource(r.Context(), custom, 0)
+		if err != nil {
+			result = updatecheck.Result{
+				OK:        false,
+				Code:      "CUSTOM_SOURCE",
+				Message:   err.Error(),
+				CheckedAt: time.Now().UnixMilli(),
+			}
+		} else {
+			result = updatecheck.Result{
+				OK:        true,
+				CheckedAt: time.Now().UnixMilli(),
+				Release:   release,
+			}
+		}
+	} else {
+		result = s.update.Check(r.Context())
+	}
 	response := updateResponse{
 		Result:  result,
 		Current: s.cfg.Version,
 		Edition: s.cfg.Edition,
 	}
 	if result.OK && result.Release != nil {
-		summary := updatecheck.BuildSummary(result.Release, s.cfg.Version, s.cfg.Edition, result.Release.URL)
+		page := result.Release.URL
+		if page == "" {
+			page = updatecheck.DefaultReleasePage
+		}
+		summary := updatecheck.BuildSummary(result.Release, s.cfg.Version, s.cfg.Edition, page)
+		// BuildSummary 默认只放行 https 发布页；自定义源本身已由用户明确配置为 http/https，
+		// 它的发布页沿用同一协议，不能因为不是 https 就静默换成官方发布页。
+		if custom != "" && summary.PageURL == "" && updatecheck.IsHTTPURL(page) {
+			summary.PageURL = page
+		}
 		response.Summary = &summary
 	}
 	writeJSON(w, http.StatusOK, response, nil)

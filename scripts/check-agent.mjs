@@ -193,6 +193,8 @@ async function caseContinue(c) {
         { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '浏览器操作成功' },
         // 联网搜索与浏览器共用同一插入形态，这条登记保持"新增成功路径必须显式登记"纪律。
         { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '联网搜索结果' },
+        { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '网瘾鱼学习结果' },
+        { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '学习记录写入' },
     ];
     const continueLines = html.split('\n')
         .filter((l) => !l.trim().startsWith('//') && !l.trim().startsWith('*'))
@@ -1583,7 +1585,7 @@ async function caseOps(c) {
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-continue.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-browser.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent.js'), 'utf8');
-    const expectOps = ['file_ls', 'file_read', 'file_write', 'file_delete', 'pc_command', 'phone', 'app_memory', 'recall_search', 'browser', 'web_search', 'agent_help'];
+    const expectOps = ['file_ls', 'file_read', 'file_write', 'file_delete', 'pc_command', 'phone', 'app_memory', 'recall_search', 'browser', 'bili_learn', 'learn_save', 'web_search', 'agent_help'];
     const noDecl = expectOps.filter((n) => !agentSrc.includes("name: '" + n + "'"));
     c.ok(noDecl.length === 0, 'agent.js 声明了全部电脑 / 手机 / 应用操作', noDecl.join(','));
     const noWire = [

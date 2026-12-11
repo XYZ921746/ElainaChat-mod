@@ -1,0 +1,58 @@
+# CI 构建用的镜像定义（GitHub Actions 推 GHCR）。
+#
+# 与另外两份的分工：
+#   Dockerfile.ci   构建上下文是**仓库根**（CI 里 checkout 出来就是完整仓库）
+#   Dockerfile.src  构建上下文是 install.sh 组装的小目录（server/ web/ skills/）
+#   Dockerfile      装已编好的二进制（离线构建）
+#
+# 三份内容高度相似，但不合并：它们的 COPY 源路径不同，硬塞一份会让本地与 CI
+# 都要先摆好同一种目录布局 —— 多一层隐式约定，出问题时报错也更难懂。
+
+FROM golang:1.27-alpine AS build
+
+ENV CGO_ENABLED=0 \
+    GOFLAGS=-trimpath
+
+WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+
+COPY server/ ./
+
+ARG VERSION=dev
+RUN go build \
+        -ldflags "-s -w -X elainachat/server/internal/config.BuildVersion=${VERSION}" \
+        -o /out/elaina-server \
+        ./cmd/elaina-server
+
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata su-exec \
+    && addgroup -g 1000 elaina \
+    && adduser -u 1000 -G elaina -s /sbin/nologin -D elaina
+
+WORKDIR /app
+COPY --from=build /out/elaina-server /app/elaina-server
+COPY web /app/web
+COPY skills /app/skills
+COPY dist/Docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+RUN chmod +x /app/elaina-server /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /data /mods \
+    && chown -R elaina:elaina /app /data /mods
+
+ENV ELAINA_APP_ROOT=/app \
+    DATA_DIR=/data \
+    MODS_DIR=/mods \
+    HOST=0.0.0.0 \
+    PORT=3999 \
+    ELAINA_HTTPS=0 \
+    OPEN_BROWSER=0 \
+    TZ=Asia/Shanghai
+
+EXPOSE 3999
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:3999/api/server-info || exit 1
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

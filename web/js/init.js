@@ -65,6 +65,14 @@ function startMultiDeviceSync() {
                     && window.ElainaRdVisual && typeof window.ElainaRdVisual.apply === 'function') {
                     window.ElainaRdVisual.apply();
                 }
+                if (has('elaina_auto_update_check')
+                    && window.ElainaUpdate && typeof window.ElainaUpdate.syncAutoToggle === 'function') {
+                    window.ElainaUpdate.syncAutoToggle();
+                }
+                if ((has('elaina_update_source') || has('elaina_update_source_url'))
+                    && window.ElainaUpdate && typeof window.ElainaUpdate.syncSourceControls === 'function') {
+                    window.ElainaUpdate.syncSourceControls();
+                }
                 if (keys.some((k) => k.indexOf('elaina_plugin') === 0 || k === 'elaina_plugins_enabled')
                     && window.ElainaMods && typeof window.ElainaMods.loadAll === 'function') {
                     window.ElainaMods.loadAll().catch(() => { /* 插件失败不影响其它同步 */ });
@@ -167,6 +175,8 @@ async function init() {
     loadUserProfile();
     // 成就系统与「星屑之日」生日模式：必须排在 Store.bootstrap() 之后 refresh（见 ready 闸门）—— 其脚本在 bootstrap 之前求值，那时 Store 缓存为空，读到的成就表必空、生日状态必丢；生日模式住在 birthday 插件里，收到 app-ready 广播后自己读盘并启动看门狗。
     try { if (window.ElainaAchievements) window.ElainaAchievements.refresh(); } catch (e) { /* 忽略 */ }
+    // 网瘾鱼自动学习：Store 已加载、模型可用后再排期；只影响开启该模式的桌面端。
+    try { if (typeof initBiliAutoLearning === 'function') initBiliAutoLearning(); } catch (e) { /* 忽略 */ }
     // 多设备实时同步。只在 Web 生效：APK 单设备且 Store 走本机服务，不存在"别的设备改了"。
     startMultiDeviceSync();
     elements.textInput.value = '';
@@ -199,6 +209,7 @@ async function init() {
         showInitialState();
         // 地址栏里是哪一页就先落在哪一页（/notes/、/settings/model/ 这类），并且必须在首帧门放行与公告之前完成：否则刷新会先闪一下首页。
         try { window.ElainaRouter?.applyInitial?.(); } catch (e) { console.warn('[Router] 首屏路由应用失败（按对话页继续）', e); }
+        try { if (typeof applyStoredChromeState === 'function') applyStoredChromeState(); } catch (e) { /* 侧栏 / 顶栏状态失败不阻塞启动 */ }
         const announcementPending = openAnnouncementDeferred();
         startAnnouncements();
         // 提前 return 不能漏掉与电脑路径共用的启动收尾：定时任务轮询（漏了手机的定时任务永不触发）与 app-ready（漏了插件永远等不到启动信号）。
@@ -220,6 +231,7 @@ async function init() {
     }
     // 桌面路径同理：会话 / 首页已定，再按地址栏打开目标页；同样排在公告与首帧门之前。
     try { window.ElainaRouter?.applyInitial?.(); } catch (e) { console.warn('[Router] 首屏路由应用失败（按对话页继续）', e); }
+    try { if (typeof applyStoredChromeState === 'function') applyStoredChromeState(); } catch (e) { /* 侧栏 / 顶栏状态失败不阻塞启动 */ }
     const announcementPending = openAnnouncementDeferred();
     startAnnouncements();
     setInterval(checkScheduledTasks, 30000);

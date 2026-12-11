@@ -287,6 +287,8 @@ func (s *Session) start() error {
 		"--disable-background-networking",
 		"--disable-features=Translate,MediaRouter",
 		"--disable-gpu",
+		"--mute-audio",
+		"--autoplay-policy=user-gesture-required",
 		"--window-size=1280,900",
 		"about:blank",
 	}

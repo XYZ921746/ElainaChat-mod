@@ -152,7 +152,15 @@ async function refreshServerLogCache(forceFull) {
         }
         params.set('limit', String(SERVER_LOG_FETCH_LIMIT));
         const response = await fetch('/api/logs/tail?' + params.toString(), { cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) {
+            // 会话过期后这个 15 秒轮询会一直打 401，把日志查看器刷满真正的告警；
+            // 判定交给 session-guard，它负责在用户空闲时把页面送去登录页。
+            if (response.status === 401 && window.ElainaSession) {
+                window.ElainaSession.watch(response);
+                stopServerLogPolling();
+            }
+            return;
+        }
         const payload = await response.json().catch(() => null);
         if (!payload || payload.ok !== true || !Array.isArray(payload.entries)) return;
         // 服务端回新→旧；缓存按时间正序，报告与渲染都顺着时间读。

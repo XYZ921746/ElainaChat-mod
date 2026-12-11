@@ -274,7 +274,7 @@ function appendAgentVisibleMessage(textValue) {
     conv.updatedAt = new Date().toISOString();
     saveConversations();
     if (state.currentConversationId === conv.id && !state.notesMode && !state.diaryMode
-        && !state.memoryPageMode
+        && !state.memoryPageMode && !state.achievementsMode
         && !document.getElementById(`msg-${safeAttrId(msg.id)}`)) {
         renderMessage(msg);
     }
@@ -417,7 +417,7 @@ async function continueAgentLoop() {
         conv.updatedAt = new Date().toISOString();
         saveConversations();
         removeThinkingMessage();
-        if (state.currentConversationId === conv.id && !state.notesMode && !state.diaryMode && !state.memoryPageMode
+        if (state.currentConversationId === conv.id && !state.notesMode && !state.diaryMode && !state.memoryPageMode && !state.achievementsMode
             && !document.getElementById(`msg-${safeAttrId(aiMessage.id)}`)) {
             renderMessage(aiMessage);
         }

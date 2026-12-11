@@ -20,7 +20,10 @@ import (
 )
 
 const (
-	SessionTTL = 7 * 24 * time.Hour
+	// SessionTTL 是「多久没有任何操作就失效」，不是「登录后多久失效」。
+	// 每次用户交互都会换发一张新凭据（滑动续期），所以一直用就不会掉；
+	// 停手 24 小时才失效。后台轮询不算操作，否则页面开着不动也会永久续期。
+	SessionTTL = 24 * time.Hour
 )
 
 // 与 Node crypto.scrypt 的默认参数一致；salt 按 hex 字符串的 UTF-8 字节参与计算，

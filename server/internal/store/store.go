@@ -1853,6 +1853,12 @@ func randomBase36(n int) string {
 	return string(buf)
 }
 
+// ParseSettings 解析设置包原文。导出给服务端内部读取方（如外部接口读默认对话模型）：
+// 设置包的形状只该有一处解析，重复实现必然在字段口径上分叉。
+func ParseSettings(raw string) (map[string]any, bool) {
+	return parseSettings(raw)
+}
+
 func parseSettings(raw string) (map[string]any, bool) {
 	var parsed map[string]any
 	decoder := json.NewDecoder(strings.NewReader(raw))

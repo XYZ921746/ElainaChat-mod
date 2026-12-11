@@ -130,7 +130,7 @@ function conversationBotAvatarValue(conv) {
     return typeof conversationBotAvatar === 'function' ? conversationBotAvatar(conv) : '';
 }
 
-/** 把草稿画进头像按钮：没有草稿时显示跟随人设卡的回落头像。 */
+/** 把草稿画进头像按钮：没有草稿时显示默认头像。 */
 function refreshConversationBotEditor() {
     const conv = getCurrentConversation();
     const btn = elements.conversationBotAvatarBtn;
@@ -218,10 +218,345 @@ function refreshHeaderModelPill() {
     const convModel = (typeof effectiveConversationModel === 'function') ? String(effectiveConversationModel() || '') : '';
     const defaultModel = (typeof activeChatSettings === 'function') ? String(activeChatSettings().model || '') : '';
     elements.rdModelLabel.textContent = convModel || defaultModel || 'BYOK 模型';
+    // 模型名长度会改变胶囊宽度，挂绳的落点要跟着重算。
+    if (typeof syncConversationPromptConnector === 'function') {
+        if (window.requestAnimationFrame) window.requestAnimationFrame(syncConversationPromptConnector);
+        else window.setTimeout(syncConversationPromptConnector, 16);
+    }
 }
 
+function syncConversationPromptPill() {
+    const pill = document.getElementById('rdModelPill');
+    if (!pill) return;
+    const on = Boolean(state.conversationPromptMode);
+    pill.classList.toggle('is-open', on);
+    pill.setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+
+let conversationPromptRopeAnchor = null;
+let conversationPromptHoleBase = null;
+let conversationPromptSwayRaf = 0;
+let conversationPromptMoveRaf = 0;
+let conversationPromptMovePoint = null;
+const conversationPromptDrag = {
+    x: 0, y: 0, vx: 0, vy: 0, rot: 0, vrot: 0,
+    active: false, pointerId: null,
+    startX: 0, startY: 0, baseX: 0, baseY: 0, bounds: null
+};
+
+function conversationPromptDragEl() {
+    const card = elements.conversationPromptCard;
+    return card ? card.querySelector('.conversation-prompt-drag') : null;
+}
+function conversationPromptHoleEl() {
+    const card = elements.conversationPromptCard;
+    return card ? card.querySelector('.conversation-prompt-hole') : null;
+}
+function conversationPromptClamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+}
+
+/** 挂绳从按钮底边到孔心；拖动速度给绳子一点滞后弯曲，松手后速度归零。 */
+function drawConversationPromptRope(vx, vy) {
+    const card = elements.conversationPromptCard;
+    const svg = card && card.querySelector('.conversation-prompt-hang');
+    const paths = svg ? svg.querySelectorAll('path') : [];
+    const hole = conversationPromptHoleEl();
+    if (!card || !paths.length || !hole || !conversationPromptHoleBase || !conversationPromptRopeAnchor
+        || !card.classList.contains('has-hang')) return;
+    const sx = conversationPromptRopeAnchor.x;
+    const sy = conversationPromptRopeAnchor.y;
+    const ex = conversationPromptHoleBase.x + conversationPromptDrag.x;
+    const ey = conversationPromptHoleBase.y + conversationPromptDrag.y;
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const bend = conversationPromptClamp((Number(vx) || 0) * 0.9 + dx * 0.06, -50, 50);
+    const lagY = conversationPromptClamp((Number(vy) || 0) * 0.4, -24, 24);
+    const d = 'M ' + sx.toFixed(1) + ' ' + sy.toFixed(1)
+        + ' C ' + (sx + dx * 0.3 + bend).toFixed(1) + ' ' + (sy + dy * 0.55 + lagY).toFixed(1)
+        + ', ' + (sx + dx * 0.7 + bend * 0.4).toFixed(1) + ' ' + (sy + dy * 0.45 + lagY * 0.4).toFixed(1)
+        + ', ' + ex.toFixed(1) + ' ' + ey.toFixed(1);
+    paths.forEach(function (path) { path.setAttribute('d', d); });
+}
+
+/** 卡片绕孔心转动：孔留在绳端，卡片本体像挂件一样摆。 */
+function setConversationPromptDrag(x, y, vx, vy, rotOverride) {
+    const dragEl = conversationPromptDragEl();
+    const hole = conversationPromptHoleEl();
+    if (!dragEl || !hole) return;
+    const d = conversationPromptDrag;
+    d.x = x;
+    d.y = y;
+    d.vx = vx || 0;
+    d.vy = vy || 0;
+    const rot = conversationPromptClamp(rotOverride == null
+        ? x * 0.025 + d.vx * 0.35
+        : rotOverride, -8, 8);
+    d.rot = rot;
+    dragEl.style.transform = 'translate3d(' + x.toFixed(2) + 'px, ' + y.toFixed(2) + 'px, 0) rotate(' + rot.toFixed(2) + 'deg)';
+    hole.style.transform = 'translate(-50%, -50%) translate(' + x.toFixed(2) + 'px, ' + y.toFixed(2) + 'px)';
+    drawConversationPromptRope(d.vx, d.vy);
+}
+
+function resetConversationPromptDrag() {
+    stopConversationPromptSway();
+    cancelConversationPromptMove();
+    const d = conversationPromptDrag;
+    d.x = 0; d.y = 0; d.vx = 0; d.vy = 0; d.rot = 0; d.vrot = 0;
+    d.active = false;
+    d.pointerId = null;
+    const dragEl = conversationPromptDragEl();
+    const hole = conversationPromptHoleEl();
+    if (dragEl) dragEl.style.transform = '';
+    if (hole) hole.style.transform = '';
+    drawConversationPromptRope(0, 0);
+}
+
+function stopConversationPromptSway() {
+    if (!conversationPromptSwayRaf) return;
+    if (window.cancelAnimationFrame) window.cancelAnimationFrame(conversationPromptSwayRaf);
+    conversationPromptSwayRaf = 0;
+}
+
+/** 松手只晃一两下：孔与位置不动，卡片绕孔做阻尼摆动，最后回正。 */
+function startConversationPromptSway() {
+    stopConversationPromptSway();
+    const d = conversationPromptDrag;
+    if (d.active) return;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || Math.abs(d.rot) < 0.05) {
+        setConversationPromptDrag(d.x, d.y, 0, 0, 0);
+        return;
+    }
+    let last = performance.now();
+    const step = (now) => {
+        if (d.active) { conversationPromptSwayRaf = 0; return; }
+        const dt = Math.max(0.5, Math.min(2.5, (now - last) / 16.667));
+        last = now;
+        d.vrot += -d.rot * 0.09 * dt;
+        d.vrot *= Math.pow(0.85, dt);
+        d.rot += d.vrot * dt;
+        // 位置保持落点不动，只把角速度和倾角传给挂绳，让绳子跟着轻微回弹。
+        setConversationPromptDrag(d.x, d.y, d.vrot * 12, 0, d.rot);
+        if (Math.abs(d.rot) < 0.15 && Math.abs(d.vrot) < 0.15) {
+            conversationPromptSwayRaf = 0;
+            setConversationPromptDrag(d.x, d.y, 0, 0, 0);
+            return;
+        }
+        conversationPromptSwayRaf = window.requestAnimationFrame(step);
+    };
+    conversationPromptSwayRaf = window.requestAnimationFrame(step);
+}
+
+/** 卡片位置写进 data/：用户挪到哪里就停在哪里，刷新 / 重新打开后仍在该位置。 */
+function persistConversationPromptCardPosition() {
+    if (!window.Store || typeof Store.setItem !== 'function') return;
+    try {
+        Store.setItem('elaina_rd_prompt_card_pos', JSON.stringify({
+            x: Math.round(conversationPromptDrag.x),
+            y: Math.round(conversationPromptDrag.y)
+        }));
+        if (typeof Store._flush === 'function') Store._flush();
+    } catch (e) { /* 持久化失败只影响下次打开 */ }
+}
+
+function loadConversationPromptCardPosition() {
+    if (!window.Store || typeof Store.getItem !== 'function') return { x: 0, y: 0 };
+    try {
+        const raw = Store.getItem('elaina_rd_prompt_card_pos');
+        if (!raw) return { x: 0, y: 0 };
+        const p = JSON.parse(raw);
+        return {
+            x: Number.isFinite(Number(p && p.x)) ? Number(p.x) : 0,
+            y: Number.isFinite(Number(p && p.y)) ? Number(p.y) : 0
+        };
+    } catch (e) { return { x: 0, y: 0 }; }
+}
+
+/** 只保留屏幕边缘：整张卡片都可以拖到视口内的任意位置，不再有 ±220 / ±40 这类硬范围。 */
+function conversationPromptCardBounds() {
+    const card = elements.conversationPromptCard;
+    if (!card) return null;
+    const rect = card.getBoundingClientRect();
+    if (!rect.width) return null;
+    const minX = 8 - rect.left;
+    const maxX = window.innerWidth - 8 - rect.right;
+    const minY = 8 - rect.top;
+    const maxY = window.innerHeight - 8 - rect.bottom;
+    return {
+        minX: minX > maxX ? 0 : minX,
+        maxX: minX > maxX ? 0 : maxX,
+        minY: minY > maxY ? 0 : minY,
+        maxY: minY > maxY ? 0 : maxY
+    };
+}
+
+/** 打开卡片 / 顶栏放下 / 窗口变化时恢复用户挪过的位置；拖动中不抢当前位置。 */
+function applyConversationPromptCardPosition() {
+    if (!state.conversationPromptMode || conversationPromptDrag.active || conversationPromptSwayRaf) return;
+    const card = elements.conversationPromptCard;
+    if (!card || card.classList.contains('hidden') || !card.classList.contains('has-hang')) return;
+    const bounds = conversationPromptCardBounds();
+    if (!bounds) return;
+    const saved = loadConversationPromptCardPosition();
+    setConversationPromptDrag(
+        conversationPromptClamp(saved.x, bounds.minX, bounds.maxX),
+        conversationPromptClamp(saved.y, bounds.minY, bounds.maxY),
+        0, 0, 0
+    );
+}
+
+/** 指针移动按帧合并：高回报率鼠标一帧内会发很多次事件，直接写样式会把布局抖动带进拖动。 */
+function applyConversationPromptPointer(clientX, clientY) {
+    const d = conversationPromptDrag;
+    if (!d.active) return;
+    const b = d.bounds || { minX: -1e6, maxX: 1e6, minY: -1e6, maxY: 1e6 };
+    const x = conversationPromptClamp(d.baseX + clientX - d.startX, b.minX, b.maxX);
+    const y = conversationPromptClamp(d.baseY + clientY - d.startY, b.minY, b.maxY);
+    const vx = conversationPromptClamp(x - d.x, -40, 40);
+    const vy = conversationPromptClamp(y - d.y, -40, 40);
+    const prevRot = d.rot;
+    setConversationPromptDrag(x, y, vx, vy);
+    d.vrot = conversationPromptClamp(d.rot - prevRot, -0.8, 0.8);
+}
+
+function cancelConversationPromptMove() {
+    if (conversationPromptMoveRaf) {
+        if (window.cancelAnimationFrame) window.cancelAnimationFrame(conversationPromptMoveRaf);
+        conversationPromptMoveRaf = 0;
+    }
+    conversationPromptMovePoint = null;
+}
+
+/** 从卡片的页头拖动：只移动外壳与孔，绳子的起点仍钉在模型按钮上。 */
+function initConversationPromptDrag() {
+    const card = elements.conversationPromptCard;
+    const head = card && card.querySelector('.conversation-prompt-head');
+    const dragEl = conversationPromptDragEl();
+    if (!card || !head || !dragEl || head._cpcDragBound) return;
+    head._cpcDragBound = true;
+
+    function endDrag(e) {
+        if (!conversationPromptDrag.active) return;
+        if (e && e.pointerId != null && e.pointerId !== conversationPromptDrag.pointerId) return;
+        cancelConversationPromptMove();
+        if (e && e.type === 'pointerup') applyConversationPromptPointer(e.clientX, e.clientY);
+        conversationPromptDrag.active = false;
+        conversationPromptDrag.pointerId = null;
+        card.classList.remove('is-dragging');
+        try {
+            if (e && head.hasPointerCapture && head.hasPointerCapture(e.pointerId)) head.releasePointerCapture(e.pointerId);
+        } catch (err) { /* 指针已失效时忽略 */ }
+        // 落点立刻记住；不平移回弹，只让卡片绕孔晃一两下再回正。
+        conversationPromptDrag.vx = 0;
+        conversationPromptDrag.vy = 0;
+        setConversationPromptDrag(conversationPromptDrag.x, conversationPromptDrag.y, 0, 0, conversationPromptDrag.rot);
+        persistConversationPromptCardPosition();
+        startConversationPromptSway();
+    }
+
+    head.addEventListener('pointerdown', function (e) {
+        if (!state.conversationPromptMode || !card.classList.contains('has-hang')) return;
+        if (e.button != null && e.button !== 0) return;
+        if (e.target && e.target.closest && e.target.closest('button, a, input, textarea, select, label')) return;
+        e.preventDefault();
+        stopConversationPromptSway();
+        cancelConversationPromptMove();
+        // 边界必须按卡片的未变换位置算：用当前 transform 后的矩形会把已有偏移当成额外余量，
+        // 鼠标点一下（没有位移）也会把卡片从最右侧夹回原处。
+        conversationPromptDrag.bounds = conversationPromptCardBounds();
+        if (!conversationPromptDrag.bounds) return;
+        conversationPromptDrag.active = true;
+        conversationPromptDrag.pointerId = e.pointerId;
+        conversationPromptDrag.vrot = 0;
+        conversationPromptDrag.startX = e.clientX;
+        conversationPromptDrag.startY = e.clientY;
+        conversationPromptDrag.baseX = conversationPromptDrag.x;
+        conversationPromptDrag.baseY = conversationPromptDrag.y;
+        card.classList.add('is-dragging');
+        try { head.setPointerCapture(e.pointerId); } catch (err) { /* 老 WebView 没有指针捕获 */ }
+    });
+
+    head.addEventListener('pointermove', function (e) {
+        if (!conversationPromptDrag.active || e.pointerId !== conversationPromptDrag.pointerId) return;
+        e.preventDefault();
+        if (!window.requestAnimationFrame) {
+            applyConversationPromptPointer(e.clientX, e.clientY);
+            return;
+        }
+        conversationPromptMovePoint = { x: e.clientX, y: e.clientY };
+        if (conversationPromptMoveRaf) return;
+        conversationPromptMoveRaf = window.requestAnimationFrame(function () {
+            conversationPromptMoveRaf = 0;
+            const point = conversationPromptMovePoint;
+            conversationPromptMovePoint = null;
+            if (point) applyConversationPromptPointer(point.x, point.y);
+        });
+    });
+
+    head.addEventListener('dragstart', function (e) { e.preventDefault(); });
+
+    head.addEventListener('pointerup', endDrag);
+    head.addEventListener('pointercancel', endDrag);
+    head.addEventListener('lostpointercapture', endDrag);
+}
+
+/** 挂绳从模型按钮底边中点绕到卡片顶部中央的孔里；按钮不可见（窄屏）或顶栏卷起时不画。 */
+function syncConversationPromptConnector() {
+    const card = elements.conversationPromptCard;
+    if (!card) return;
+    const pill = document.getElementById('rdModelPill');
+    const svg = card.querySelector('.conversation-prompt-hang');
+    const hole = conversationPromptHoleEl();
+    if (!state.conversationPromptMode || !pill || !svg || !hole || card.classList.contains('hidden')
+        || document.documentElement.classList.contains('rd-topbar-hidden')) {
+        card.classList.remove('has-hang');
+        conversationPromptRopeAnchor = null;
+        conversationPromptHoleBase = null;
+        resetConversationPromptDrag();
+        return;
+    }
+    const cr = card.getBoundingClientRect();
+    const pr = pill.getBoundingClientRect();
+    if (!cr.width || !pr.width) {
+        card.classList.remove('has-hang');
+        conversationPromptRopeAnchor = null;
+        conversationPromptHoleBase = null;
+        resetConversationPromptDrag();
+        return;
+    }
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // 绳子 SVG 覆盖整个视口，路径直接用屏幕坐标：拖卡片时只重画路径，不动 SVG 本身。
+    svg.style.left = (-cr.left).toFixed(1) + 'px';
+    svg.style.top = (-cr.top).toFixed(1) + 'px';
+    svg.setAttribute('viewBox', '0 0 ' + vw + ' ' + vh);
+    svg.setAttribute('width', String(vw));
+    svg.setAttribute('height', String(vh));
+    conversationPromptRopeAnchor = { x: pr.left + pr.width / 2, y: pr.bottom };
+    conversationPromptHoleBase = { x: cr.left + cr.width / 2, y: cr.top + 10 };
+    card.classList.add('has-hang');
+    applyConversationPromptCardPosition();
+    drawConversationPromptRope(conversationPromptDrag.vx, conversationPromptDrag.vy);
+}
+
+initConversationPromptDrag();
+
+window.addEventListener('resize', function () {
+    if (!state.conversationPromptMode) return;
+    if (window.requestAnimationFrame) window.requestAnimationFrame(syncConversationPromptConnector);
+    else window.setTimeout(syncConversationPromptConnector, 16);
+});
+
+let conversationPromptCloseTimer = null;
+
 function openConversationPromptEditor() {
-    const conv = getCurrentConversation();
+    // 首页还没有当前对话时先建一份新对话：胶囊/「会话人设」要调的是会话级模型与人设，
+    // 直接弹「请先进入对话」或跳全局设置都会让人以为入口坏了。
+    let conv = getCurrentConversation();
+    if (!conv && typeof createConversation === 'function') {
+        try { conv = createConversation(); } catch (e) { conv = null; }
+    }
     if (!conv) {
         showCustomAlert('请先进入一个对话，再设置当前会话的人设。', '当前会话设定');
         return;
@@ -236,10 +571,21 @@ function openConversationPromptEditor() {
     if (elements.conversationBotNameInput) elements.conversationBotNameInput.value = String(conv.botName || '');
     refreshConversationBotEditor();
     updateConversationPromptCount();
-    elements.conversationPromptOverlay.classList.remove('hidden');
-    elements.conversationPromptOverlay.classList.add('flex');
-    // preventScroll：弹层里有「绑定的人设卡」和「这段对话的 bot」两组，聚焦世界观时
-    //   浏览器会把内容滚下去，标题与上面两组被顶出可视区；只给焦点、不带着滚。
+    // 书签式卡片浮在聊天右侧：不挡输入栏，也不切换页面模式。
+    state.conversationPromptMode = true;
+    if (conversationPromptCloseTimer) { clearTimeout(conversationPromptCloseTimer); conversationPromptCloseTimer = null; }
+    elements.conversationPromptCard.classList.remove('is-closing');
+    elements.conversationPromptCard.classList.remove('hidden');
+    syncConversationPromptPill();
+    // 先同步一次：挂绳与上次保存的位置在首帧就位，再交给 rAF 处理入场动画中的尺寸变化。
+    syncConversationPromptConnector();
+    if (window.requestAnimationFrame) window.requestAnimationFrame(syncConversationPromptConnector);
+    // 入场是 .36s 的展开动画；结束后再量一次卡片上沿，绳子才正好接到卡片。
+    window.setTimeout(syncConversationPromptConnector, 400);
+    const body = elements.conversationPromptCard.querySelector('.conversation-prompt-body');
+    if (body) body.scrollTop = 0;
+    // preventScroll：卡片里有「绑定的人设卡」和「这段对话的 bot」两组，聚焦世界观时
+    //   浏览器会把卡片内容滚下去，标题与上面两组被顶出可视区；只给焦点、不带着滚。
     setTimeout(() => {
         try { elements.conversationWorldInput.focus({ preventScroll: true }); }
         catch (e) { elements.conversationWorldInput.focus(); }
@@ -247,9 +593,48 @@ function openConversationPromptEditor() {
 }
 
 function closeConversationPromptEditor() {
-    elements.conversationPromptOverlay.classList.add('hidden');
-    elements.conversationPromptOverlay.classList.remove('flex');
+    if (!state.conversationPromptMode) return;
+    state.conversationPromptMode = false;
+    syncConversationPromptPill();
+    // 关闭时保留当前拖动位置卷回；位置已经写进 Store，下次打开还停在这里。
+    stopConversationPromptSway();
+    cancelConversationPromptMove();
+    conversationPromptDrag.active = false;
+    conversationPromptDrag.pointerId = null;
+    elements.conversationPromptCard.classList.remove('is-dragging');
     elements.conversationPromptError.classList.add('hidden');
+    const card = elements.conversationPromptCard;
+    if (!card) return;
+    if (conversationPromptCloseTimer) { clearTimeout(conversationPromptCloseTimer); conversationPromptCloseTimer = null; }
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) {
+        card.classList.remove('is-closing');
+        card.classList.add('hidden');
+        card.classList.remove('has-hang');
+        resetConversationPromptDrag();
+        return;
+    }
+    card.classList.add('is-closing');
+    conversationPromptCloseTimer = window.setTimeout(() => {
+        conversationPromptCloseTimer = null;
+        card.classList.add('hidden');
+        card.classList.remove('is-closing');
+        card.classList.remove('has-hang');
+        resetConversationPromptDrag();
+    }, 280);
+}
+
+/** 切到其它整页 / 换对话时收起卡片；聊天视图本身不动。 */
+function hideConversationPromptCard() {
+    if (!state.conversationPromptMode) return;
+    state.conversationPromptMode = false;
+    if (conversationPromptCloseTimer) { clearTimeout(conversationPromptCloseTimer); conversationPromptCloseTimer = null; }
+    elements.conversationPromptCard.classList.remove('is-closing');
+    elements.conversationPromptCard.classList.add('hidden');
+    elements.conversationPromptCard.classList.remove('has-hang');
+    resetConversationPromptDrag();
+    elements.conversationPromptError.classList.add('hidden');
+    syncConversationPromptPill();
 }
 
 function saveConversationPrompt() {
@@ -272,7 +657,7 @@ function saveConversationPrompt() {
     // 会话模型：选了有效对才存；''（跟随默认）或失效对清成 null，读侧见 core-chat.js 的 conversationChatSettings。
     const pickedPair = parseChatModelKey(conversationModelPickKey);
     conv.modelPair = (pickedPair.providerId && pickedPair.model) ? { providerId: pickedPair.providerId, model: pickedPair.model } : null;
-    // 这段对话的 bot 身份：名字 / 头像；留空 = 跟随人设卡（读侧见 cards.js 的 conversationBotName / conversationBotAvatar）。
+    // 这段对话的 bot 身份：名字 / 头像；名字留空跟随人设卡，头像留空使用默认头像（读侧见 cards.js）。
     conv.botName = botName;
     conv.botAvatar = botAvatar;
     conv.updatedAt = new Date().toISOString();
@@ -524,7 +909,7 @@ function buildLegacyRoleplayMessages(text, options = {}) {
         addPart(1, `# 内部配音字段（不要展示给用户）
 完成正文后，在同一条输出末尾追加日语朗读稿，并严格包裹在 <voice_jp> 与 </voice_jp> 标签中。只翻译正文中的对白（正文语言不变），不翻译括号、方括号或动作描写。标签及其内容是客户端内部字段，客户端会自动删除，禁止解释该字段。没有可朗读对白时输出空的 <voice_jp></voice_jp>。`);
     }
-    const memoryBlock = formatMemoryForPrompt(MEMORY_DAYS);
+    const memoryBlock = formatMemoryForPrompt(MEMORY_DAYS, text);
     const related = getRelatedMemories(text);
     if (memoryBlock || related.length) {
         addPart(1, `# 记忆使用规则

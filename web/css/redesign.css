@@ -549,6 +549,8 @@ html.rd #mainContent > header .quote-chip {
 
 html.rd #mainContent > header .quote-chip .text-pink-500 { color: var(--rd-accent) !important; }
 html.rd #quoteFavBtn { color: var(--rd-text-3) !important; }
+html.rd #quoteFavBtn.is-active { color: var(--rd-warn) !important; }
+html.rd #quoteFavBtn.is-active svg { fill: currentColor; }
 
 html.rd .header-memory-btn {
     height: 32px !important;
@@ -585,9 +587,6 @@ html.rd .header-theme-switch .theme-seg {
 html.rd .header-theme-switch .theme-seg:hover { color: var(--rd-text) !important; background: var(--rd-hover) !important; }
 html.rd .header-theme-switch .theme-seg.is-active { color: var(--rd-accent) !important; background: var(--rd-accent-soft) !important; }
 html.rd .header-theme-switch .theme-seg svg { width: 14px !important; height: 14px !important; }
-
-html.rd #showSidebar { color: var(--rd-text-2) !important; border-radius: 8px; }
-html.rd #showSidebar:hover { background: var(--rd-hover) !important; color: var(--rd-text) !important; }
 
 html.rd #announcePanel {
     background: var(--rd-surface) !important;
@@ -642,17 +641,11 @@ html.rd .message-item-ai::before {
     content: "";
     left: 0;
     border: 0;
-    /* 伊蕾娜头像用应用图标（与侧栏 logo 同一份素材），取景与左上角 logo 一致：全图 cover */
+    /* 默认头像用应用图标（与侧栏 logo 同一份素材），取景与左上角 logo 一致：全图 cover */
     background: var(--rd-avatar-ai-bg) url("/icons/icon-512.png") center / cover no-repeat;
 }
-/* 本对话绑定了人设卡：头像换成卡名首字（renderMessage 在行根节点下发
-   is-bound-card + data-card-initial），图标只代表"跟随全局"的那一位 */
-html.rd .message-item-ai.is-bound-card::before {
-    content: attr(data-card-initial);
-    border: 1px solid var(--rd-avatar-ai-border);
-    background: var(--rd-avatar-ai-bg);
-}
-/* 这段对话自定义了 bot 头像：优先级高于绑卡首字，用行内 --rd-ai-avatar 的图片覆盖 */
+/* 这段对话自定义了 bot 头像：用行内 --rd-ai-avatar 的图片覆盖默认图标；
+   没有自定义时始终是默认图标，不随绑定的人设卡换成首字。 */
 html.rd .message-item-ai.has-bot-avatar::before {
     content: "";
     border: 0;
@@ -663,8 +656,8 @@ html.rd .message-item-ai.has-bot-avatar::before {
    显示层直接摁掉，宁缺勿重。 */
 html.rd #conversationHistory .message-item-ai .ai-msg-avatar { display: none !important; }
 
-/* 对话列表行的头像（桌面侧栏与手机首页列表同源）：绑卡 = 卡名首字，
-   跟随全局 = 应用图标；手机列表复用 .mmc-avatar 当容器，这里只管桌面容器与通用样式。 */
+/* 对话列表行的头像（桌面侧栏与手机首页列表同源）：自定义头像 = 图片，
+   未设置 = 应用图标；不随绑定人设卡换成卡名首字。 */
 html.rd .conv-row-avatar {
     flex: none;
     width: 30px;
@@ -681,7 +674,6 @@ html.rd .conv-row-avatar {
 }
 html.rd .conv-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 html.rd .mmc-avatar .conv-avatar-img { border-radius: inherit; }
-html.rd .conv-avatar-chip { display: inline-block; line-height: 1; }
 html.rd .message-item-user::before {
     /* 首字与头像都由用户资料下发（CSS 变量，见 data.js 的 applyUserProfileToUi）；
        没设头像时回落到首字 + 主题底色 */
@@ -1277,8 +1269,6 @@ html.rd #diaryEmpty { color: var(--rd-text-3) !important; }
 
 /* 成就 */
 
-html.rd #achievementsOverlay { z-index: 100001; }
-html.rd #achievementsOverlay .modal-panel { width: min(760px, 100%) !important; max-height: 88dvh !important; }
 html.rd .ach-count {
     color: var(--rd-accent) !important;
     background: var(--rd-accent-soft) !important;
@@ -1371,12 +1361,8 @@ html.rd #marketOverlay .text-\[11px\] { color: var(--rd-text-3) !important; }
 html.rd #marketOverlay .btn-secondary { font-size: 10.5px !important; }
 html.rd #marketPrereqToggle { color: var(--rd-text-3) !important; }
 
-/* 设置 */
-
-html.rd #settingsOverlay { z-index: 100001; }
-
-/* 情景演绎舞台（galgame）必须盖过上面的整页层：舞台自带 z-index 是 45 / 950，
-   而设置/成就/市场已抬到 100001，否则从「设置 → 插件 → 打开情景演绎」进舞台会变成"设置页挡在前面"。 */
+/* 情景演绎舞台（galgame）必须盖过整页浮层与普通弹窗：舞台自带 z-index 是 45 / 950，
+   否则从「设置 → 插件 → 打开情景演绎」进舞台会变成"整页浮层挡在前面"。 */
 html.rd #galgameLayer,
 html.rd #live2d-call-host { z-index: 100012; }
 
@@ -1802,7 +1788,6 @@ html.rd[data-theme-template="majo"][data-theme="dark"] .bubble-ai {
     html.rd #settingsContent { grid-column: 1; padding: 16px 14px 26px !important; }
 
     html.rd #achList { grid-template-columns: 1fr !important; padding: 14px !important; }
-    html.rd #achievementsOverlay .modal-panel,
     html.rd #marketOverlay .modal-panel { width: 100% !important; max-height: 92dvh !important; }
     html.rd #marketList { grid-template-columns: 1fr !important; }
     html.rd .modal-panel { border-radius: var(--rd-radius-md) !important; }
@@ -1929,7 +1914,9 @@ html.rd .store-save-alert {
     box-shadow: 0 12px 30px rgb(0 0 0 / 0.18);
     opacity: 0;
     pointer-events: none;
-    z-index: 80;
+    /* 提示条是全局状态：要压在设置 / 成就 / 市场整页（100001）与插件设置（100010）之上，
+       但仍低于确认框（100020）。 */
+    z-index: 100018;
     transition: opacity .18s ease, transform .18s ease;
 }
 html.rd .store-save-alert.toast-ok { border-color: var(--rd-ok); }
@@ -1939,3 +1926,5 @@ html.rd .store-save-alert.is-visible {
     opacity: 1;
     transform: translate(-50%, 0);
 }
+
+

@@ -1,6 +1,4 @@
-# ElainaChat mod（Go 服务端版）
-
-> 本目录是 **Go 服务端版本**，仓库里只有这一套服务端实现：启动脚本、Windows 打包与开发文档都以 `server/` 为准。
+# ElainaChat mod
 
 本地优先的 BYOK AI 角色聊天应用。程序本体只内置**文字聊天 + Agent 能力**，角色的呈现方式与界面细节交给**可装可卸的扩展包（mod）**：宿主不认识任何具体插件，插件只通过一份收窄的 host API 与固定的宿主插槽接入。
 
@@ -28,6 +26,9 @@
 ## 目录
 
 - 下载与安装
+  - Docker 一条命令部署（Linux / NAS / 软路由）
+  - 电脑版（WebView2 外壳，推荐）
+  - 安卓版
 - 从源码运行
 - 双端能力对比
 - 扩展包（Mod）
@@ -42,6 +43,51 @@
 ## 下载与安装
 
 到 [Releases](https://github.com/XYZ921746/ElainaChat-mod/releases/latest) 下载对应平台的包，文件名**以 Releases 页面实际列出的为准**。
+
+### Docker 一条命令部署（Linux / NAS / 软路由）
+
+镜像预构建、多架构（x86_64 / arm64），目标机只需要 docker，不需要 Go、不需要源码：
+
+```bash
+mkdir elainachat
+cd elainachat
+sudo docker run -itd -p 3999:3999 \
+  -v $PWD/data:/data \
+  -v $PWD/mods:/mods \
+  -e TZ=Asia/Shanghai \
+  --name elainachat \
+  --restart unless-stopped \
+  ghcr.io/xyz921746/elainachat-mod:latest
+```
+
+打开 `http://<机器IP>:3999` 即可。数据与插件在当前目录的 `data/`、`mods/`，升级镜像不丢。
+
+升级：
+
+```bash
+sudo docker pull ghcr.io/xyz921746/elainachat-mod:latest
+sudo docker rm -f elainachat
+# 再执行一次上面的 docker run（数据在 $PWD/data，不会丢）
+```
+
+- **不需要 `-e ALLOWED_HOSTS`**：Host 头是纯 IP 字面量时直接放行（DNS rebinding 靠域名，
+  IP 直连没有可劫持的域名）。用域名反代访问时才需要把它加进 `ALLOWED_HOSTS`。
+- 绑定挂载目录的属主会被容器入口自动修正，root 建的目录也能直接写。
+- 端口映射左边可换（`-p 8080:3999`），右边固定 3999。
+- 首次进入没有访问密码 —— 请在 **设置 → 高级 → 访问密码** 设一个，否则同网段
+  任何人都能操作（含 Agent 执行与文件读写）。
+
+排错（架构不符 `exec format error` / 容器出网 / `unhealthy` 提示）见
+[`dist/Docker/INSTALL.md`](dist/Docker/INSTALL.md)。
+
+不想用预构建镜像时，可以让脚本在目标机上从源码构建（同样只需 docker，不需要 Go）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/XYZ921746/ElainaChat-mod/main/dist/Docker/install.sh | sh
+```
+
+脚本参数（`--port` / `--network` / `--upgrade` / `--uninstall` 等）见
+[`dist/Docker/README.md`](dist/Docker/README.md)。
 
 ### 电脑版（WebView2 外壳，推荐）
 

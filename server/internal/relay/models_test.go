@@ -3,6 +3,7 @@ package relay
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,6 +199,116 @@ func TestProviderModelsKeyRefAndKeyUnresolved(t *testing.T) {
 	}))
 	if rec.Code != http.StatusConflict || providerJSON(t, rec.Body.Bytes())["keyUnresolved"] != true {
 		t.Fatalf("缺失 keyRef 应回 409：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAnthropicModelsURLLimitPreservesQuery(t *testing.T) {
+	cases := []struct{ input, want string }{
+		{"https://gw.example/v1/models", "https://gw.example/v1/models?limit=1000"},
+		{"https://gw.example/v1/models?beta=true", "https://gw.example/v1/models?beta=true&limit=1000"},
+		{"https://gw.example/models?a=hello%20world&b=x+y", "https://gw.example/models?a=hello%20world&b=x+y&limit=1000"},
+		{"https://gw.example/models?a", "https://gw.example/models?a&limit=1000"},
+		{"https://gw.example/models?a=1&a=2", "https://gw.example/models?a=1&a=2&limit=1000"},
+		{"https://gw.example/models?limit=50", "https://gw.example/models?limit=50"},
+		{"https://gw.example/models?foo=limit&limit=50", "https://gw.example/models?foo=limit&limit=50"},
+		{"https://gw.example/models?%6cimit=50", "https://gw.example/models?%6cimit=50"},
+		{"https://gw.example/models?LIMIT=50", "https://gw.example/models?LIMIT=50&limit=1000"},
+		{"https://gw.example/models?beta=true#fragment", "https://gw.example/models?beta=true&limit=1000#fragment"},
+		{"https://gw.example/models#fragment", "https://gw.example/models?limit=1000#fragment"},
+		{"https://gw.example/models?", "https://gw.example/models?limit=1000"},
+		{"https://gw.example/models?a=1&", "https://gw.example/models?a=1&limit=1000"},
+	}
+	for _, tc := range cases {
+		if got := anthropicModelsURLWithLimit(tc.input); got != tc.want {
+			t.Fatalf("anthropicModelsURLWithLimit(%q) = %q，期望 %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestProviderModelsAnthropicExistingQuery(t *testing.T) {
+	var queries []string
+	upstream, count := modelsUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		queries = append(queries, r.URL.RawQuery)
+		if n == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"authentication_error"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-x"}]}`))
+	})
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderModels(rec, providerRequest(t, map[string]any{
+		"endpoint": upstream.URL + "/v1/models?api-version=2026-01&tag=a%20b#ignored", "apiFormat": "anthropic", "key": "sk-ant",
+	}))
+	if providerJSON(t, rec.Body.Bytes())["ok"] != true {
+		t.Fatalf("带 query 的 Anthropic 模型请求失败：%s", rec.Body.String())
+	}
+	if *count != 2 || queries[0] != "api-version=2026-01&tag=a%20b&limit=1000" || queries[1] != "api-version=2026-01&tag=a%20b" {
+		t.Fatalf("query 顺序、转义或第二次 Bearer 地址被改写：%v（请求 %d 次）", queries, *count)
+	}
+}
+
+func TestProviderModelsAnthropicEmptyKeySendsNoAuth(t *testing.T) {
+	var got http.Header
+	upstream, count := modelsUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		got = r.Header.Clone()
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-x"}]}`))
+	})
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderModels(rec, providerRequest(t, map[string]any{
+		"endpoint": upstream.URL + "/v1/models", "apiFormat": "anthropic", "key": "",
+	}))
+	if providerJSON(t, rec.Body.Bytes())["ok"] != true {
+		t.Fatalf("空 Key 的免鉴权 Anthropic 列表应放行：%s", rec.Body.String())
+	}
+	if *count != 1 || got.Get("x-api-key") != "" || got.Get("Authorization") != "" || got.Get("anthropic-version") != anthropicVersion {
+		t.Fatalf("空 Key 不应发送认证头，且应只尝试一次：count=%d headers=%v", *count, got)
+	}
+}
+
+func TestProviderModelsInlineKeyWinsOverKeyRef(t *testing.T) {
+	var auth string
+	upstream, _ := modelsUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		auth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"data":[{"id":"m"}]}`))
+	})
+	h := New(logx.Discard())
+	h.SetSecretResolver(func(ref string) string { return "from-store" })
+	rec := httptest.NewRecorder()
+	h.HandleProviderModels(rec, providerRequest(t, map[string]any{
+		"endpoint": upstream.URL + "/models", "apiFormat": "openai-compatible",
+		"key": "inline-key", "keyRef": "provider:p1",
+	}))
+	if auth != "Bearer inline-key" {
+		t.Fatalf("显式 Key 应优先于 keyRef：%q", auth)
+	}
+}
+
+func TestProviderModelsAnthropicRetryStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			upstream, count := modelsUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"message":"denied"}}`))
+			})
+			h := New(logx.Discard())
+			rec := httptest.NewRecorder()
+			h.HandleProviderModels(rec, providerRequest(t, map[string]any{
+				"endpoint": upstream.URL + "/v1/models", "apiFormat": "anthropic", "key": "k",
+			}))
+			want := int32(2)
+			if status >= 500 {
+				want = 1
+			}
+			if *count != want {
+				t.Fatalf("HTTP %d 应请求 %d 次，实际 %d", status, want, *count)
+			}
+			if providerJSON(t, rec.Body.Bytes())["ok"] != false {
+				t.Fatalf("HTTP %d 不应被当成功：%s", status, rec.Body.String())
+			}
+		})
 	}
 }
 

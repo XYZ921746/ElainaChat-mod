@@ -57,6 +57,8 @@
         phone_action: '手机',
         organize_memory: '整理记忆',
         browser_action: '浏览器',
+        bili_learn: '网瘾鱼',
+        learn_save: '学习记录',
         web_search: '搜索',
     };
 
@@ -89,6 +91,9 @@
         if (/整理记忆|记忆整理/.test(name)) return void callAction('organizeMemory');
         // 浏览器锚定开头，与「电脑命令」不冲突：[操作:电脑命令 start chrome] 是命令，不是浏览器操作。
         if (/^(浏览器|网页|打开网址)/.test(name)) return void callAction('agentBrowserOperation', name);
+        // 网瘾鱼只读学习与写学习记录：先于文件分支判断（避免“学习记录”被泛文件词吃掉）。
+        if (/^(网瘾鱼|B站学习|哔哩学习|学习视频|学一下)/i.test(name)) return void callAction('agentBiliLearn', name);
+        if (/^学习记录/.test(name)) return void callAction('agentLearnSave', name);
         // 搜索必须排在文件分支之前并锚定开头，否则「查看文件 搜索记录.txt」会被这里吃掉。
         if (/^(搜索|搜一下|联网搜索|查一下)/.test(name)) return void callAction('agentWebSearchOperation', name);
         // 问主代理：子代理向主对话求助（需要记忆 / 偏好 / 主观判断的事），必须排在手机分支之前不冲突（锚定开头）

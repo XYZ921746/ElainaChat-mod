@@ -858,6 +858,269 @@ async function casePhoneLockAndClearPassword(c) {
         '★ 前端清除按钮有二次确认（把后果说全再动手）');
 }
 
+// 会话续期与到期检测：会话寿命是「24 小时没有任何操作」而不是「登录后 24 小时」。
+// 有操作就续、没操作才失效；失效后直接跳登录页（能走到失效说明已经 24 小时没动过，
+// 不存在「正在操作被打断」的问题）；服务端重启后旧凭据一律作废。
+async function caseSessionExpiry(c) {
+    const serverGo = readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'server.go'), 'utf8');
+    const tokenGo = readFileSync(path.join(ROOT, 'server', 'internal', 'auth', 'token.go'), 'utf8');
+    const storeGo = readFileSync(path.join(ROOT, 'server', 'internal', 'auth', 'store.go'), 'utf8');
+    const guard = readFileSync(path.join(ROOT, 'web', 'js', 'session-guard.js'), 'utf8');
+    const html = readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
+    const health = readFileSync(path.join(ROOT, 'web', 'js', 'server-health.js'), 'utf8');
+    const bili = readFileSync(path.join(ROOT, 'web', 'js', 'bili-learning.js'), 'utf8');
+    const logViewer = readFileSync(path.join(ROOT, 'web', 'js', 'log-viewer.js'), 'utf8');
+    const store = readFileSync(path.join(ROOT, 'web', 'js', 'store.js'), 'utf8');
+    const relay = readFileSync(path.join(ROOT, 'web', 'js', 'core-relay.js'), 'utf8');
+    const css = readFileSync(path.join(ROOT, 'web', 'css', 'redesign.css'), 'utf8');
+
+    // —— 服务端：24 小时空闲窗口 ——
+    c.ok(/SessionTTL = 24 \* time\.Hour/.test(storeGo),
+        '★★ 会话寿命 24 小时（且语义是「无操作时长」，不是「登录后时长」）');
+    c.ok(/func \(s \*Store\) SessionRemaining/.test(tokenGo) && /parseValidToken/.test(tokenGo),
+        '★ 会话剩余寿命可查（续期判定不重复解析 token）');
+    // 续期只由真实交互触发：后台轮询若参与续期，「24 小时空闲失效」就形同虚设。
+    c.ok(/func \(s \*Server\) renewSessionForInteraction/.test(serverGo)
+        && /sessionRenewThreshold = auth\.SessionTTL \/ 2/.test(serverGo),
+        '★★ 续期由「用户交互」触发，且剩余过半才换新（不是每个请求都写 Set-Cookie）');
+    c.ok(/pathname == "\/api\/auth\/touch" && r\.Method == http\.MethodPost/.test(serverGo)
+        && /func \(s \*Server\) handleAuthTouch/.test(serverGo),
+        '★★ 续期走专用接口 /api/auth/touch（普通请求不自动续，后台轮询不能续期）');
+    const renewAt = serverGo.indexOf('func (s *Server) renewSessionForInteraction');
+    const renewBody = renewAt >= 0 ? serverGo.slice(renewAt, renewAt + 900) : '';
+    c.ok(/currentSessionToken/.test(renewBody) && !/bearerToken/.test(renewBody),
+        '★ 续期只作用于 cookie 会话（Bearer 由调用方自持，无法替它换）');
+
+    // —— 服务端：重启即作废 ——
+    c.ok(/Boot\s+string\s+`json:"b"`/.test(tokenGo),
+        '★★ 凭据里带进程启动标识（服务端重启后旧授权失效）');
+    c.ok(/Boot:\s+newBootID\(\)/.test(tokenGo) && /func newBootID/.test(tokenGo),
+        '★★ 启动标识每次进程启动重新生成');
+    c.ok(/payload\.Boot != s\.inst\.Boot/.test(tokenGo),
+        '★★ 校验时比对启动标识（旧进程签出的凭据直接拒绝）');
+    c.ok(!/writeInstanceFile\([^)]*Boot/.test(tokenGo) && !/bootIDFile|bootFile/.test(tokenGo),
+        '★★ 启动标识不落盘（落盘就跨重启有效了）');
+    c.ok(/"code": "AUTH_REQUIRED"/.test(serverGo) && /"needLogin": true/.test(serverGo),
+        '★★ 未登录的 API 响应带语义码 + needLogin（前端据此区分服务商 401）');
+
+    // —— 前端：直接跳登录页，不挂提示条 ——
+    c.ok(html.includes('/js/session-guard.js'), 'index.html 引入 session-guard.js');
+    c.ok(html.indexOf('/js/session-guard.js') < html.indexOf('/js/init.js'),
+        '★ session-guard 排在 init.js 之前（init 启动各轮询前它就绪）');
+    c.ok(/payload\.needLogin === true \|\| payload\.code === 'AUTH_REQUIRED'/.test(guard),
+        '★★ 只认服务端明确的 needLogin / AUTH_REQUIRED（服务商 401 不误判）');
+    c.ok(/function goToLogin/.test(guard) && /location\.href = isAppPage/.test(guard),
+        '★★ 失效直接跳登录页');
+    c.ok(!/session-expired-notice|session-expired-btn|sessionSwitchBlocked/.test(guard)
+        && !/session-expired-notice/.test(css),
+        '★★ 不再挂提示条（直接跳转，没有「先提示」这一层）');
+    c.ok(/next=/.test(guard) && /encodeURIComponent\(here\)/.test(guard),
+        '★ 跳登录页带 next（登录后回到原来那一屏）');
+
+    // —— 前端：交互续期 ——
+    c.ok(/function touchSession/.test(guard) && /\/api\/auth\/touch/.test(guard),
+        '★★ 前端在真实交互时调 /api/auth/touch 续期');
+    c.ok(/pointerdown/.test(guard) && /keydown/.test(guard) && /visibilitychange/.test(guard),
+        '★ 点击 / 按键 / 切回前台都算「还在用」');
+    // 注释里会提到这些事件名（说明「为什么不用」），判定只看代码本身。
+    const guardCode = guard.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+    c.ok(!/mousemove/.test(guardCode) && !/'scroll'/.test(guardCode),
+        '★★ 不用 mousemove / scroll 续期（鼠标停在页面上不该算操作，否则永不过期）');
+    c.ok(/SESSION_TOUCH_MIN_INTERVAL_MS/.test(guard),
+        '★ 续期节流（连续操作不逐下发请求）');
+
+    // —— 各 401 信号源必须接上，且要停掉自己的轮询 ——
+    c.ok(/response\.status === 401[\s\S]{0,200}ElainaSession[\s\S]{0,120}stopServerLogPolling/.test(health),
+        '★★ 日志缓存轮询收到 401 后停轮询（否则 15 秒一条 401 刷满日志）');
+    c.ok(/res\.status === 401[\s\S]{0,200}ElainaSession/.test(bili) && /pauseSchedule/.test(bili),
+        '★★ 网瘾鱼定时器收到 401 后不再重排（否则每小时一条 401）');
+    c.ok(/res\.status === 401[\s\S]{0,220}ElainaSession[\s\S]{0,80}stop\(\)/.test(logViewer),
+        '★ 软件内日志查看器收到 401 后停轮询');
+    c.ok(/res\.status === 401[\s\S]{0,160}AUTH_REQUIRED[\s\S]{0,160}ElainaSession/.test(store),
+        '★ 保存失败按会话过期处理（不当成「保存被拒绝」弹提示）');
+    c.ok(/LOCAL_SERVER_UNAUTHORIZED/.test(relay) && /needLogin === true/.test(relay),
+        '★★ 对话网关 401 不误报成 API Key 无效（码由前端按 needLogin 给出）');
+}
+
+// 外部接口（OneBot v11 / 微信 iLink / QQ 官方机器人）：把外部聊天平台接进来，由 AI 自动回复。
+// 这条链路能替用户对外发消息，所以三件事必须守死：凭据不进设置包、不写进对话记录、
+// 全部走出站连接（回调式接入需要公网，而本机没有）。
+async function caseExternalBridge(c) {
+    const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
+    const onebot = read('server/internal/external/onebot.go');
+    const wechat = read('server/internal/external/wechat.go');
+    const qq = read('server/internal/external/qq.go');
+    const manager = read('server/internal/external/manager.go');
+    const qrcode = read('server/internal/external/qrcode.go');
+    const config = read('server/internal/external/config.go');
+    const api = read('server/internal/httpapi/external.go');
+    const serverGo = read('server/internal/httpapi/server.go');
+    const complete = read('server/internal/relay/complete.go');
+    const wsx = read('server/internal/wsx/wsx.go');
+    const html = read('web/index.html');
+    const bridge = read('web/js/external-bridge.js');
+    const coreConfig = read('web/js/core-config.js');
+    const storeJs = read('web/js/store.js');
+    const legacy = read('server/internal/store/legacy_secrets.go');
+    const java = read('dist/Android/android/app/src/main/java/com/elainachat/mod/ByokSecretsPlugin.java');
+
+    // —— 三个平台都走出站连接，不需要公网 ——
+    c.ok(/wsx\.Dial/.test(onebot),
+        '★★ OneBot 走正向 WebSocket（出站连接，本机没有公网也能用）');
+    c.ok(/http\.NewRequestWithContext/.test(wechat) && /getupdates/.test(wechat),
+        '★★ 微信 iLink 走 HTTP 长轮询（出站，不要求公网回调）');
+    c.ok(/wsx\.Dial/.test(qq) && /getAppAccessToken/.test(qq),
+        '★★ QQ 官方机器人连官方网关（出站 WS + HTTP 发送）');
+    c.ok(/func ValidWSURL/.test(config) && /Scheme == "ws" \|\| u\.Scheme == "wss"/.test(config),
+        '★★ OneBot 地址只接受 ws/wss（http 的回调式接入需要公网）');
+    c.ok(/func DialWithHeaders/.test(wsx) && /tls\.Config/.test(wsx),
+        '★ wsx 支持 wss/TLS 与自定义握手头（QQ 官方网关是 wss）');
+    c.ok(/reconnectBase/.test(onebot) && /reconnectMax/.test(onebot),
+        '★ 断线按退避重连（不是死循环猛重试）');
+
+    // —— 不能自问自答 / 不能扰民 ——
+    c.ok(/ev\.UserID == selfID/.test(onebot),
+        '★★ 过滤自己发的消息（否则机器人会把自己的回复当成新消息，无限循环）');
+    c.ok(/shared\.Trigger != "all" && !mentionSelf/.test(onebot),
+        '★★ 群聊默认只回 @ 的（不加限制会接所有人的话）');
+    c.ok(/func mentionSelf/.test(config) && /"at"/.test(config),
+        '★ @ 判定按消息段而不是在文本里找「@机器人」');
+    c.ok(/msg\.MessageType == 2/.test(wechat),
+        '★★ 微信忽略 BOT 自己发的消息（message_type=2）');
+    c.ok(/ev\.Author\.Bot/.test(qq),
+        '★★ QQ 官方忽略机器人自己发的事件');
+
+    // —— 凭据与数据边界：三平台凭据都走密钥表 ——
+    c.ok(/onebotAccessToken/.test(api) && /wechatBotToken/.test(api) && /qqBotAppSecret/.test(api),
+        '★★ 三平台凭据都走密钥表（不进设置包与备份）');
+    c.ok(/SecretForRef\("setting:"/.test(api),
+        '★★ 凭据按 setting: 前缀从密钥表取');
+    c.ok(/bot_token/.test(wechat) && /e\.table\.set\(/.test(wechat),
+        '★ 微信扫码登录拿到的 bot_token 落进密钥表（按实例 id 存，不是设置包）');
+    c.ok(/'externalSecrets'/.test(coreConfig) && /'onebotAccessToken'/.test(coreConfig)
+        && /'wechatBotToken'/.test(coreConfig) && /'qqBotAppSecret'/.test(coreConfig),
+        '★ 凭据名进前端密钥名清单（含按实例存的 externalSecrets）');
+    c.ok(/"externalSecrets"/.test(legacy) && /"onebotAccessToken"/.test(legacy)
+        && /"wechatBotToken"/.test(legacy) && /"qqBotAppSecret"/.test(legacy),
+        '★ 凭据名进 Go 的 legacySecretNames（与前端清单一一对应）');
+    c.ok(/"externalSecrets"/.test(java) && /"onebotAccessToken"/.test(java)
+        && /"wechatBotToken"/.test(java) && /"qqBotAppSecret"/.test(java),
+        '★ 凭据名进 Android 白名单（漏配会让手机端填好的凭据退出即丢）');
+    c.ok(/'elaina_external_bridge'/.test(storeJs),
+        '★ 配置键进 DATA_KEYS（否则页面保存时被剔除、备份也不带）');
+    // 外部消息的回复只发回对方，不写进本应用对话：引擎不碰 store 的会话写入路径。
+    c.ok(!/stageConversation|MergeConversations|elaina_open_conversations/.test(onebot + wechat + qq),
+        '★★ 外部消息不写进本应用的对话记录（回复只回给平台）');
+
+    // —— 复用默认对话模型，不另设一套 ——
+    c.ok(/defaultChatProvider/.test(api) && /defaultChatModel/.test(api),
+        '★★ 复用「默认对话模型」（换默认模型这里跟着换）');
+    c.ok(/func \(h \*Handler\) CompleteChat/.test(complete),
+        '★ 服务端内部调用复用 relay 的请求构造（不复制三协议差异）');
+    c.ok(/KeyRef:\s*"provider:"/.test(api),
+        '★ 模型凭据按 keyRef 从密钥表取，请求体不带明文 Key');
+
+    // —— 微信扫码登录：二维码在服务端生成，凭据不经页面 ——
+    c.ok(/func qrDataURL/.test(qrcode) && /qrcode\.Encode/.test(qrcode),
+        '★ 扫码二维码在服务端编码成 PNG data URL（页面只显示）');
+    c.ok(/StartLogin/.test(manager) && /WeChatLogin/.test(manager),
+        '★ Manager 暴露微信扫码登录入口');
+    c.ok(!/bot_token/.test(bridge) && !/qrcode_img_content/.test(bridge),
+        '★★ 页面不接触 bot_token 与二维码原文（凭据只在服务端流转）');
+
+    // —— 页面 ——
+    c.ok(html.includes('/js/external-bridge.js'), 'index.html 引入 external-bridge.js');
+    c.ok(/id="externalList"/.test(html) && /id="externalSaveBtn"/.test(html),
+        '★ 高级设置内有外部接口配置区');
+    c.ok(/id="externalModal"/.test(html) && /id="externalModalPicker"/.test(html)
+        && /id="externalModalForm"/.test(html)
+        && /data-platform="onebot11"/.test(html) && /data-platform="wechat"/.test(html)
+        && /data-platform="qq"/.test(html),
+        '★★ 浮窗内完成选平台与配置（不是页面下方展开）');
+    c.ok(/class="ext-strip"/.test(html) && /ext-tile-icon/.test(bridge) && /renderExternalList/.test(bridge),
+        '★ 已添加的接口渲染成方块条（图标 + 名称 + 状态）');
+    c.ok(/ext-tile-add/.test(bridge) && /add\.id = 'externalAddBtn'/.test(bridge),
+        '★ 末尾的「＋ 添加」方块也是方块条的一员（添加后新方块排在它原来的位置）');
+    // 同一平台可以加任意多条：实例列表 + 按实例 id 找/存，不是每平台一个固定槽。
+    c.ok(/instances: \(base\.instances \|\| \[\]\)\.map/.test(bridge)
+        && /function findInstance/.test(bridge),
+        '★★ 配置是实例列表（同一平台可加多条），不是每平台一个固定槽');
+    c.ok(/newInstanceId/.test(bridge) && /cfg\.instances = cfg\.instances\.concat/.test(bridge),
+        '★ 添加时生成新实例 id 追加进列表（同平台不会互相覆盖）');
+    c.ok(/api\/external\/secret/.test(bridge) && /handleExternalSecretSet/.test(api),
+        '★★ 凭据按实例 id 单独写入密钥表');
+    c.ok(/showModalPicker/.test(bridge) && /addExternalPlatform/.test(bridge)
+        && /closeExternalModal/.test(bridge),
+        '★ 点添加方块开浮窗、选平台后切到配置视图，可关闭');
+    // 添加动作只把平台放进方块条：不自动打开配置页（配置要用户点方块才进）。
+    c.ok(/async function addExternalPlatform[\s\S]{0,900}closeExternalModal\(\);[\s\S]{0,200}refreshExternalStatus/.test(bridge)
+        && !/async function addExternalPlatform[\s\S]{0,900}openExternalEditor/.test(bridge),
+        '★★ 添加后只出现方块、不自动弹配置页（点方块才进配置）');
+    c.ok(/external\/remove/.test(bridge) && /handleExternalRemove/.test(api),
+        '★ 每条接口可删除（删连接 + 清凭据）');
+    c.ok(/\/icons\/external-onebot\.png/.test(html) && /\/icons\/external-wechat\.png/.test(html)
+        && /\/icons\/external-qq\.svg/.test(html),
+        '★ 三个平台用的是官方图标（OneBot/微信 PNG、QQ 官方 SVG）');
+    c.ok(!/function renderSharedForm|externalSaveSharedBtn/.test(bridge)
+        && !/id="externalSaveSharedBtn"/.test(html),
+        '★ 已去掉共用设置区块（人设/前缀/历史不再单独编辑）');
+    c.ok(/id="externalWeChatQR"/.test(html) && /id="externalWeChatLoginBtn"/.test(html),
+        '★ 微信平台有二维码显示与扫码登录按钮');
+    c.ok(/id="externalQQQR"/.test(html) && /id="externalQQLoginBtn"/.test(html),
+        '★ QQ 平台有二维码显示与扫码创建机器人按钮');
+    c.ok(/create_bind_task/.test(read('server/internal/external/qq_login.go'))
+        && /poll_bind_result/.test(read('server/internal/external/qq_login.go')),
+        '★★ QQ 扫码走门户 lite 接口（create_bind_task / poll_bind_result）');
+    c.ok(/aes\.NewCipher/.test(read('server/internal/external/qq_login.go'))
+        && /cipher\.NewGCM/.test(read('server/internal/external/qq_login.go')),
+        '★★ QQ 回传的 AppSecret 用 AES-256-GCM 本地解密（密钥不离开服务端）');
+    c.ok(/\/api\/external\/qq\/login/.test(serverGo) && /\/api\/external\/qq\/login-status/.test(serverGo),
+        '★ QQ 扫码路由已注册');
+    c.ok(/id="tab-advanced"/.test(html)
+        && html.indexOf('id="externalSettingsSection"') > html.indexOf('id="tab-advanced"')
+        && html.indexOf('id="externalSettingsSection"') < html.indexOf('id="tab-about"'),
+        '★ 外部接口区块位于高级设置内（不是单独分栏）');
+    c.ok(/secret-input/.test(html) && /id="externalToken_onebot11"/.test(html)
+        && /id="externalToken_qq"/.test(html),
+        '★ 凭据输入框用 text + CSS 掩码（不用 type=password）');
+    c.ok(/field\.value = ''/.test(bridge),
+        '★★ 凭据不回显（只按存在标记决定占位文案）');
+    c.ok(/ElainaExternal/.test(bridge) && /tab-advanced/.test(read('web/js/shell.js')),
+        '★ 进高级设置才轮询状态、离开就停');
+    c.ok(/login-cancel/.test(bridge),
+        '★ 离开设置页取消扫码轮询（不在后台挂着登录请求）');
+    // 实例列表不得含空 id / 重复 id：否则两条实例会共用一个凭据槽。
+    c.ok(/inst\.ID == "" \|\| seen\[inst\.ID\]/.test(config) && /out\.Instances = list/.test(config),
+        '★★ 归一化丢掉空 id 与重复 id 的实例（防两条实例共用一个凭据槽）');
+    c.ok(/out\.Platform = PlatformOneBotV11[\s\S]{0,60}out = out\.Normalize\(\)/.test(config),
+        '★ 未知平台回落到合法值（不是让整条配置失效）');
+    // 三条实例共用一张历史表：会话键不带实例 id，同一用户的消息会串到另一条实例的上下文里。
+    c.ok(/convKey = "onebot:" \+ cfg\.ID/.test(onebot)
+        && /convKey = "qq:" \+ cfg\.ID/.test(qq)
+        && /convKey = "wechat:" \+ instID/.test(wechat),
+        '★★ 会话历史按实例隔离（同平台两条实例不共用上下文）');
+    // 扫码拿到的 AppID / baseurl 只在内存里改：不落盘的话重启后这条实例又变回「未配置」。
+    c.ok(/SetPersist/.test(manager) && /func \(s \*Server\) persistExternalInstance/.test(api)
+        && /persistExternalInstance\)/.test(serverGo),
+        '★★ 扫码登录改写实例字段后写回设置包（否则重启即丢 AppID）');
+    c.ok(/e\.onPersist\(cfg\)/.test(wechat) && /e\.onPersist\(cfg\)/.test(read('server/internal/external/qq_login.go')),
+        '★ 微信与 QQ 登录成功后都触发落盘回调');
+    // OneBot 正向 WS 的鉴权在握手头：填了令牌却不带，等于没填。
+    c.ok(/DialWithHeaders\(cfg\.WSURL[\s\S]{0,60}authHeaders\(cfg\)/.test(onebot)
+        && /"Authorization": "Bearer "/.test(onebot),
+        '★★ OneBot 访问令牌随握手头发出（Authorization: Bearer）');
+
+    // —— 路由要求已登录 ——
+    c.ok(/\/api\/external\/status/.test(serverGo) && /\/api\/external\/config/.test(serverGo)
+        && /\/api\/external\/wechat\/login/.test(serverGo),
+        '★ 外部接口路由已注册（含微信扫码登录）');
+    const gateAt = serverGo.indexOf('if !s.isAuthenticated(r) {');
+    const extAt = serverGo.indexOf('"/api/external/status"');
+    const loginAt = serverGo.indexOf('"/api/external/wechat/login"');
+    c.ok(gateAt >= 0 && extAt > gateAt && loginAt > gateAt,
+        '★★ 外部接口路由排在鉴权闸门之后（能对外发消息，不能对未登录请求开放）');
+}
+
 // 按命令行参数过滤用例（便于只跑其中一段）
 const only = process.argv[2];
 const allCases = [
@@ -871,6 +1134,8 @@ const allCases = [
     { name: '头像 dataURL 净化', fn: caseAvatarDataUrlSanitizing },
     { name: '密钥表不下发页面', fn: caseSecretsStayServerSide },
     { name: '手机启动锁屏与清除密码', fn: casePhoneLockAndClearPassword },
+    { name: '会话续期与到期检测', fn: caseSessionExpiry },
+    { name: '外部接口（OneBot v11 / 微信 iLink / QQ 官方）', fn: caseExternalBridge },
 ];
 const cases = only ? allCases.filter((x) => x.name.includes(only)) : allCases;
 if (only && !cases.length) {

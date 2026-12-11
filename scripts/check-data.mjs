@@ -448,6 +448,7 @@ async function caseDataAuthority(c) {
             lsConvs: localStorage.getItem('elaina_open_conversations'),
             lsSettings: localStorage.getItem('elaina_open_settings'),
             lsTheme: localStorage.getItem('elaina_theme'),
+            lsChromeBoot: localStorage.getItem('elaina_chrome_boot'),
             lsAll: (() => { const o = {}; for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); o[k] = String(localStorage.getItem(k)).slice(0, 30); } return o; })(),
         }));
         console.log('\n刷新后:', JSON.stringify({ convs: afterReload.convs, model: afterReload.model, theme: afterReload.theme }));
@@ -459,18 +460,21 @@ async function caseDataAuthority(c) {
         ok(afterReload.lsSettings === null, '★ localStorage 里没有设置');
         ok(afterReload.lsTheme === null, '★ localStorage 里没有主题');
         const lsKeys = Object.keys(afterReload.lsAll);
-        // localStorage 里除「首帧主题快照」外不该有任何键 —— 连迁移标记也不该有（删 data/ 就是真清空，靠备份兜底）。
-        // 主题快照是唯一豁免：它只存算好的呈现结果（主题模板 / 深浅 / 自定义 CSS 变量），不含设置正文，
-        // 存在 localStorage 是为了跨进程保留 —— APK 冷启动是新进程，sessionStorage 会被清空，
-        // 那样每次启动都会先闪一帧默认浅色再切回用户主题。删掉 data/ 后 applyStored 会重算并覆盖它，
-        // 下面的「删 data/ 后主题回到默认」断言仍然守着这条底线。
-        const LS_ALLOWED = ['elaina_theme_boot'];
+        // localStorage 里除「首帧呈现快照」外不该有任何键 —— 连迁移标记也不该有（删 data/ 就是真清空，靠备份兜底）。
+        // 主题快照 / 侧栏顶栏收展快照是仅有的豁免：只存算好的呈现结果（主题模板 / 深浅 / CSS 变量；三个布尔量），
+        // 不含设置正文，存在 localStorage 是为了跨进程保留 —— APK 冷启动是新进程，sessionStorage 会被清空，
+        // 那样每次启动都会先闪一帧默认状态再切回来。删掉 data/ 后 applyStored / applyStoredChromeState
+        // 会用 data/ 的默认值覆盖它们，下面的「删 data/ 后回到默认」断言仍然守着这条底线。
+        const LS_ALLOWED = ['elaina_theme_boot', 'elaina_chrome_boot'];
         const strayKeys = lsKeys.filter((k) => LS_ALLOWED.indexOf(k) < 0);
         ok(strayKeys.length === 0, '★ localStorage 里没有任何业务数据（也没有迁移标记）',
             JSON.stringify(strayKeys));
         ok(!afterReload.lsAll.elaina_theme_boot || !/model-should-persist|elaina_open_settings/.test(afterReload.lsAll.elaina_theme_boot),
             '★ 首帧主题快照里不含业务数据（只有呈现结果）',
             String(afterReload.lsAll.elaina_theme_boot));
+        ok(!afterReload.lsChromeBoot || /^\{"hidden":(true|false),"collapsed":(true|false),"topbarHidden":(true|false),"pullX":-?\d+(?:\.\d+)?,"pullY":-?\d+(?:\.\d+)?\}$/.test(afterReload.lsChromeBoot),
+            '★ 首帧侧栏 / 顶栏快照只含状态与挂件坐标',
+            String(afterReload.lsChromeBoot));
 
         await ctx.close();
 
@@ -664,11 +668,13 @@ async function caseSingleSource(c) {
         for (const [f, text] of Object.entries(src)) {
             if (ALLOWED[f]) continue;
             const code = stripComments(text);
-            const m = code.match(/localStorage\s*\.\s*(get|set|remove)Item/g);
+            // sessionStorage 同样只许存储层碰：业务代码自己记「本次进程」状态会绕开 Store 的键约定，
+            // 也让「哪些状态跨刷新保留」散落在各处，排查时无从下手。
+            const m = code.match(/(?:localStorage|sessionStorage)\s*\.\s*(get|set|remove)Item/g);
             if (m) offenders.push(`${f}（${m.length} 处）`);
         }
         ok(offenders.length === 0,
-            '★ 业务代码里没有 localStorage 读写（数据统一走 Store → data/）',
+            '★ 业务代码里没有 localStorage / sessionStorage 读写（数据统一走 Store → data/）',
             offenders.join(', '));
 
         ok(!!src['store.js'], 'store.js 存在');
@@ -1843,10 +1849,12 @@ async function caseLegacyConversionAndVector(c) {
         const asrJs = read('web/js/asr.js');
         const searchJs = read('web/js/agent-search.js');
         c.ok(/function providerKeyPayload/.test(relayJs)
-            && /key: forceInline \? String\(inlineKey \|\| ''\) : ''/.test(relayJs),
+            && /key: forceInline \? inline : ''/.test(relayJs),
             '★ providerKeyPayload：默认只发 keyRef，仅 forceInline（草稿 Key）把 Key 放进请求体');
-        c.ok(/inlineKey: String\(inlineKey \|\| ''\)/.test(relayJs),
+        c.ok(/inlineKey: inline/.test(relayJs),
             '★ inlineKey 只留在本地重试字段（409 keyUnresolved 时带它再试一次）');
+        c.ok(/secretRefHasConfiguredKey\(ref\)[\s\S]{0,40}\? '' : ref/.test(relayJs),
+            '存在表确认没有 Key 且无草稿时不发 keyRef（本地网关可无 Key）');
         c.ok(modelApi.includes("providerKeyPayload('provider:' + target.provider.id"),
             '嵌入/重排序带 provider keyRef');
         c.ok(ttsJs.includes('ttsKeyPayload(') && /providerKeyPayload\('provider:' \+ provider\.id/.test(asrJs),

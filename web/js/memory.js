@@ -299,7 +299,7 @@ function cleanMemoryPromptText(value, maxChars = MEMORY_PROMPT_LIMITS.itemChars)
     return text.length > maxChars ? text.slice(0, maxChars) + '…' : text;
 }
 
-function formatMemoryForPrompt(days = MEMORY_DAYS) {
+function formatMemoryForPrompt(days = MEMORY_DAYS, userText = '') {
     const mc = state.memoryCore;
     if (!mc) return '';
     const parts = [];
@@ -346,6 +346,12 @@ function formatMemoryForPrompt(days = MEMORY_DAYS) {
             if (content) parts.push(`${cleanMemoryPromptText(e && e.date, 40)}: ${content}`);
         });
     }
+    try {
+        if (typeof formatBiliLearningsForPrompt === 'function') {
+            const learned = formatBiliLearningsForPrompt(3, userText);
+            if (learned) parts.push(learned);
+        }
+    } catch (e) { /* 学习记录不可用时不影响其它记忆 */ }
     return parts.join('\n');
 }
 
@@ -470,6 +476,13 @@ function formatRoleplayMemoryForPrompt(userText) {
         '## 与本轮相关或最近发生的经历',
         diaryCandidates.map(entry => `${entry.date || '日期不详'}: ${entry.content}`)
     );
+
+    try {
+        if (typeof formatBiliLearningsForPrompt === 'function') {
+            const learned = formatBiliLearningsForPrompt(3, userText);
+            if (learned) parts.push(learned);
+        }
+    } catch (e) { /* 学习记录不可用时不影响其它记忆 */ }
 
     return parts.join('\n');
 }

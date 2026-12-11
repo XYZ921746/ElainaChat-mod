@@ -1,0 +1,81 @@
+# 从源码构建的镜像（在线安装用这一份）。
+#
+# 与同目录的 Dockerfile 的分工：
+#   Dockerfile      装「已经编好的二进制」，构建不联网、不需要 Go（离线 / 无外网时用）
+#   Dockerfile.src  在容器里用 Go 编译，宿主机不需要 Go（在线安装默认走这条）
+#
+# 为什么默认走源码构建：目标机常常是 NAS / 小主机 / 云主机，装 docker 可以，装 Go 工具链
+# 不方便。把编译放进构建阶段，用户只需要 docker 与能拉镜像的网络。
+#
+# 构建上下文需要：server/、web/、skills/（install.sh 会组装一个只含这三样的小目录）。
+
+FROM golang:1.27-alpine AS build
+
+ENV CGO_ENABLED=0 \
+    GOFLAGS=-trimpath
+
+# Go 模块代理。默认走国内镜像：proxy.golang.org 在国内基本连不上（构建卡在
+# go mod download 超时），而 goproxy.cn / 阿里云镜像都能用。
+# 海外网络可在构建时覆盖：--build-arg GOPROXY=https://proxy.golang.org,direct
+ARG GOPROXY=https://goproxy.cn,https://mirrors.aliyun.com/goproxy/,direct
+ENV GOPROXY=${GOPROXY}
+
+WORKDIR /src
+# 先只拷 go.mod / go.sum 再下载依赖：源码改动不会让这一层缓存失效，重复构建快很多。
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+
+COPY server/ ./
+
+# 版本编进二进制：镜像里没有 package.json，不注入就只能报占位值，
+# 界面显示 0.0.0、更新检查把任何发布都当成新版本。
+ARG VERSION=dev
+RUN go build \
+        -ldflags "-s -w -X elainachat/server/internal/config.BuildVersion=${VERSION}" \
+        -o /out/elaina-server \
+        ./cmd/elaina-server
+
+# —— 运行镜像 ——
+#
+# 为什么是 alpine 而不是 scratch：容器里要能跑 CA 校验（连模型 API 走 HTTPS），
+# 也要有 shell 方便排错。alpine 带 ca-certificates，镜像仍只有十几 MB。
+FROM alpine:3.20
+
+RUN apk add --no-cache ca-certificates tzdata su-exec \
+    && addgroup -g 1000 elaina \
+    && adduser -u 1000 -G elaina -s /sbin/nologin -D elaina
+
+# 应用根：二进制、web/、skills/ 都在这里，与桌面版同构（ELAINA_APP_ROOT 指向它）。
+WORKDIR /app
+COPY --from=build /out/elaina-server /app/elaina-server
+COPY web /app/web
+COPY skills /app/skills
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+RUN chmod +x /app/elaina-server /usr/local/bin/docker-entrypoint.sh \
+    && mkdir -p /data /mods \
+    && chown -R elaina:elaina /app /data /mods
+
+# 数据（对话 / 设置 / 密钥 / SQLite）与插件都落在挂载卷里，升级镜像不丢数据。
+ENV ELAINA_APP_ROOT=/app \
+    DATA_DIR=/data \
+    MODS_DIR=/mods \
+    HOST=0.0.0.0 \
+    PORT=3999 \
+    ELAINA_HTTPS=0 \
+    OPEN_BROWSER=0 \
+    TZ=Asia/Shanghai
+
+# 不以 USER elaina 固定降权：入口脚本要先用 root 把绑定挂载进来的 /data /mods
+# 改成运行用户的属主（宿主目录通常属于 root），再降权执行服务端。
+# 命名卷不受影响 —— 它本来就被初始化成 elaina 的属主，chown 那一步会跳过。
+EXPOSE 3999
+
+# 健康检查用服务自己的探针：/api/server-info 在鉴权闸门之前，无密码态与设了密码都能回。
+# 在部分精简内核（如 OpenWrt 的 4.14）上 docker exec 会因 setns 失败而报错，
+# 那种环境里容器状态会一直显示 unhealthy —— 服务本身正常，以能否打开页面为准
+# （install.sh 的 --no-healthcheck 可以去掉它）。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD wget -q -O /dev/null http://127.0.0.1:3999/api/server-info || exit 1
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

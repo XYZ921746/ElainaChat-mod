@@ -1,0 +1,37 @@
+# ElainaChat Mod 服务端。
+#
+# 镜像构建前先在仓库根跑：node dist/Docker/build-context.mjs --arch <目标架构>
+# 详见 README.md。
+
+services:
+  elainachat:
+    build:
+      context: .
+    image: elainachat:latest
+    container_name: elainachat
+    restart: unless-stopped
+    ports:
+      # 左侧是宿主机端口，右侧固定 3999（容器内由 PORT 决定）。
+      # 局域网里用 IP 直连时，宿主机端口必须同时写进 ALLOWED_HOSTS（见下），
+      # 否则请求会被 Host 白名单拒绝（防 DNS rebinding）。
+      - "3999:3999"
+    volumes:
+      # 数据必须持久化：设置、对话、角色卡、记忆库、config.json 都在这里。
+      - elaina-data:/data
+      # 插件目录：应用内安装的插件落在这里，升级镜像不丢。
+      - elaina-mods:/mods
+    environment:
+      TZ: Asia/Shanghai
+      # 用 IP 或域名访问时把那个地址加进来（逗号分隔）。不填时只认 localhost / 本机网卡地址，
+      # 从别的设备用「宿主机 IP:端口」打开会被 403。
+      # ALLOWED_HOSTS: "192.168.0.198,elaina.example.com"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3999/api/server-info"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  elaina-data:
+  elaina-mods:

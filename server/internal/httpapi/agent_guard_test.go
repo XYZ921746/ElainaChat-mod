@@ -31,10 +31,10 @@ func TestAgentExecApprovalTokenFlow(t *testing.T) {
 		return denied.ApprovalToken
 	}
 
-	token := fetchToken("Write-Output ok")
+	token := fetchToken("echo ok")
 
 	// 带令牌 + 同一命令 → 执行
-	body, _ := json.Marshal(map[string]any{"command": "Write-Output ok", "access": "strict", "approvalToken": token})
+	body, _ := json.Marshal(map[string]any{"command": "echo ok", "access": "strict", "approvalToken": token})
 	rec := doRequest(s, http.MethodPost, "/api/agent/exec", body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("带令牌应执行：%d %s", rec.Code, rec.Body.String())
@@ -46,14 +46,14 @@ func TestAgentExecApprovalTokenFlow(t *testing.T) {
 	}
 
 	// 换了命令文本的令牌即失效：必须重新确认
-	token2 := fetchToken("Write-Output ok")
-	body, _ = json.Marshal(map[string]any{"command": "Write-Output other", "access": "strict", "approvalToken": token2})
+	token2 := fetchToken("echo ok")
+	body, _ = json.Marshal(map[string]any{"command": "echo other", "access": "strict", "approvalToken": token2})
 	if rec := doRequest(s, http.MethodPost, "/api/agent/exec", body); rec.Code != http.StatusForbidden {
 		t.Fatalf("命令被改过的令牌应失效：%d", rec.Code)
 	}
 
 	// 自报 approved 布尔不再有效力
-	body, _ = json.Marshal(map[string]any{"command": "Write-Output ok", "access": "strict", "approved": true})
+	body, _ = json.Marshal(map[string]any{"command": "echo ok", "access": "strict", "approved": true})
 	if rec := doRequest(s, http.MethodPost, "/api/agent/exec", body); rec.Code != http.StatusForbidden {
 		t.Fatalf("approved 布尔不得再当批准：%d", rec.Code)
 	}

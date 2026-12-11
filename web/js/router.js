@@ -33,7 +33,8 @@
         'tab-timers': 'timers',
         'tab-mods': 'mods',
         'tab-advanced': 'advanced',
-        'tab-log': 'log'
+        'tab-log': 'log',
+        'tab-about': 'about'
     };
     var SETTINGS_TITLES = {
         'tab-appearance': '外观',
@@ -43,7 +44,8 @@
         'tab-timers': '定时任务',
         'tab-mods': '扩展',
         'tab-advanced': '高级设置',
-        'tab-log': '日志'
+        'tab-log': '日志',
+        'tab-about': '关于'
     };
     var SLUG_TO_TAB = {};
     Object.keys(SETTINGS_SLUGS).forEach(function (tabId) {
@@ -69,7 +71,6 @@
     }
 
     function settingsOpen() { return overlayOpen('settingsOverlay'); }
-    function achievementsOpen() { return overlayOpen('achievementsOverlay'); }
     function marketOpen() { return overlayOpen('marketOverlay'); }
 
     function stateOf() {
@@ -192,7 +193,7 @@
     }
 
     /**
-     * 关闭设置 / 成就 / 市场：回到打开它的那一页（state.from）。
+     * 关闭设置 / 市场：回到打开它的那一页（state.from）。
      * 不能用 history.back()：侧栏点击会先在 capture 阶段关浮层，back 是异步的，
      * 等它落到历史里的上一页（例如之前去过的记忆）时，已经把用户刚点的目标页盖掉了。
      */
@@ -216,7 +217,7 @@
         applyRoute(target);
     }
 
-    /** 当前主区是否已经是对话页（首页或会话）。设置 / 成就 / 市场只是浮层，关掉后下面的对话页仍在。 */
+    /** 当前主区是否已经是对话页（首页或会话）。关掉设置 / 成就等页面后要回到原会话，而不是被踢回首页。 */
     function showingChat() {
         var initEl = byId('initialState');
         var hist = byId('conversationHistory');
@@ -229,8 +230,8 @@
         if (route.page !== 'notes' && st && st.notesMode && raw.exitNotes) raw.exitNotes();
         if (route.page !== 'diary' && st && st.diaryMode && raw.exitDiary) raw.exitDiary();
         if (route.page !== 'memory' && st && st.memoryPageMode && raw.exitMemory) raw.exitMemory();
+        if (route.page !== 'achievements' && st && st.achievementsMode && raw.exitAchievements) raw.exitAchievements();
         if (route.page !== 'settings' && settingsOpen() && raw.closeSettings) raw.closeSettings();
-        if (route.page !== 'achievements' && achievementsOpen() && raw.achClose) raw.achClose();
         if (route.page !== 'store' && marketOpen() && raw.marketClose) raw.marketClose();
     }
 
@@ -250,7 +251,7 @@
                 if (route.tab && raw.switchSettingsTab) raw.switchSettingsTab(route.tab);
                 break;
             case 'achievements':
-                if (raw.achOpen) raw.achOpen();
+                if (raw.enterAchievements) raw.enterAchievements();
                 break;
             case 'store':
                 if (raw.marketOpen) raw.marketOpen();
@@ -323,13 +324,13 @@
             exitDiary: window.exitDiaryMode,
             enterMemory: window.enterMemoryPage,
             exitMemory: window.exitMemoryPage,
+            enterAchievements: window.ElainaAchievements && window.ElainaAchievements.open,
+            exitAchievements: window.ElainaAchievements && window.ElainaAchievements.close,
             openSettings: window.openSettings,
             closeSettings: window.closeSettingsPanel,
             switchSettingsTab: window.switchSettingsTab,
             showInitial: window.showInitialState,
             loadConversation: window.loadConversation,
-            achOpen: window.ElainaAchievements && window.ElainaAchievements.open,
-            achClose: window.ElainaAchievements && window.ElainaAchievements.close,
             marketOpen: window.ElainaMarket && window.ElainaMarket.open,
             marketClose: window.ElainaMarket && window.ElainaMarket.close
         };
@@ -353,15 +354,15 @@
         // 新建会话 / 删除当前会话都会走 showInitialState；它把界面切回对话页，地址也要跟过去。
         wrap('showInitialState', function () { setPage('chat', '', 'push'); });
         // 点侧栏里的会话：对话页，保留当前会话内容（不重新按 URL 打开，避免重绘）。
-        // 设置 / 成就 / 市场开着时不动地址：多设备同步会在后台调 loadConversation，
-        // 那时用户眼前的页面仍是浮层，改写地址会让刷新丢掉浮层所在的页面。
+        // 设置页 / 市场浮层开着时不动地址：多设备同步会在后台调 loadConversation，
+        // 那时用户眼前的页面仍是设置页或市场浮层，改写地址会让刷新丢掉当前页面。
         wrap('loadConversation', function () {
-            if (settingsOpen() || achievementsOpen() || marketOpen()) return;
+            if (settingsOpen() || marketOpen()) return;
             setPage('chat', '', 'push');
         });
 
         wrapMethod(window.ElainaAchievements, 'open', function () { setPage('achievements', '', 'push'); });
-        wrapMethod(window.ElainaAchievements, 'close', function () { leaveOverlay('achievements'); });
+        wrapMethod(window.ElainaAchievements, 'close', function () { scheduleChat('achievements'); });
         wrapMethod(window.ElainaMarket, 'open', function () { setPage('store', '', 'push'); });
         wrapMethod(window.ElainaMarket, 'close', function () { leaveOverlay('store'); });
 

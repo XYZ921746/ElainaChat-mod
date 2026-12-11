@@ -18,6 +18,16 @@ function alignFloatingMicToComposer() {
 }
 
 let lastVoiceStateDispatch = '';
+
+/** 语音悬浮麦克风只在对话页可见：页面模式、设置页打开时都让位。 */
+function syncFloatingMicDock() {
+    const listening = state.voiceState === 'listening' || state.voiceState === 'paused';
+    const settingsOpen = elements.settingsOverlay && !elements.settingsOverlay.classList.contains('hidden');
+    const dockVisible = listening && !settingsOpen && !state.notesMode && !state.diaryMode && !state.memoryPageMode && !state.achievementsMode;
+    elements.floatingMic.classList.toggle('hidden', !dockVisible);
+    if (dockVisible) requestAnimationFrame(alignFloatingMicToComposer);
+}
+
 function updateUI() {
     const { voiceState } = state;
 
@@ -46,9 +56,7 @@ function updateUI() {
             : '说完后点击麦克风发送';
     }
 
-    const dockVisible = listening && !state.notesMode && !state.diaryMode && !state.memoryPageMode;
-    elements.floatingMic.classList.toggle('hidden', !dockVisible);
-    if (dockVisible) requestAnimationFrame(alignFloatingMicToComposer);
+    syncFloatingMicDock();
 }
 
 function fillSettingsForm() {
@@ -95,6 +103,7 @@ function fillSettingsForm() {
     const browserToggle = document.getElementById('settingAgentBrowserEnabled');
     if (browserToggle) browserToggle.checked = state.settings.agentBrowserEnabled === true;
     void refreshBrowserStatus();
+    try { if (window.ElainaBiliAuto) window.ElainaBiliAuto.fillSettings(); } catch (e) { /* 忽略 */ }
     fillTavilySettings();
     renderChatBindings();
     fillVisionSettings();
@@ -112,6 +121,58 @@ function fillSettingsForm() {
 }
 
 
+/* 设置是主区里的普通页：打开时先把对话/其它页面收起来，关闭时再按记录恢复。
+   关设置时会走 router 的 leaveOverlay 回到来源页，所以这里只负责把 DOM 交还给可恢复的视图。 */
+let settingsReturnMode = 'chat';
+
+function currentMainViewMode() {
+    if (state.notesMode) return 'notes';
+    if (state.diaryMode) return 'diary';
+    if (state.memoryPageMode) return 'memory';
+    if (state.achievementsMode) return 'achievements';
+    return 'chat';
+}
+
+function showSettingsPage() {
+    const overlay = elements.settingsOverlay;
+    if (!overlay) return;
+    if (overlay.classList.contains('hidden')) settingsReturnMode = currentMainViewMode();
+    if (typeof hideConversationPromptCard === 'function') hideConversationPromptCard();
+    elements.initialState.classList.add('hidden');
+    elements.conversationHistory.classList.add('hidden');
+    elements.inputBar.classList.add('hidden');
+    elements.floatingMic.classList.add('hidden');
+    elements.notesPage.classList.add('hidden');
+    elements.diaryPage.classList.add('hidden');
+    elements.memoryPage.classList.add('hidden');
+    elements.achievementsPage.classList.add('hidden');
+    overlay.classList.remove('animate-overlay-out');
+    overlay.classList.remove('hidden');
+    overlay.classList.add('flex');
+}
+
+function restoreMainViewAfterSettings() {
+    const mode = settingsReturnMode;
+    settingsReturnMode = 'chat';
+    if (mode === 'notes' && state.notesMode && typeof enterNotesMode === 'function') { enterNotesMode(); return; }
+    if (mode === 'diary' && state.diaryMode && typeof enterDiaryMode === 'function') { enterDiaryMode(); return; }
+    if (mode === 'memory' && state.memoryPageMode && typeof enterMemoryPage === 'function') { enterMemoryPage(); return; }
+    if (mode === 'achievements' && state.achievementsMode &&
+        window.ElainiaAchievements && typeof window.ElainiaAchievements.open === 'function') {
+        window.ElainiaAchievements.open();
+        return;
+    }
+    const conv = state.conversations.find(c => c.id === state.currentConversationId);
+    if (conv) {
+        elements.initialState.classList.add('hidden');
+        updateCurrentConversationTitle();
+        elements.conversationHistory.classList.remove('hidden');
+        elements.inputBar.classList.remove('hidden');
+        return;
+    }
+    showInitialState();
+}
+
 function openSettings() {
     fillSettingsForm();
     void refreshAuthStatus();
@@ -126,7 +187,7 @@ function openSettings() {
         // 「跟随设备」要取打开设置那一刻的系统状态，所以重新落一次深色 DOM
         window.ElainaTheme.setDarkMode(window.ElainaTheme.darkMode());
     }
-    openOverlayPanel(elements.settingsOverlay);
+    showSettingsPage();
     setRailActive('settings');
 }
 
@@ -143,7 +204,16 @@ function closeSettingsPanel() {
             switchExtTab((typeof state !== 'undefined' && state && state._extTab) || 'ext-mod', { forceClose: true });
         }
     } catch (e) { /* 扩展模块不在时不挡住关闭 */ }
-    closeOverlayPanel(elements.settingsOverlay, syncRailActive);
+    const overlay = elements.settingsOverlay;
+    // 只有真的开着才收尾视图；其它模块会无条件调本函数（例如开副屏监视窗前），
+    // 已经关着时再恢复一次会把用户从语笺 / 记忆页踢回对话。
+    if (overlay && !overlay.classList.contains('hidden')) {
+        overlay.classList.remove('animate-overlay-out');
+        overlay.classList.add('hidden');
+        restoreMainViewAfterSettings();
+        syncFloatingMicDock();
+        syncRailActive();
+    }
 }
 
 function updateSliderFill(slider) {

@@ -17,6 +17,10 @@ const state = {
     diaryMode: false,
     // 记忆页与日记页同级：也是"整页浏览"，不是弹窗。
     memoryPageMode: false,
+    // 成就与语笺 / 日记 / 记忆同级：主区普通页面，不占整页浮层。
+    achievementsMode: false,
+    // 当前会话设定与语笺 / 日记同级：在主区整页打开，不浮在对话上。
+    conversationPromptMode: false,
 
     // 日记页的"只看某段对话"筛选（空 = 显示全部）。由 focusDiaryGroup() 设置；进/出日记页时清掉，
     // 避免下次进来莫名其妙只看到一部分（那会让人以为日记丢了）。
@@ -69,7 +73,7 @@ const elements = {
     sidebar: document.getElementById('sidebar'),
     mobileSidebarClose: document.getElementById('mobileSidebarClose'),
     sidebarOverlay: document.getElementById('sidebarOverlay'),
-    showSidebar: document.getElementById('showSidebar'),
+    sidebarHandle: document.getElementById('sidebarHandle'),
     newConversationBtn: document.getElementById('newConversationBtn'),
     newCategoryBtn: document.getElementById('newCategoryBtn'),
     sidebarSearchInput: document.getElementById('sidebarSearchInput'),
@@ -107,7 +111,12 @@ const elements = {
     memoryTierSettingsBtn: document.getElementById('memoryTierSettingsBtn'),
     memoryViewTiers: document.getElementById('memoryViewTiers'),
     memoryViewDiary: document.getElementById('memoryViewDiary'),
+    memoryViewBili: document.getElementById('memoryViewBili'),
     exitMemoryBtn: document.getElementById('exitMemoryBtn'),
+    achievementsPage: document.getElementById('achievementsPage'),
+    achCount: document.getElementById('achCount'),
+    achList: document.getElementById('achList'),
+    exitAchievementsBtn: document.getElementById('exitAchievementsBtn'),
     exitNotesBtn: document.getElementById('exitNotesBtn'),
     notesSearch: document.getElementById('notesSearch'),
     notesCount: document.getElementById('notesCount'),
@@ -174,7 +183,7 @@ const elements = {
     serverAnnounceContent: document.getElementById('serverAnnounceContent'),
     serverAnnounceAction: document.getElementById('serverAnnounceAction'),
     serverAnnounceClose: document.getElementById('serverAnnounceClose'),
-    conversationPromptOverlay: document.getElementById('conversationPromptOverlay'),
+    conversationPromptCard: document.getElementById('conversationPromptCard'),
     conversationCardSelect: document.getElementById('conversationCardSelect'),
     conversationModelSelect: document.getElementById('conversationModelSelect'),
     conversationWorldInput: document.getElementById('conversationWorldInput'),

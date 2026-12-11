@@ -192,7 +192,7 @@ async function handleUserInput(message, conversation) {
             updateCurrentConversationTitle();
             removeThinkingMessage();
             if (state.currentConversationId === conversation.id && !aiMessage.hidden
-                && !state.notesMode && !state.diaryMode && !state.memoryPageMode && !document.getElementById(`msg-${safeAttrId(aiMessage.id)}`)) {
+                && !state.notesMode && !state.diaryMode && !state.memoryPageMode && !state.achievementsMode && !document.getElementById(`msg-${safeAttrId(aiMessage.id)}`)) {
                 if (!repliedToolCalls.length) renderMessage(aiMessage);
                 else pendingToolReplyMessageId = aiMessage.id;
             }
@@ -345,6 +345,8 @@ async function handleUserInput(message, conversation) {
         activeReplyTasks.delete(replyTaskKey);
         activeReplyAborts.delete(replyTaskKey);
         updateStopButtonVisibility();
+        // 一轮回复结束也是「用户还在用」：续一次 24 小时窗口（长回复期间不会触发点击事件）。
+        try { window.ElainaSession?.touch?.(false); } catch (e) { /* 忽略 */ }
     }
 }
 

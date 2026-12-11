@@ -586,6 +586,12 @@ async function caseBuildOutputsOutside(c) {
         c.ok(!existsSync(path.join(ROOT, rel)), rel + ' 构建后已移出仓库');
     }
 
+    // Docker 构建上下文（二进制 + 前端副本）是产物：只该由 build-context.mjs 临时生成。
+    // 留在仓库里就是一份会随源码分叉的重复前端；.gitignore 排除了它，git status 看不到，
+    // 所以这里显式检查。
+    c.ok(!existsSync(path.join(ROOT, 'dist', 'Docker', 'build')),
+        'dist/Docker/build 是构建上下文，不留在仓库内');
+
     // 壳编译产物：build.cmd 必须把 -out 指到仓库外，否则每编译一次就落一个 exe 进工作树。
     const shellBuild = readFileSync(path.join(ROOT, 'dist', 'Windows', 'shell', 'build.cmd'), 'utf8');
     c.ok(!/-out:\s*MiniBrowser\.exe/i.test(shellBuild),
@@ -594,6 +600,77 @@ async function caseBuildOutputsOutside(c) {
         'build.cmd 的输出目录取自仓库外存放根');
     c.ok(!existsSync(path.join(ROOT, 'dist', 'Windows', 'shell', 'MiniBrowser.exe')),
         'dist/Windows/shell 下没有 MiniBrowser.exe 编译产物');
+
+    // Docker 安装脚本：目标机只有 docker（NAS / 软路由），脚本必须自己在容器里编译，
+    // 不能要求宿主机有 Go；构建上下文也只能临时生成，不能把整个仓库传给 docker daemon。
+    const dockerDir = path.join(ROOT, 'dist', 'Docker');
+    const installSh = path.join(dockerDir, 'install.sh');
+    const dockerfileSrc = path.join(dockerDir, 'Dockerfile.src');
+    if (existsSync(installSh) && existsSync(dockerfileSrc)) {
+        const install = readFileSync(installSh, 'utf8');
+        const dfSrc = readFileSync(dockerfileSrc, 'utf8');
+        c.ok(/^FROM golang:/m.test(dfSrc) && /go build/.test(dfSrc),
+            'Dockerfile.src 在容器内编译（目标机不需要 Go）');
+        c.ok(/config\.BuildVersion=\$\{VERSION\}/.test(dfSrc) && /ARG VERSION/.test(dfSrc),
+            'Dockerfile.src 把版本编进二进制');
+        c.ok(/ARG GOPROXY/.test(dfSrc) && /goproxy\.cn/.test(dfSrc),
+            'Dockerfile.src 默认用国内 Go 代理（proxy.golang.org 在国内连不上）');
+        // 构建上下文只收 server/ web/ skills/：整个仓库含 dist/（安卓工程）会几十倍膨胀。
+        c.ok(/cp -R "\$SOURCE_ROOT\/server" "\$CTX\/server"/.test(install)
+            && /cp -R "\$SOURCE_ROOT\/web" "\$CTX\/web"/.test(install)
+            && /cp -R "\$SOURCE_ROOT\/skills" "\$CTX\/skills"/.test(install),
+            'install.sh 只把 server/web/skills 放进构建上下文');
+        // busybox tar 不支持 --strip-components（OpenWrt / 群晖只有 busybox）。
+        // 只看有没有把它当 tar 参数传，注释里提到这个词是解释为什么不用它。
+        c.ok(!/tar\s+-[a-z]*\s*[^\n]*--strip-components/.test(install),
+            'install.sh 不依赖 GNU tar 的 --strip-components（busybox 没有）');
+        // 重复安装自己的容器是「升级」，不能报端口被占。
+        c.ok(/\[ "\$name" = "\$CONTAINER" \]/.test(install),
+            'install.sh 区分「自己的容器占端口（升级）」与「别的容器占端口（报错）」');
+        // 数据目录与命名卷二选一：同一路径挂两次会让 --data-dir 静默失效。
+        c.ok(/if \[ -n "\$DATA_DIR" \]/.test(install) && /VOLUME_DATA:\/data/.test(install),
+            'install.sh 的 --data-dir 与命名卷互斥（同一路径不会挂两次）');
+        // 认不出局域网 IP 时不能编一个：容器 / NAT 里的内部地址从别的设备连不上。
+        c.ok(/return 0\n/.test(install) && /192\\.168\\.\|10\\./.test(install),
+            'install.sh 只把 192.168/10. 段当作局域网地址');
+        c.ok(/--network/.test(install) && /docker network ls/.test(install),
+            'install.sh 支持指定运行网络（宿主默认 bridge 没出网时）');
+
+        // 入口脚本：绑定挂载的目录属主是宿主用户，容器里要先 chown 再降权。
+        // 不做这一步时 -v $PWD/data:/data 会 Permission denied（目录常由 root 创建）。
+        const entry = readFileSync(path.join(dockerDir, 'docker-entrypoint.sh'), 'utf8');
+        c.ok(/chown -R "\$APP_UID:\$APP_GID"/.test(entry) && /su-exec/.test(entry),
+            '入口脚本把绑定挂载目录改属主后降权（root 建的目录也能写）');
+        for (const f of ['Dockerfile', 'Dockerfile.src']) {
+            const df = readFileSync(path.join(dockerDir, f), 'utf8');
+            c.ok(/docker-entrypoint\.sh/.test(df) && /su-exec/.test(df),
+                f + ' 用入口脚本并装 su-exec');
+            // 固定 USER elaina 会让 chown 那一步没有权限。
+            c.ok(!/^USER elaina$/m.test(df),
+                f + ' 不用 USER 固定降权（否则入口脚本无法 chown 绑定挂载目录）');
+        }
+
+        // CI：多架构构建推到 GHCR。单架构镜像在另一类机器上 exec format error。
+        const ciDf = path.join(dockerDir, 'Dockerfile.ci');
+        if (existsSync(ciDf)) {
+            c.ok(/FROM golang:/.test(readFileSync(ciDf, 'utf8')) && /config\.BuildVersion/.test(readFileSync(ciDf, 'utf8')),
+                'Dockerfile.ci 在容器内编译并注入版本');
+        }
+        const wf = path.join(ROOT, '.github', 'workflows', 'docker.yml');
+        if (existsSync(wf)) {
+            const flow = readFileSync(wf, 'utf8');
+            c.ok(/linux\/amd64,linux\/arm64/.test(flow),
+                'workflow 构建多架构镜像（amd64 + arm64）');
+            c.ok(/packages: write/.test(flow) && /ghcr\.io/.test(flow),
+                'workflow 推 GHCR（用仓库自带 GITHUB_TOKEN）');
+            c.ok(/tr '\[:upper:\]' '\[:lower:\]'/.test(flow),
+                'workflow 把镜像名转小写（docker tag 不允许大写）');
+        } else {
+            c.ok(true, '跳过：docker workflow 不在本机');
+        }
+    } else {
+        c.ok(true, '跳过：dist/Docker 安装脚本不在本机');
+    }
 }
 
 const only = process.argv[2];
@@ -669,8 +746,12 @@ async function casePublicReleaseText(c) {
         for (let i = 0; i + 2 < line.length; i++) {
             if (!/[A-Za-z]/.test(line[i]) || line[i + 1] !== ':') continue;
             const next = line[i + 2];
-            if (next === BS) return true;
-            if (next === '/' && line[i + 3] !== '/') return true;
+            if (next !== BS && !(next === '/' && line[i + 3] !== '/')) continue;
+            // 盘符前面必须是「词的边界」：行首、空白，或引号/括号/等号这类符号。
+            // 这样 `$PWD/data:/data`、`localtime:/etc/localtime` 里的 `a:/`、`e:/`
+            // （变量名或路径中段 + 冒号）不会被误判成 `D:/`。
+            const before = i > 0 ? line[i - 1] : '';
+            if (before === '' || /[\s"'\`(\[{=,:]/.test(before)) return true;
         }
         return false;
     };

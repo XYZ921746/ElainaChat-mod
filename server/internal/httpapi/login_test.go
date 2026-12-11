@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"elainachat/server/internal/auth"
 	"elainachat/server/internal/config"
@@ -79,7 +81,8 @@ func TestShareLoginUsesAccessPassword(t *testing.T) {
 	if !strings.Contains(ok.Header().Get("Set-Cookie"), auth.SessionCookiePrefix) {
 		t.Fatal("登录应发放会话 Cookie")
 	}
-	if !strings.Contains(ok.Header().Get("Set-Cookie"), "Max-Age=604800") {
+	// 登录发放的是完整窗口（24 小时），之后靠交互续期延长。
+	if !strings.Contains(ok.Header().Get("Set-Cookie"), "Max-Age="+strconv.Itoa(int(auth.SessionTTL.Seconds()))) {
 		t.Fatalf("密码登录应是完整会话寿命：%s", ok.Header().Get("Set-Cookie"))
 	}
 
@@ -331,5 +334,127 @@ func TestSafeNextPath(t *testing.T) {
 		if got := safeNextPath(in); got != "" {
 			t.Errorf("%q 应拒绝，实际 %q", in, got)
 		}
+	}
+}
+
+// 续期语义：24 小时是「无操作时长」，不是「登录后时长」。
+// 只有真实交互（/api/auth/touch）才续；普通请求不续 —— 否则后台轮询会让页面开着不动也永不过期。
+func TestSessionRenewOnlyOnTouchWhenRemainingIsLow(t *testing.T) {
+	s, _ := newTestServer(t)
+	if err := s.auth.SetPassword("RenewPwd123"); err != nil {
+		t.Fatalf("设置访问密码失败：%v", err)
+	}
+
+	withCookie := func(token, path string) *httptest.ResponseRecorder {
+		method := http.MethodPost
+		if path == "/api/auth/status" {
+			method = http.MethodGet
+		}
+		req := httptest.NewRequest(method, path, nil)
+		req.RemoteAddr = "127.0.0.1:45678"
+		req.Host = "127.0.0.1:4199"
+		req.Header.Set("Cookie", s.auth.SessionCookieName()+"="+token)
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// ① 普通请求不续期：剩余寿命再短也不换，避免后台轮询把会话无限延长。
+	short, err := s.auth.NewSessionWithTTL(3 * time.Second)
+	if err != nil {
+		t.Fatalf("签发短会话失败：%v", err)
+	}
+	plain := withCookie(short, "/api/auth/status")
+	if plain.Code != http.StatusOK {
+		t.Fatalf("短会话在过期前仍应通过：%d %s", plain.Code, plain.Body.String())
+	}
+	if got := plain.Header().Get("Set-Cookie"); got != "" {
+		t.Fatalf("普通请求不应续期（后台轮询不能延长会话），实际下发了：%s", got)
+	}
+
+	// ② 交互请求（touch）在剩余寿命不足一半时换新。
+	touched := withCookie(short, "/api/auth/touch")
+	if touched.Code != http.StatusOK {
+		t.Fatalf("touch 应成功：%d %s", touched.Code, touched.Body.String())
+	}
+	renewed := touched.Header().Get("Set-Cookie")
+	if !strings.Contains(renewed, s.auth.SessionCookieName()+"=") {
+		t.Fatalf("剩余寿命不足一半时 touch 应下发新 cookie，实际：%q", renewed)
+	}
+	raw := renewed[strings.Index(renewed, s.auth.SessionCookieName()+"=")+len(s.auth.SessionCookieName())+1:]
+	if i := strings.IndexAny(raw, ";,"); i >= 0 {
+		raw = raw[:i]
+	}
+	if raw == short || raw == "" {
+		t.Fatalf("续期应换发新凭据，实际仍为旧值：%q", raw)
+	}
+	if !s.auth.HasValidSession(raw) {
+		t.Fatal("续期下发的凭据必须立即可用")
+	}
+
+	// ③ 剩余寿命还很充裕时不换：连续操作不该每一下都写 Set-Cookie。
+	plenty, err := s.auth.NewSession()
+	if err != nil {
+		t.Fatalf("签发会话失败：%v", err)
+	}
+	again := withCookie(plenty, "/api/auth/touch")
+	if got := again.Header().Get("Set-Cookie"); got != "" {
+		t.Fatalf("剩余寿命充足时 touch 也不应换新，实际下发了：%s", got)
+	}
+}
+
+// 服务端重启后旧凭据一律作废：签名里带一次性启动标识，不落盘。
+func TestSessionDiesWithServerRestart(t *testing.T) {
+	dir := t.TempDir()
+	first := auth.NewStore(dir, "", nil)
+	if _, err := first.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.SetPassword("RestartPwd123"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := first.NewSession()
+	if err != nil || token == "" {
+		t.Fatalf("签发会话失败：%v", err)
+	}
+	if !first.HasValidSession(token) {
+		t.Fatal("刚签发的凭据应有效")
+	}
+
+	// 同一数据目录再建一个 Store = 模拟进程重启：实例 ID / 密钥都从磁盘读回（不变），
+	// 只有启动标识重新生成，凭据必须因此失效。
+	second := auth.NewStore(dir, "", nil)
+	if _, err := second.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if second.HasValidSession(token) {
+		t.Fatal("服务端重启后旧凭据必须失效")
+	}
+	// 重启后重新登录签发的新凭据可用。
+	fresh, err := second.NewSession()
+	if err != nil || !second.HasValidSession(fresh) {
+		t.Fatalf("重启后新签发的凭据应有效：%v", err)
+	}
+}
+
+// 未登录的接口响应必须带语义码：前端据此区分「需要登录」与「服务商 401」。
+func TestUnauthorizedAPIResponseCarriesCode(t *testing.T) {
+	s, _ := newTestServer(t)
+	if err := s.auth.SetPassword("CodePwd123"); err != nil {
+		t.Fatalf("设置访问密码失败：%v", err)
+	}
+	rec := doRequest(s, http.MethodGet, "/api/store", nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无会话访问 /api/store 应 401：%d %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("响应不是 JSON：%v", err)
+	}
+	if payload["code"] != "AUTH_REQUIRED" {
+		t.Fatalf("401 响应必须带 code=AUTH_REQUIRED，实际：%v", payload["code"])
+	}
+	if payload["needLogin"] != true {
+		t.Fatalf("401 响应必须带 needLogin=true，实际：%v", payload["needLogin"])
 	}
 }

@@ -2,7 +2,12 @@
    所有取值都来自主题变量，这样四套配色与深色模式不用各写一份。 */
 
 html.rd #settingsOverlay {
-    inset: var(--rd-header-h) 0 0 var(--rd-sidebar-w) !important;
+    /* 设置是主区里的普通页：由 #mainContent 的 flex 列分配高度，
+       不能再按视口 inset 定位，否则会盖到外壳顶栏与侧栏上。 */
+    position: relative;
+    inset: auto;
+    min-height: 0;
+    overflow: hidden;
     padding: 0 !important;
     align-items: stretch !important;
     justify-content: stretch !important;
@@ -226,12 +231,13 @@ html.rd #settingsOverlay .settings-nav-copy i {
 
 html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-appearance"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='8'/%3E%3Cpath d='M12 4a8 8 0 000 16z' fill='black' stroke='none'/%3E%3C/svg%3E"); }
 html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-character"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='12' cy='9' r='3.4'/%3E%3Cpath d='M5.5 20c.6-3.5 3.1-5.6 6.5-5.6s5.9 2.1 6.5 5.6'/%3E%3C/svg%3E"); }
-html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-model"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M12 3l3 3-3 3-3-3zM5 10l3 3-3 3-3-3zM19 10l3 3-3 3-3-3zM12 15l3 3-3 3-3-3z'/%3E%3C/svg%3E"); }
+html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-model"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l8 4.5v9L12 21l-8-4.5v-9z'/%3E%3Cpath d='M4 7.5l8 4.5 8-4.5M12 12v9'/%3E%3C/svg%3E"); }
 html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-capability"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linejoin='round'%3E%3Cpath d='M12 3l2.2 5.4L20 10l-5.8 1.6L12 17l-2.2-5.4L4 10l5.8-1.6z'/%3E%3Cpath d='M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z'/%3E%3C/svg%3E"); }
-html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-mods"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linejoin='round'%3E%3Cpath d='M10 4h4v3a2 2 0 104 0h2v4h-3a2 2 0 100 4h3v4h-4v-3a2 2 0 10-4 0v3H8v-4H5a2 2 0 100-4h3V8H4V4h6z'/%3E%3C/svg%3E"); }
+html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-mods"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1'/%3E%3C/svg%3E"); }
 html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-advanced"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Crect x='5' y='10' width='14' height='10' rx='3'/%3E%3Cpath d='M8 10V7a4 4 0 018 0v3'/%3E%3C/svg%3E"); }
 html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-log"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M5 6h14M5 12h14M5 18h9'/%3E%3C/svg%3E"); }
 html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-timers"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='8.4'/%3E%3Cpath d='M12 7.5V12l3 2'/%3E%3C/svg%3E"); }
+html.rd #settingsOverlay .settings-tab-btn[data-settings-tab="tab-about"] { --set-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='8.4'/%3E%3Cpath d='M12 11v5'/%3E%3Cpath d='M12 8h.01'/%3E%3C/svg%3E"); }
 
 html.rd #settingsOverlay .settings-rail-foot {
     flex: none;
@@ -342,6 +348,7 @@ html.rd #settingsOverlay #settingsSubpage {
     max-width: 880px;
     margin: 0 auto;
 }
+
 
 html.rd #settingsOverlay #settingsContent > .settings-tab-panel {
     display: flex !important;
@@ -507,7 +514,7 @@ html.rd #settingsOverlay #settingsContent select:disabled { opacity: .5; }
    「当前会话设定」弹窗的两个下拉同规则 —— redesign.css 的 .modal-input 背景带 !important，箭头必须同级才能活下来。 */
 html.rd #settingsPanel select.modal-input,
 html.rd #settingsOverlay #settingsContent select,
-html.rd #conversationPromptOverlay select.modal-input {
+html.rd #conversationPromptCard select.modal-input {
     appearance: none !important;
     -webkit-appearance: none !important;
     padding-right: 34px !important;
@@ -520,7 +527,7 @@ html.rd #conversationPromptOverlay select.modal-input {
 }
 html[data-theme="dark"] #settingsOverlay #settingsContent select,
 html.rd[data-theme="dark"] #settingsPanel select.modal-input,
-html.rd[data-theme="dark"] #conversationPromptOverlay select.modal-input {
+html.rd[data-theme="dark"] #conversationPromptCard select.modal-input {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b6ac98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") !important;
 }
 
@@ -1241,7 +1248,14 @@ html.rd #settingsOverlay #settingsContent .text-xs { font-size: 12px; }
 /* 窄屏：整页单列 */
 
 @media (max-width: 980px) {
-    html.rd #settingsOverlay,
+    html.rd #settingsOverlay {
+        /* 手机端设置自带上栏，外壳顶栏由 .rd-page-overlay-open 隐藏；这里只负责给面板做定位包含块。 */
+        position: relative;
+        width: 100% !important;
+        min-height: 0;
+        background: var(--rd-bg) !important;
+    }
+
     html.rd #settingsOverlay #settingsPanel {
         inset: 0 !important;
         width: 100% !important;
@@ -1756,54 +1770,263 @@ html.rd #settingsOverlay .mo-fallback {
     padding-top: 10px;
     border-top: 1px solid var(--rd-border);
 }
-html.rd #settingsOverlay .mo-fb-label { color: var(--rd-text-3); font-size: 11px; font-weight: 600; }
-html.rd #settingsOverlay .mo-fb-chip {
+html.rd #settingsOverlay .mo-fallback-open {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    min-height: 26px;
-    padding: 0 6px 0 8px;
+    min-height: 30px;
+    padding: 0 12px;
     border: 1px solid var(--rd-border);
-    border-radius: 7px;
-    background: var(--rd-surface-2);
+    border-radius: 999px;
+    background: var(--rd-surface);
     color: var(--rd-text-2);
+    font-family: var(--rd-font-ui);
     font-size: 11px;
+    cursor: pointer;
+    transition: border-color .15s, color .15s;
 }
-html.rd #settingsOverlay .mo-fb-num {
-    display: grid;
+html.rd #settingsOverlay .mo-fallback-open:hover {
+    border-color: var(--rd-accent-border);
+    color: var(--rd-text);
+}
+html.rd #settingsOverlay .mo-fallback-count {
+    display: inline-grid;
     place-items: center;
-    width: 16px;
+    min-width: 16px;
     height: 16px;
-    border-radius: 5px;
+    padding: 0 4px;
+    border-radius: 999px;
     background: var(--rd-accent-soft);
     color: var(--rd-accent);
     font-size: 10px;
     font-weight: 700;
 }
-html.rd #settingsOverlay .mo-fb-x {
-    padding: 2px;
-    border: 0;
-    background: transparent;
-    color: var(--rd-text-3);
-    font: inherit;
+
+/* 失败回退悬浮配置：模型多时靠滚动 + 搜索收拢，避免 chips 撑乱总览卡片。 */
+html.rd #modelFallbackOverlay .modal-panel {
+    width: min(1180px, 94vw);
+    max-width: 1180px;
+    max-height: 86vh;
+}
+html.rd #modelFallbackOverlay #modelFallbackBody { min-height: 0; }
+html.rd #modelFallbackOverlay .mfb-layout { display: flex; flex-direction: column; gap: 16px; }
+html.rd #modelFallbackOverlay .mfb-layout > .mfb-section { margin-bottom: 0; }
+/* 宽屏两栏：顺序区占左边主宽度，添加区收窄成固定列，避免候选列表把版面撑得太散。 */
+@media (min-width: 900px) {
+    html.rd #modelFallbackOverlay .mfb-layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 360px;
+        gap: 20px;
+        align-items: start;
+    }
+}
+html.rd #modelFallbackOverlay .mfb-section-title {
+    margin-bottom: 8px;
+    color: var(--rd-text-2);
     font-size: 12px;
-    line-height: 1;
-    cursor: pointer;
+    font-weight: 600;
 }
-html.rd #settingsOverlay .mo-fb-x:hover { color: var(--rd-danger); }
-html.rd #settingsOverlay .mo-fb-move {
-    padding: 2px;
+html.rd #modelFallbackOverlay .mfb-empty {
+    padding: 4px 0;
+    color: var(--rd-text-3);
+    font-size: 11px;
+}
+html.rd #modelFallbackOverlay .mfb-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    margin-bottom: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--rd-border);
+    border-radius: 10px;
+    background: var(--rd-surface-2);
+}
+html.rd #modelFallbackOverlay .mfb-num {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    flex: none;
+    border-radius: 6px;
+    background: var(--rd-accent-soft);
+    color: var(--rd-accent);
+    font-size: 10px;
+    font-weight: 700;
+}
+html.rd #modelFallbackOverlay .mfb-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--rd-text-2);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+html.rd #modelFallbackOverlay .mfb-btn {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    flex: none;
     border: 0;
+    border-radius: 6px;
     background: transparent;
     color: var(--rd-text-3);
-    font: inherit;
-    font-size: 11px;
+    font-family: var(--rd-font-ui);
+    font-size: 13px;
     line-height: 1;
     cursor: pointer;
 }
-html.rd #settingsOverlay .mo-fb-move:hover:not(:disabled) { color: var(--rd-accent); }
-html.rd #settingsOverlay .mo-fb-move:disabled { opacity: .3; cursor: default; }
-html.rd #settingsOverlay .mo-fb-empty { color: var(--rd-text-3); font-size: 11px; }
+html.rd #modelFallbackOverlay .mfb-btn:hover:not(:disabled) { background: var(--rd-hover); color: var(--rd-text); }
+html.rd #modelFallbackOverlay .mfb-btn:disabled { opacity: .3; cursor: default; }
+html.rd #modelFallbackOverlay .mfb-remove:hover { color: var(--rd-danger); }
+html.rd #modelFallbackOverlay .mfb-search {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--rd-border);
+    border-radius: 9px;
+    background: var(--rd-input);
+    color: var(--rd-text);
+    font-family: var(--rd-font-ui);
+    font-size: 12px;
+}
+html.rd #modelFallbackOverlay .mfb-search:focus { outline: none; border-color: var(--rd-accent); }
+html.rd #modelFallbackOverlay .mfb-hint {
+    margin-top: 6px;
+    color: var(--rd-text-3);
+    font-size: 10.5px;
+}
+html.rd #modelFallbackOverlay .mfb-candidates {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 8px;
+}
+html.rd #modelFallbackOverlay .mfb-candidate {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 34px;
+    padding: 6px 9px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--rd-text-2);
+    font-family: var(--rd-font-ui);
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+html.rd #modelFallbackOverlay .mfb-candidate:hover { background: var(--rd-hover); color: var(--rd-text); }
+html.rd #modelFallbackOverlay .mfb-candidate-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+html.rd #modelFallbackOverlay .mfb-plus { flex: none; color: var(--rd-accent); font-weight: 600; }
+
+/* 模型级参数浮层：入口在「我的模型 → 已配置模型」每行的「参数」。 */
+html.rd #modelParamsOverlay .modal-panel {
+    width: min(620px, 94vw);
+    max-width: 620px;
+    max-height: 86vh;
+}
+html.rd #modelParamsOverlay #modelParamsBody { min-height: 0; }
+html.rd #modelParamsOverlay .mps-section { margin-bottom: 18px; }
+html.rd #modelParamsOverlay .mps-section:last-child { margin-bottom: 0; }
+html.rd #modelParamsOverlay .mps-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+}
+html.rd #modelParamsOverlay .mps-section-head b { color: var(--rd-text); font-size: 13px; }
+html.rd #modelParamsOverlay .mps-section-head span { color: var(--rd-text-3); font-size: 10.5px; }
+html.rd #modelParamsOverlay .mps-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--rd-border);
+}
+html.rd #modelParamsOverlay .mps-row-copy { flex: 1; min-width: 0; }
+html.rd #modelParamsOverlay .mps-row-copy b { display: block; color: var(--rd-text-2); font-size: 12.5px; }
+html.rd #modelParamsOverlay .mps-row-copy span { display: block; margin-top: 2px; color: var(--rd-text-3); font-size: 10.5px; }
+html.rd #modelParamsOverlay .mps-switch {
+    flex: none;
+    width: 44px !important;
+    height: 26px !important;
+    border: 1px solid var(--rd-border) !important;
+    border-radius: 999px !important;
+    background: var(--rd-surface-3) !important;
+}
+html.rd #modelParamsOverlay .mps-switch .track {
+    inset: 0 !important;
+    border: 0 !important;
+    border-radius: 999px !important;
+    background: transparent !important;
+}
+html.rd #modelParamsOverlay .mps-switch input:checked ~ .track { background: var(--rd-accent) !important; }
+html.rd #modelParamsOverlay .mps-switch .knob {
+    top: 3px !important;
+    left: 3px !important;
+    width: 18px !important;
+    height: 18px !important;
+    background: var(--rd-text-3) !important;
+}
+html.rd #modelParamsOverlay .mps-switch input:checked ~ .knob {
+    transform: translateX(18px) !important;
+    background: var(--rd-accent-contrast) !important;
+}
+html.rd #modelParamsOverlay .mps-fields { padding-top: 2px; }
+html.rd #modelParamsOverlay .mps-fields.is-disabled { opacity: .45; pointer-events: none; }
+html.rd #modelParamsOverlay .mps-field { padding: 10px 0 4px; }
+html.rd #modelParamsOverlay .mps-field-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+html.rd #modelParamsOverlay .mps-field-name { color: var(--rd-text-2); font-size: 12px; }
+html.rd #modelParamsOverlay .mps-field-controls { display: flex; align-items: center; gap: 10px; }
+html.rd #modelParamsOverlay .mps-value {
+    min-width: 3em;
+    text-align: right;
+    color: var(--rd-text-3);
+    font-family: var(--rd-font-ui);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+html.rd #modelParamsOverlay .mps-slider { margin-top: 8px; }
+html.rd #modelParamsOverlay .mps-thinking-row {
+    margin-top: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--rd-border);
+    border-bottom: 0;
+}
+html.rd #modelParamsOverlay .mps-select {
+    width: 100%;
+    height: 36px;
+    padding: 0 30px 0 10px;
+    border: 1px solid var(--rd-border);
+    border-radius: 9px;
+    background-color: var(--rd-input);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237f7767' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 13px 13px;
+    color: var(--rd-text);
+    font-family: var(--rd-font-ui);
+    font-size: 12px;
+    appearance: none;
+    -webkit-appearance: none;
+    outline: none;
+}
+html.rd #modelParamsOverlay .mps-row .mps-select { flex: none; width: auto; min-width: 150px; max-width: 55%; }
+html.rd #modelParamsOverlay .mps-select:focus { border-color: var(--rd-accent); }
+html.rd #modelParamsOverlay .mps-hint { margin-top: 6px; color: var(--rd-text-3); font-size: 10.5px; line-height: 1.6; }
 html.rd #settingsOverlay .mo-vision-hint {
     margin-top: 10px;
     color: var(--rd-text-3);
@@ -2247,6 +2470,15 @@ html.rd #settingsOverlay #settingsContent .cpc-configured-name {
 }
 html.rd #settingsOverlay #settingsContent .cpc-configured-actions { display: flex; flex: none; gap: 5px; }
 html.rd #settingsOverlay #settingsContent .cpc-configured-actions .btn-secondary { min-height: 26px; padding: 0 8px !important; font-size: 10.5px !important; }
+html.rd #settingsOverlay #settingsContent .cpc-param-dot {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    margin-left: 5px;
+    border-radius: 50%;
+    background: var(--rd-accent);
+    vertical-align: middle;
+}
 html.rd #settingsOverlay #settingsContent .cpc-models-empty { margin: 0; color: var(--rd-text-3); font-size: 11px; line-height: 1.5; }
 html.rd #settingsOverlay #settingsContent .cpc-available-head {
     display: flex;
@@ -2295,8 +2527,901 @@ html.rd #settingsOverlay #settingsContent .cpc-danger-zone { margin-top: 18px; p
 html.rd #settingsOverlay #settingsContent .cpc-danger-zone .cpc-delete { color: var(--rd-danger) !important; }
 
 @media (max-width: 980px) {
-    html.rd #settingsOverlay #settingsContent .cpc-configured-row { flex-wrap: wrap; }
-    html.rd #settingsOverlay #settingsContent .cpc-configured-name { flex: 1 1 100%; }
-    html.rd #settingsOverlay #settingsContent .cpc-configured-actions { width: 100%; justify-content: flex-end; }
     html.rd #settingsOverlay #settingsContent .cpc-model-tools { flex-basis: 100%; }
+}
+
+/* 网瘾鱼：设置页里的「记忆 → 网瘾鱼」文字按钮 */
+html.rd .bili-memory-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--rd-accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+}
+html.rd .bili-memory-link:hover { text-decoration: underline; }
+
+/* 高级设置里多个分组共用一张卡：组之间用分隔线断开，避免标题直接贴在上一组的说明上。 */
+html.rd #settingsOverlay #tab-advanced .adv-group + .adv-group {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--rd-border);
+}
+
+/* 关于页：居中应用标识，下面是版本 / 许可证与可点击的项目模块。 */
+html.rd #settingsOverlay #settingsContent #tab-about section.about-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    /* 关于页顶部不要卡片外框：图标、版本与更新操作直接落在页面上。 */
+    padding: 4px 0 12px !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+html.rd #settingsOverlay #settingsContent #tab-about section.about-project {
+    /* 外框去掉，只保留作者 / 仓库 / 发布页各自的条目框。 */
+    padding: 4px 0 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+/* 关于页靠留白分组，不再用页头 / 标签 / 开关行的横向分隔线。 */
+html.rd #settingsOverlay #settingsContent #tab-about .settings-page-head {
+    border-bottom: 0 !important;
+    margin-bottom: 10px !important;
+}
+
+html.rd #settingsOverlay #tab-about .about-auto-row {
+    border-top: 0 !important;
+}
+
+html.rd #settingsOverlay #tab-about .about-project .modal-label {
+    padding-bottom: 0 !important;
+    border-bottom: 0 !important;
+}
+
+html.rd #settingsOverlay #tab-about .about-icon {
+    width: 88px;
+    height: 88px;
+    flex: none;
+    border: 1px solid var(--rd-border);
+    border-radius: 24px;
+    background: var(--rd-surface-2);
+    box-shadow: var(--rd-shadow-1);
+    object-fit: cover;
+}
+
+html.rd #settingsOverlay #tab-about .about-app-name {
+    margin: 16px 0 0;
+    font-family: var(--rd-font-display);
+    font-size: 24px;
+    line-height: 1.2;
+    color: var(--rd-text);
+}
+
+html.rd #settingsOverlay #tab-about .about-tagline {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--rd-text-3);
+}
+
+html.rd #settingsOverlay #tab-about .about-meta {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+html.rd #settingsOverlay #tab-about .about-version {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 0 9px;
+    border: 1px solid var(--rd-border);
+    border-radius: 999px;
+    background: var(--rd-surface);
+    color: var(--rd-text-2);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+html.rd #settingsOverlay #tab-about .about-license {
+    display: inline-flex;
+    align-items: center;
+    min-height: 22px;
+    padding: 0 9px;
+    border: 1px solid var(--rd-accent-border);
+    border-radius: 999px;
+    background: var(--rd-accent-soft);
+    color: var(--rd-accent);
+    font-size: 10.5px;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+html.rd #settingsOverlay #tab-about .about-license:hover {
+    border-color: var(--rd-accent);
+    color: var(--rd-accent);
+}
+
+html.rd #settingsOverlay #tab-about .about-check-btn {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 6px;
+    padding: 4px 6px;
+    border: 0;
+    background: transparent;
+    color: var(--rd-accent);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+
+html.rd #settingsOverlay #tab-about .about-check-btn:hover {
+    color: var(--rd-accent-strong, var(--rd-accent));
+    text-decoration: none;
+}
+
+html.rd #settingsOverlay #tab-about .about-check-btn:disabled {
+    opacity: .6;
+    cursor: default;
+}
+
+/* 更新检查结果：应用顶部的轻提示（toast），而不是关于页里的一行小字 —— 用户可能停在任意一屏，
+   结果必须出现在他们看得见的地方。深色胶囊 + 图标，与系统级通知的观感一致；只读、不拦截点击。 */
+html.rd .app-update-banner {
+    position: fixed;
+    top: calc(var(--rd-header-h, 64px) + 10px);
+    left: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: max-content;
+    max-width: min(520px, calc(100vw - 32px));
+    padding: 9px 18px;
+    border-radius: 999px;
+    background: var(--rd-toast-bg);
+    color: var(--rd-toast-fg);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: center;
+    box-shadow: 0 12px 32px rgb(0 0 0 / .22);
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(.96);
+    pointer-events: none;
+    z-index: 100018;
+    transition: opacity .18s ease, transform .24s cubic-bezier(.22, .9, .32, 1.18);
+}
+
+html.rd .app-update-banner.is-visible {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+}
+
+/* 图标只做语义提示：成功是勾，告警/失败是感叹号。 */
+html.rd .app-update-banner.is-ok::before { content: '✓'; color: #8ee0a8; font-weight: 800; }
+html.rd .app-update-banner.is-warn::before { content: '!'; color: #ffd27d; font-weight: 800; }
+html.rd .app-update-banner.is-error::before { content: '!'; color: #ff9a9a; font-weight: 800; }
+
+@media (max-width: 640px) {
+    html.rd .app-update-banner {
+        top: calc(12px + env(safe-area-inset-top, 0px));
+        max-width: calc(100vw - 24px);
+        padding: 8px 14px;
+        font-size: 11.5px;
+    }
+}
+
+html.rd #settingsOverlay #tab-about .about-auto-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    width: 100%;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--rd-border);
+    text-align: left;
+}
+
+html.rd #settingsOverlay #tab-about .about-auto-copy b {
+    display: block;
+    color: var(--rd-text);
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+html.rd #settingsOverlay #tab-about .about-auto-copy span {
+    display: block;
+    margin-top: 3px;
+    color: var(--rd-text-3);
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+html.rd #settingsOverlay #tab-about .about-link-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 8px;
+    padding: 12px 14px;
+    border: 1px solid var(--rd-border);
+    border-radius: 12px;
+    background: var(--rd-surface);
+    color: inherit;
+    font-size: 12px;
+    text-decoration: none;
+    transition: border-color .15s ease, background .15s ease;
+}
+
+html.rd #settingsOverlay #tab-about .about-link-row:first-of-type { margin-top: 0; }
+
+html.rd #settingsOverlay #tab-about .about-link-row:hover {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+}
+
+html.rd #settingsOverlay #tab-about .about-link-label {
+    flex: none;
+    color: var(--rd-text-3);
+}
+
+html.rd #settingsOverlay #tab-about .about-link {
+    color: var(--rd-accent);
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+/* Contributors：一排可横向滑动的方形小卡，头像在上、名字在下。 */
+html.rd #settingsOverlay #tab-about .about-contributors {
+    margin: 8px 0 8px;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributors-title {
+    padding: 0 2px 8px;
+    color: var(--rd-text-3);
+    font-size: 12px;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-strip {
+    display: flex;
+    gap: 8px;
+    margin: 0;
+    padding: 2px 2px 8px;
+    list-style: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scroll-snap-type: x proximity;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-item {
+    flex: 0 0 auto;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-card {
+    flex: 0 0 auto;
+    width: 96px;
+    height: 96px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 8px 6px;
+    border: 1px solid var(--rd-border);
+    border-radius: 14px;
+    background: var(--rd-surface);
+    color: inherit;
+    text-decoration: none;
+    scroll-snap-align: start;
+    transition: border-color .15s ease, background .15s ease;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-card:hover {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-card:focus-visible {
+    outline: 2px solid var(--rd-accent);
+    outline-offset: 2px;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-avatar {
+    width: 48px;
+    height: 48px;
+    flex: none;
+    border: 1px solid var(--rd-border);
+    border-radius: 12px;
+    background: var(--rd-surface-2);
+    object-fit: cover;
+}
+
+html.rd #settingsOverlay #tab-about .about-contributor-name {
+    max-width: 100%;
+    color: var(--rd-text);
+    font-size: 11px;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 620px) {
+    html.rd #settingsOverlay #tab-about .about-icon { width: 76px; height: 76px; border-radius: 20px; }
+    html.rd #settingsOverlay #tab-about .about-app-name { margin-top: 14px; font-size: 20px; }
+    html.rd #settingsOverlay #tab-about .about-link-row { padding: 11px 12px; }
+}
+
+/* 设置各分栏统一成「页面直接排内容、只给控件和内层条目留框」：
+   外层 section / 日志容器不画卡片，页头与分区标题不画横线。 */
+html.rd #settingsOverlay #settingsContent .settings-tab-panel > section,
+html.rd #settingsOverlay #settingsContent .settings-tab-panel > div.mb-4,
+html.rd #settingsOverlay #settingsContent .settings-tab-panel > .settings-card {
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+html.rd #settingsOverlay #settingsContent .settings-page-head {
+    padding: 0 0 12px !important;
+    margin: 0 0 12px !important;
+    border-bottom: 0 !important;
+}
+
+html.rd #settingsOverlay #settingsContent .modal-label {
+    padding-bottom: 0 !important;
+    border-bottom: 0 !important;
+}
+
+html.rd #settingsOverlay #tab-log .log-tab-body {
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+/* 模型 / 能力页里嵌在 pane 内的分组同样按外层处理：去掉卡片框，只留下控件自身的框。 */
+html.rd #settingsOverlay #settingsContent .settings-tab-panel section.rd-display-card {
+    margin: 18px 0 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+/* 模型页的 pane 内分组同样只留内框：外层 section 不再画卡片。 */
+html.rd #settingsOverlay #settingsContent #tab-model .model-view-pane > section,
+html.rd #settingsOverlay #settingsContent #tab-model #modelOverviewPane > section,
+html.rd #settingsOverlay #settingsContent #tab-model #modelPaneDetail > section {
+    margin: 18px 0 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+
+/* 设置内容里标题下方的 Tailwind 横线不画；分组之间的 border-t 保留，避免整页糊成一块。 */
+html.rd #settingsOverlay #settingsContent .border-b {
+    border-bottom: 0 !important;
+}
+
+/* 扩展页的「插件 / 技能 / MCP」标题行不再画下横线。 */
+html.rd #settingsOverlay #settingsContent .ext-head {
+    padding-bottom: 0 !important;
+    border-bottom: 0 !important;
+}
+
+/* 角色 / 模型 / 能力 / 高级设置内容密度高，保留分组卡片；其它页继续扁平。 */
+html.rd #settingsOverlay #settingsContent #tab-character > section,
+html.rd #settingsOverlay #settingsContent #tab-capability > section,
+html.rd #settingsOverlay #settingsContent #tab-advanced > section,
+html.rd #settingsOverlay #settingsContent #tab-model .model-view-pane > section,
+html.rd #settingsOverlay #settingsContent #tab-model #modelOverviewPane > section,
+html.rd #settingsOverlay #settingsContent #tab-model #modelPaneDetail > section {
+    padding: 22px 24px !important;
+    border: 1px solid var(--rd-border) !important;
+    border-radius: 18px !important;
+    background: var(--rd-surface) !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .03), 0 14px 34px rgba(0, 0, 0, .035) !important;
+}
+
+@media (max-width: 980px) {
+    html.rd #settingsOverlay #settingsContent #tab-character > section,
+    html.rd #settingsOverlay #settingsContent #tab-capability > section,
+    html.rd #settingsOverlay #settingsContent #tab-advanced > section,
+    html.rd #settingsOverlay #settingsContent #tab-model .model-view-pane > section,
+    html.rd #settingsOverlay #settingsContent #tab-model #modelOverviewPane > section,
+    html.rd #settingsOverlay #settingsContent #tab-model #modelPaneDetail > section {
+        padding: 16px !important;
+        border-radius: 16px !important;
+        box-shadow: none !important;
+    }
+}
+
+/* 日志工具栏分两行：级别 + 操作在首行，模块 / 搜索 / 开关在次行。 */
+html.rd #settingsOverlay #tab-log .log-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+}
+
+html.rd #settingsOverlay #tab-log .log-toolbar-right {
+    flex: 1 0 100%;
+    margin-left: 0;
+}
+
+/* 关于页更新源：官方 / 自定义切换与自定义 JSON 地址。 */
+html.rd #settingsOverlay #tab-about .about-source-row {
+    margin-top: 10px !important;
+    padding-top: 0 !important;
+    border-top: 0 !important;
+}
+
+html.rd #settingsOverlay #tab-about .about-source-seg { flex: none; }
+
+html.rd #settingsOverlay #tab-about .about-source-input {
+    width: 100%;
+    margin-top: 10px;
+}
+
+html.rd #settingsOverlay #tab-about .about-source-input .modal-input { width: 100%; }
+
+html.rd #settingsOverlay #tab-about .about-source-hint {
+    margin: 6px 0 0;
+    color: var(--rd-text-3);
+    font-size: 10.5px;
+    line-height: 1.5;
+    text-align: left;
+}
+
+/* 关于页更新源切换没有滑块：选中态直接由按钮底色表示。 */
+html.rd #settingsOverlay #tab-about .about-source-seg button.active {
+    background: var(--rd-accent) !important;
+    color: var(--rd-accent-contrast) !important;
+    box-shadow: var(--rd-btn-shadow);
+}
+
+/* 外部接口：一排方块卡（Contributors 同款横向条），末尾一个「＋ 添加」方块。
+   点添加方块弹出选平台面板；选中后新方块排在添加方块原来的位置，添加方块往后挪一位。
+   点某个方块展开该平台的编辑区。 */
+html.rd #settingsOverlay #tab-advanced .ext-strip {
+    position: relative;
+    /* 顶栏的「卷起顶栏」挂坠悬浮在内容区上方（z-index:2）；方块是可点控件，
+       不能被装饰图压住，这里抬到它之上。 */
+    z-index: 3;
+    display: flex;
+    gap: 8px;
+    margin: 4px 0 10px;
+    padding: 2px 2px 8px;
+    list-style: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    scroll-snap-type: x proximity;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-item {
+    flex: 0 0 auto;
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile {
+    flex: 0 0 auto;
+    width: 92px;
+    min-height: 118px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 12px 8px 10px;
+    border: 1px solid var(--rd-border);
+    border-radius: 14px;
+    background: var(--rd-surface);
+    color: inherit;
+    text-align: center;
+    cursor: pointer;
+    scroll-snap-align: start;
+    transition: border-color .15s ease, background .15s ease;
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile:hover {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile.is-active {
+    border-color: var(--rd-accent);
+    background: var(--rd-accent-soft);
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile:focus-visible {
+    outline: 2px solid var(--rd-accent);
+    outline-offset: 2px;
+}
+
+/* 图标统一放在白底圆角块里：微信 PNG 自带绿底、OneBot/QQ 是透明描边，
+   白底容器让三种在明暗主题下都清晰、尺寸一致。 */
+html.rd #settingsOverlay #tab-advanced .ext-tile-icon {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    padding: 5px;
+    border: 1px solid var(--rd-border);
+    border-radius: 11px;
+    background: #fff;
+    object-fit: contain;
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-name {
+    max-width: 100%;
+    font-size: 11.5px;
+    line-height: 1.3;
+    font-weight: 600;
+    color: var(--rd-text);
+    /* 同平台可加多条，带序号的名称比一块宽：允许折两行，否则只剩「QQ 官方…」。
+       两行高度固定，让状态徽标在各块之间对齐。 */
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    min-height: 2.6em;
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-badge {
+    margin-top: auto;
+    font-size: 10px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--rd-border);
+    color: var(--rd-text-3);
+    background: var(--rd-surface-2);
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-badge-on {
+    color: var(--rd-accent);
+    border-color: var(--rd-accent-border);
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-badge-err {
+    color: var(--rd-danger);
+    border-color: var(--rd-danger-border);
+    background: var(--rd-danger-soft);
+}
+
+/* 添加方块：虚线边框 + 加号。 */
+html.rd #settingsOverlay #tab-advanced .ext-tile-add {
+    justify-content: center;
+    gap: 4px;
+    border-style: dashed;
+    color: var(--rd-text-3);
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-add:hover {
+    color: var(--rd-accent);
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-plus {
+    font-size: 24px;
+    line-height: 1;
+}
+
+html.rd #settingsOverlay #tab-advanced .ext-tile-add .ext-tile-name {
+    color: inherit;
+    font-weight: 500;
+}
+
+/* 浮窗：选平台与配置都在同一个弹窗里完成（AstrBot 那种对话框观感）。
+   用 fixed + 高层级：设置遮罩是普通层，fixed 会被顶栏（z-index:10）压住。 */
+html.rd .ext-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, .45);
+}
+
+html.rd .ext-modal.hidden { display: none; }
+
+html.rd .ext-modal-panel {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 420px;
+    max-height: calc(100vh - 40px);
+    border: 1px solid var(--rd-border);
+    border-radius: 16px;
+    background: var(--rd-surface);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .28);
+    overflow: hidden;
+}
+
+html.rd .ext-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 14px 16px 10px;
+    border-bottom: 1px solid var(--rd-border);
+}
+
+html.rd .ext-modal-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--rd-text);
+}
+
+html.rd .ext-modal-icon {
+    width: 26px;
+    height: 26px;
+    padding: 3px;
+    border: 1px solid var(--rd-border);
+    border-radius: 7px;
+    background: #fff;
+    object-fit: contain;
+}
+
+html.rd .ext-modal-close {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--rd-text-3);
+    font-size: 14px;
+    cursor: pointer;
+}
+
+html.rd .ext-modal-close:hover {
+    background: var(--rd-surface-2);
+    color: var(--rd-text);
+}
+
+html.rd .ext-modal-body {
+    padding: 14px 16px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+html.rd .ext-modal-body.hidden { display: none; }
+
+html.rd .ext-modal-hint {
+    margin: 0 0 10px;
+    color: var(--rd-text-3);
+    font-size: 11.5px;
+}
+
+html.rd .ext-modal-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+html.rd .ext-pick {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--rd-border);
+    border-radius: 12px;
+    background: var(--rd-surface-2);
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease;
+}
+
+html.rd .ext-pick:hover {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+}
+
+html.rd .ext-pick[hidden] { display: none; }
+
+html.rd .ext-pick-icon {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    padding: 5px;
+    border: 1px solid var(--rd-border);
+    border-radius: 10px;
+    background: #fff;
+    object-fit: contain;
+}
+
+html.rd .ext-pick-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+html.rd .ext-pick-copy b {
+    font-size: 12.5px;
+    color: var(--rd-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+html.rd .ext-pick-copy span {
+    font-size: 10.5px;
+    color: var(--rd-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+html.rd .ext-pick-chevron {
+    flex: none;
+    font-size: 18px;
+    line-height: 1;
+    color: var(--rd-text-3);
+}
+
+/* 配置视图的字段 */
+html.rd .ext-form-status {
+    margin-bottom: 10px;
+    padding: 7px 10px;
+    border: 1px solid var(--rd-border);
+    border-radius: 9px;
+    background: var(--rd-surface-2);
+    color: var(--rd-text-3);
+    font-size: 11px;
+    line-height: 1.6;
+}
+
+html.rd .ext-field-label {
+    display: block;
+    margin: 10px 0 4px;
+    color: var(--rd-text-3);
+    font-size: 11px;
+}
+
+html.rd .ext-field-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+html.rd .ext-field-row .ext-field-label {
+    margin: 0;
+}
+
+html.rd .ext-field-row .modal-input {
+    flex: 1;
+    min-width: 140px;
+}
+
+html.rd .ext-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--rd-text);
+    cursor: pointer;
+}
+
+/* 微信二维码块 */
+html.rd .ext-qr-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 10px 0 4px;
+    padding: 10px;
+    border: 1px solid var(--rd-border);
+    border-radius: 10px;
+    background: var(--rd-surface-2);
+}
+
+html.rd .ext-qr-img {
+    flex: none;
+    width: 120px;
+    height: 120px;
+    border-radius: 8px;
+    background: #fff;
+    object-fit: contain;
+}
+
+html.rd .ext-qr-side {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+/* 浮窗底部按钮 */
+html.rd .ext-modal-foot {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--rd-border);
+    background: var(--rd-surface);
+}
+
+/* 提示文案独占一行：按钮多时挤在同一行会把「已添加…」截成省略号。 */
+html.rd .ext-foot-hint {
+    flex: 1 1 100%;
+    order: -1;
+    min-width: 0;
+    color: var(--rd-text-3);
+    font-size: 10.5px;
+    line-height: 1.5;
+}
+
+html.rd .ext-foot-hint:empty { display: none; }
+
+html.rd .ext-btn {
+    flex: none;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--rd-border);
+    border-radius: 9px;
+    background: var(--rd-surface-2);
+    color: var(--rd-text);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color .15s ease, background .15s ease;
+}
+
+html.rd .ext-btn:hover {
+    border-color: var(--rd-accent-border);
+}
+
+html.rd .ext-btn[hidden] { display: none; }
+
+html.rd .ext-btn-primary {
+    border-color: var(--rd-accent);
+    background: var(--rd-accent);
+    color: var(--rd-accent-contrast);
+}
+
+html.rd .ext-btn-primary:hover {
+    border-color: var(--rd-accent);
+    filter: brightness(1.05);
+}
+
+html.rd .ext-btn-danger {
+    border-color: var(--rd-danger-border);
+    background: var(--rd-danger-soft);
+    color: var(--rd-danger);
 }

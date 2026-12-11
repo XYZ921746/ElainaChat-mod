@@ -12,15 +12,6 @@ function openAnnouncementDeferred() {
     return true;
 }
 
-function showSidebarFunc() {
-    if (isMobile()) {
-        elements.initialState.classList.add('sidebar-underlay-hidden');
-        elements.floatingMic.classList.add('sidebar-underlay-hidden');
-    }
-    document.body.classList.add('sidebar-open');
-    elements.sidebarOverlay.classList.remove('hidden');
-}
-
 function syncViewportHeight() {
     const viewport = window.visualViewport;
     const viewportHeight = viewport?.height || window.innerHeight;
@@ -45,57 +36,251 @@ function keepFocusedComposerVisible(input) {
 }
 
 // 宽屏：对话面板的展开 / 收起 —— 只收起「对话列表 + 分类」栏，76px 竖栏保留；窄屏是抽屉，不参与布局。
-let sidebarPinnedOpen = false;
+// 每次进入一个视图（首页 / 对话页 / 整页）默认展开；同一视图内的重绘不覆盖用户按「对话」按钮做的收展。
+// 浮层只临时收起，关闭后恢复当前视图的收展状态；整页仍强制收起，回来时重新按默认展开。
+let sidebarViewKey = '';
+let sidebarUserIntent = '';   // 'collapsed' | 'expanded' | ''（本次进入视图后还没手动选过）
+
+function sidebarBaseView() {
+    const initEl = document.getElementById('initialState');
+    const home = initEl ? !initEl.classList.contains('hidden') : false;
+    let onPage = false;
+    try { onPage = Boolean(state.notesMode || state.diaryMode || state.memoryPageMode || state.achievementsMode); } catch (e) { onPage = false; }
+    if (onPage) return 'page';
+    return home ? 'home' : 'conversation';
+}
+
+function sidebarOverlayOpen() {
+    return ['settingsOverlay', 'marketOverlay'].some((id) => {
+        const el = document.getElementById(id);
+        return el && !el.classList.contains('hidden');
+    });
+}
 
 function setSidebarCollapsed(collapsed) {
     if (isMobile()) return;
-    const on = document.documentElement.classList.toggle('rd-sidebar-collapsed', Boolean(collapsed));
-    const btn = elements.showSidebar || document.getElementById('showSidebar');
-    if (btn) {
-        const label = on ? '展开对话列表' : '收起对话列表';
-        btn.title = label;
-        btn.setAttribute('aria-label', label);
-    }
+    document.documentElement.classList.toggle('rd-sidebar-collapsed', Boolean(collapsed));
 }
 
-/** 用户手动展开：对话页默认收起，但手动打开后不能被 syncSidePanelForView 立刻收回去。 */
-function expandSidebarPanel() {
-    if (isMobile()) return;
-    sidebarPinnedOpen = true;
-    setSidebarCollapsed(false);
+/** 「对话」按钮的提示与角标：宽屏是收展开关，整页上则是返回对话。 */
+function syncRailChatToggleHint(view, collapsed) {
+    const btn = document.getElementById('railChatBtn');
+    if (!btn) return;
+    const navigates = view === 'page';
+    btn.classList.toggle('is-rail-nav', navigates);
+    const label = navigates ? '返回对话' : (collapsed ? '展开对话列表' : '收起对话列表');
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+}
+
+function applySidebarForView(view) {
+    if (view === 'page') {
+        setSidebarCollapsed(true);
+        syncRailChatToggleHint(view, true);
+        return;
+    }
+    const collapsed = sidebarUserIntent ? sidebarUserIntent === 'collapsed' : false;
+    setSidebarCollapsed(collapsed);
+    syncRailChatToggleHint(view, collapsed);
 }
 
 function toggleSidebarPanel() {
     if (isMobile()) return;
     const collapsed = !document.documentElement.classList.contains('rd-sidebar-collapsed');
-    sidebarPinnedOpen = !collapsed;
+    sidebarUserIntent = collapsed ? 'collapsed' : 'expanded';
     setSidebarCollapsed(collapsed);
+    syncRailChatToggleHint(sidebarBaseView(), collapsed);
+    persistChromeState();
 }
 
-/** 只有首页展开（要挑对话），对话、回忆整页、设置 / 成就 / 市场都收起；对话页手动展开过则保持。 */
-function syncSidePanelForView() {
-    if (isMobile()) { sidebarPinnedOpen = false; return; }
-    const initEl = document.getElementById('initialState');
-    const home = initEl ? !initEl.classList.contains('hidden') : false;
-    let overlayOpen = false;
-    ['settingsOverlay', 'achievementsOverlay', 'marketOverlay'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el && !el.classList.contains('hidden')) overlayOpen = true;
+/** 顶栏挂件的当前位置：x 是顶栏宽度内的比例（0.06–0.94），y 是离顶栏下沿的像素（4–26）。 */
+let topbarPullPos = { x: 0.5, y: 8 };
+
+/** 把当前侧栏 / 顶栏状态写进 data/（跨刷新/设备）并刷新首帧快照（只负责首帧不闪）。 */
+function persistChromeState() {
+    const root = document.documentElement;
+    const hidden = root.classList.contains('rd-sidebar-hidden');
+    // 持久化的是用户自己的收展选择：整页 / 浮层为了布局会强制收起侧栏，
+    // 那个瞬时状态不能当成用户设置，否则在语笺 / 设置页刷新一次就会把用户的「展开」改写成「收起」。
+    const userCollapsed = sidebarUserIntent === 'collapsed';
+    // 首帧快照记录当前实际呈现：整页 / 浮层打开时侧栏确实是收起的，回放这个值才不会先闪一下展开。
+    const effectiveCollapsed = root.classList.contains('rd-sidebar-collapsed');
+    const topbarHidden = root.classList.contains('rd-topbar-hidden');
+    try {
+        if (window.Store && typeof Store.setItem === 'function') {
+            Store.setItem('elaina_rd_sidebar_hidden', hidden ? '1' : '0');
+            Store.setItem('elaina_rd_sidebar_collapsed', userCollapsed ? '1' : '0');
+            Store.setItem('elaina_rd_topbar_hidden', topbarHidden ? '1' : '0');
+            Store.setItem('elaina_rd_topbar_pull', JSON.stringify(topbarPullPos));
+            // 收展 / 拖动是点一下就想记住的状态：不等 800ms 防抖，避免点完立刻刷新时 data/ 还没落盘。
+            if (typeof Store._flush === 'function') Store._flush();
+        }
+    } catch (e) { /* 持久化失败只影响下次刷新 */ }
+    try {
+        if (window.Store && Store.bootChromeSnapshot) {
+            Store.bootChromeSnapshot.set(JSON.stringify({
+                hidden,
+                collapsed: effectiveCollapsed,
+                topbarHidden,
+                pullX: topbarPullPos.x,
+                pullY: topbarPullPos.y,
+            }));
+        }
+    } catch (e) { /* 快照失败只影响下次首帧 */ }
+}
+
+function setSidebarHidden(hidden) {
+    if (isMobile()) return;
+    const on = document.documentElement.classList.toggle('rd-sidebar-hidden', Boolean(hidden));
+    const btn = document.getElementById('sidebarHandle');
+    if (btn) {
+        const label = on ? '显示侧边栏' : '隐藏侧边栏';
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+    }
+}
+
+function toggleSidebarHidden() {
+    if (isMobile()) return;
+    const hidden = !document.documentElement.classList.contains('rd-sidebar-hidden');
+    setSidebarHidden(hidden);
+    persistChromeState();
+}
+
+function setTopbarHidden(hidden) {
+    if (isMobile()) return;
+    const on = document.documentElement.classList.toggle('rd-topbar-hidden', Boolean(hidden));
+    const btn = document.getElementById('topbarPull');
+    if (btn) {
+        const label = on ? '放下顶栏' : '卷起顶栏';
+        btn.title = label;
+        btn.setAttribute('aria-label', label);
+    }
+    // 顶栏卷起时模型按钮不可见，卡片挂绳必须跟着收起；放下后按新位置重新接上。
+    if (typeof syncConversationPromptConnector === 'function') {
+        const run = function () {
+            if (window.requestAnimationFrame) window.requestAnimationFrame(syncConversationPromptConnector);
+            else window.setTimeout(syncConversationPromptConnector, 16);
+        };
+        run();
+        // 顶栏高度有 .26s 过渡，收起 / 放下结束时再量一次按钮位置。
+        window.setTimeout(syncConversationPromptConnector, 320);
+    }
+}
+
+function toggleTopbarHidden() {
+    if (isMobile()) return;
+    const hidden = !document.documentElement.classList.contains('rd-topbar-hidden');
+    setTopbarHidden(hidden);
+    persistChromeState();
+}
+
+function setTopbarPullPosition(x, y) {
+    const px = Math.round(Math.min(0.94, Math.max(0.06, Number.isFinite(x) ? x : 0.5)) * 10000) / 10000;
+    const py = Math.round(Math.min(26, Math.max(4, Number.isFinite(y) ? y : 8)) * 10) / 10;
+    topbarPullPos = { x: px, y: py };
+    const root = document.documentElement;
+    root.style.setProperty('--topbar-pull-x', (px * 100).toFixed(3) + '%');
+    root.style.setProperty('--topbar-pull-y', py.toFixed(1) + 'px');
+}
+
+/** 挂件拖动：左右限制在顶栏内，上下只允许离下沿 4–26px；拖动结束才落盘，单击仍然是收展。 */
+function initTopbarPullDrag() {
+    const btn = document.getElementById('topbarPull');
+    if (!btn) return;
+    let drag = null;
+    let suppressClick = false;
+    btn.addEventListener('click', (ev) => {
+        if (suppressClick) { suppressClick = false; ev.preventDefault(); return; }
+        toggleTopbarHidden();
     });
-    let onPage = false;
-    try { onPage = Boolean(state.notesMode || state.diaryMode || state.memoryPageMode); } catch (e) { onPage = false; }
-    if (overlayOpen || onPage) {
-        sidebarPinnedOpen = false;
+    btn.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== undefined && ev.button !== 0) return;
+        drag = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, moved: false };
+        try { btn.setPointerCapture(ev.pointerId); } catch (e) { /* 老 WebView 没有指针捕获 */ }
+    });
+    btn.addEventListener('pointermove', (ev) => {
+        if (!drag || ev.pointerId !== drag.id) return;
+        const dx = ev.clientX - drag.startX;
+        const dy = ev.clientY - drag.startY;
+        if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+        drag.moved = true;
+        btn.classList.add('is-dragging');
+        const header = document.getElementById('chatHeader');
+        if (!header) return;
+        const rect = header.getBoundingClientRect();
+        setTopbarPullPosition(
+            rect.width ? (ev.clientX - rect.left) / rect.width : 0.5,
+            ev.clientY - rect.bottom
+        );
+    });
+    const end = (ev) => {
+        if (!drag) return;
+        if (ev.pointerId !== undefined && ev.pointerId !== drag.id) return;
+        const moved = drag.moved;
+        drag = null;
+        btn.classList.remove('is-dragging');
+        try { btn.releasePointerCapture(ev.pointerId); } catch (e) { /* 忽略 */ }
+        if (moved) {
+            suppressClick = true;
+            persistChromeState();
+            // 拖动后浏览器不一定补 click；给抑制标记一个短寿命，避免吞掉下一次真正的点击。
+            window.setTimeout(() => { suppressClick = false; }, 350);
+        }
+    };
+    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointercancel', end);
+}
+
+/** 数据读完后校准：data/ 是权威，首帧快照只负责不闪；同时把上次的手动收展 / 顶栏状态恢复出来。 */
+function applyStoredChromeState() {
+    if (isMobile()) return;
+    let hidden = false;
+    let topbarHidden = false;
+    let intent = '';
+    let pull = { x: 0.5, y: 8 };
+    try {
+        hidden = Store.getItem('elaina_rd_sidebar_hidden') === '1';
+        topbarHidden = Store.getItem('elaina_rd_topbar_hidden') === '1';
+        const collapsed = Store.getItem('elaina_rd_sidebar_collapsed');
+        if (collapsed === '1' || collapsed === '0') intent = collapsed === '1' ? 'collapsed' : 'expanded';
+        const rawPull = Store.getItem('elaina_rd_topbar_pull');
+        if (rawPull) {
+            const parsed = JSON.parse(rawPull);
+            pull = { x: Number(parsed.x), y: Number(parsed.y) };
+        }
+    } catch (e) { /* 读失败按默认 */ }
+    sidebarUserIntent = intent;
+    sidebarViewKey = sidebarBaseView();
+    setSidebarHidden(hidden);
+    setTopbarHidden(topbarHidden);
+    setTopbarPullPosition(pull.x, pull.y);
+    syncSidePanelForView();
+    persistChromeState();
+}
+
+/** 浮层只强制收起；换视图则清掉上一次的手动选择，按默认展开（整页除外）。 */
+function syncSidePanelForView() {
+    if (isMobile()) {
+        // 窄屏「对话」是导航而不是收展开关，避免把宽屏留下的提示带到手机上。
+        const btn = document.getElementById('railChatBtn');
+        if (btn) {
+            btn.classList.remove('is-rail-nav');
+            btn.title = '对话';
+            btn.setAttribute('aria-label', '对话');
+        }
+        return;
+    }
+    if (sidebarOverlayOpen()) {
         setSidebarCollapsed(true);
         return;
     }
-    if (home) {
-        sidebarPinnedOpen = false;
-        setSidebarCollapsed(false);
-        return;
+    const view = sidebarBaseView();
+    if (view !== sidebarViewKey) {
+        sidebarViewKey = view;
+        sidebarUserIntent = '';
     }
-    // 对话页默认收起；用户手动展开过就保持展开，直到他自己收起或进入整页 / 弹层。
-    if (!sidebarPinnedOpen) setSidebarCollapsed(true);
+    applySidebarForView(view);
 }
 
 /** 用观察整页容器的显隐来同步面板，而不是在每个 enter/exit 里各补一句：入口太多（竖栏、设置分栏、插件跳转、系统返回），漏一处就有一条路径不收起。 */
@@ -109,7 +294,7 @@ function watchSidePanel() {
             if (window.requestAnimationFrame) window.requestAnimationFrame(run);
             else window.setTimeout(run, 16);
         };
-        ['initialState', 'conversationHistory', 'notesPage', 'diaryPage', 'memoryPage', 'settingsOverlay', 'achievementsOverlay', 'marketOverlay'].forEach((id) => {
+        ['initialState', 'conversationHistory', 'notesPage', 'diaryPage', 'memoryPage', 'achievementsPage', 'settingsOverlay', 'marketOverlay'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) new MutationObserver(schedule).observe(el, { attributes: true, attributeFilter: ['class'] });
         });
@@ -188,6 +373,13 @@ function switchSettingsTab(name) {
             else window.LogViewer.close();
         }
     } catch (e) { /* 日志模块出问题不该影响切栏 */ }
+    // 外部接口：进分栏才轮询状态、离开就停 —— 与日志同一个理由（3 秒一次，停着也在打）。
+    try {
+        if (window.ElainaExternal) {
+            if (name === 'tab-advanced') window.ElainaExternal.open();
+            else window.ElainaExternal.close();
+        }
+    } catch (e) { /* 外部接口模块出问题不该影响切栏 */ }
     // 通知插件：某个分栏被显示了。插件分栏的 render(container) 是**延迟调用**的 —— 挂载时只建空壳，真被点开才渲染。
     try {
         document.dispatchEvent(new CustomEvent('elaina:settings-tab', { detail: { name } }));
@@ -262,7 +454,7 @@ function openCselect(select) {
 }
 
 function initSettingsDropdowns() {
-    document.querySelectorAll('#settingsPanel select.modal-input, #settingsPanel select.log-select, #conversationPromptOverlay select.modal-input').forEach((select) => {
+    document.querySelectorAll('#settingsPanel select.modal-input, #settingsPanel select.log-select, #conversationPromptCard select.modal-input').forEach((select) => {
         if (select.dataset.cselect) return;
         select.dataset.cselect = '1';
         select.addEventListener('mousedown', (ev) => {
@@ -285,7 +477,13 @@ document.addEventListener('mousedown', (ev) => {
 }, true);
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeCselect(); });
 window.addEventListener('resize', closeCselect);
-window.addEventListener('scroll', closeCselect, true);
+// 下拉面板自身滚动不是页面滚动：滚轮浏览长模型列表时不能因此收起；
+// 只有面板外的页面滚动才需要让 fixed 定位的菜单跟着关闭。
+window.addEventListener('scroll', (ev) => {
+    const target = ev.target;
+    if (cselectPanel && target && (target === cselectPanel || (target.nodeType && cselectPanel.contains(target)))) return;
+    closeCselect();
+}, true);
 
 // 宽屏侧栏面板：启动时先按当前页面同步一次，之后由 watchSidePanel 的观察者跟着页面走。
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchSidePanel);

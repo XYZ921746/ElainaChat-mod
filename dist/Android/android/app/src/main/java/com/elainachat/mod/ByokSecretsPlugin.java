@@ -65,6 +65,11 @@ public class ByokSecretsPlugin extends Plugin {
             "visionApiKey",
             // 多提供商对话模型的 Key 集合（JSON 串：{ providerId: apiKey }），与前端 API_SECRET_NAMES 对应
             "chatProviderKeys",
+            // 外部接口的凭据：OneBot 访问令牌、微信 iLink 的 bot_token、QQ 官方机器人的 AppSecret。
+            // 与其它 Key 同等敏感，漏配会让手机端填好的凭据退出即丢。
+            "onebotAccessToken", "wechatBotToken", "qqBotAppSecret",
+            // 外部接口按实例存的整张凭据表（{ 实例id: 凭据 }）
+            "externalSecrets",
             // 前端已不再使用，留着只为兼容老数据里的值
             "doubaoApiKey", "doubaoToken"
         ))
