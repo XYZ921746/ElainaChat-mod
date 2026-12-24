@@ -62,13 +62,13 @@ func TestParseConfigMigratesLegacyFlatShape(t *testing.T) {
 }
 
 func TestValidWSURL(t *testing.T) {
-	good := []string{"ws://127.0.0.1:3001", "wss://bot.example.com/ws", "ws://192.168.1.10:6700"}
+	good := []string{"ws://127.0.0.1:3001", "ws://0.0.0.0:3001", "ws://192.168.1.10:6700"}
 	for _, u := range good {
 		if !ValidWSURL(u) {
 			t.Errorf("%q 应被接受", u)
 		}
 	}
-	bad := []string{"", "http://127.0.0.1:3001", "https://example.com", "127.0.0.1:3001", "ws://"}
+	bad := []string{"", "http://127.0.0.1:3001", "https://example.com", "127.0.0.1:3001", "ws://", "wss://bot.example.com/ws"}
 	for _, u := range bad {
 		if ValidWSURL(u) {
 			t.Errorf("%q 应被拒绝", u)
@@ -220,7 +220,8 @@ func TestConfigRoundTrip(t *testing.T) {
 	orig := Config{
 		Trigger: "all", SystemPrompt: "简短些", ReplyPrefix: "[bot] ", MaxContext: 4,
 		Instances: []Instance{
-			{ID: "i1", Platform: PlatformOneBotV11, Enabled: true, WSURL: "ws://127.0.0.1:3001", SelfID: "10001"},
+			{ID: "i1", Platform: PlatformOneBotV11, Enabled: true, WSURL: "ws://127.0.0.1:3001", SelfID: "10001",
+				CardID: "card_a", WorldSetting: "独立世界", CharacterPrompt: "说话更简短"},
 			{ID: "i2", Platform: PlatformWeChat, Enabled: true, BaseURL: "https://ilinkai.weixin.qq.com", BotID: "x@im.bot"},
 			{ID: "i3", Platform: PlatformQQ, Enabled: true, AppID: "1020", Sandbox: true},
 		},
@@ -252,7 +253,7 @@ func TestEngineWithoutModelDoesNotPanic(t *testing.T) {
 
 // 模型报错时不写历史：失败的那一轮不该污染上下文。
 func TestFailedReplyDoesNotPolluteHistory(t *testing.T) {
-	e := newOneBotEngine(Logger{}, func(context.Context, string, []HistoryEntry, string) (string, error) {
+	e := newOneBotEngine(Logger{}, func(context.Context, PromptContext, []HistoryEntry, string) (string, error) {
 		return "", errors.New("boom")
 	}, newHistoryStore(), nil)
 	cfg := DefaultConfig()
@@ -280,7 +281,7 @@ func TestHistoryKeyIsPerInstance(t *testing.T) {
 // 自己发的消息必须被过滤：否则机器人会把自己的回复当成新消息，无限循环。
 func TestSelfMessageIgnored(t *testing.T) {
 	called := false
-	e := newOneBotEngine(Logger{}, func(context.Context, string, []HistoryEntry, string) (string, error) {
+	e := newOneBotEngine(Logger{}, func(context.Context, PromptContext, []HistoryEntry, string) (string, error) {
 		called = true
 		return "x", nil
 	}, newHistoryStore(), nil)
@@ -297,7 +298,7 @@ func TestSelfMessageIgnored(t *testing.T) {
 // 群聊默认只回 @ 的：不加限制机器人在群里会接所有人的话。
 func TestGroupMentionOnlyByDefault(t *testing.T) {
 	called := false
-	e := newOneBotEngine(Logger{}, func(context.Context, string, []HistoryEntry, string) (string, error) {
+	e := newOneBotEngine(Logger{}, func(context.Context, PromptContext, []HistoryEntry, string) (string, error) {
 		called = true
 		return "x", nil
 	}, newHistoryStore(), nil)
@@ -334,6 +335,19 @@ func TestBuildSystemPrompt(t *testing.T) {
 	}
 }
 
+// 三个平台都要把实例的人设字段带进模型调用上下文（QQ / 微信 / OneBot 一致）。
+func TestBuildPromptContextCarriesPersona(t *testing.T) {
+	shared := Config{SystemPrompt: "简短些"}
+	inst := Instance{CardID: "card_a", WorldSetting: "海上世界", CharacterPrompt: "爱吐槽"}
+	p := buildPromptContext(shared, inst, "QQ", true, "小明")
+	if p.Scene == "" || !contains(p.Scene, "简短些") {
+		t.Fatalf("场景说明缺少共用附加人设：%s", p.Scene)
+	}
+	if p.CardID != "card_a" || p.WorldSetting != "海上世界" || p.CharacterPrompt != "爱吐槽" {
+		t.Fatalf("实例人设字段没有带进上下文：%+v", p)
+	}
+}
+
 func contains(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
 }
@@ -350,7 +364,7 @@ func indexOf(s, sub string) int {
 // 事件解析：非消息类事件（心跳 / 生命周期）不进入消息处理。
 func TestNonMessageEventIgnored(t *testing.T) {
 	called := false
-	e := newOneBotEngine(Logger{}, func(context.Context, string, []HistoryEntry, string) (string, error) {
+	e := newOneBotEngine(Logger{}, func(context.Context, PromptContext, []HistoryEntry, string) (string, error) {
 		called = true
 		return "x", nil
 	}, newHistoryStore(), nil)
@@ -382,7 +396,7 @@ func TestWeChatMessageText(t *testing.T) {
 // BOT 自己发的消息不处理。
 func TestWeChatBotMessageIgnored(t *testing.T) {
 	called := false
-	e := newWeChatEngine(Logger{}, func(context.Context, string, []HistoryEntry, string) (string, error) {
+	e := newWeChatEngine(Logger{}, func(context.Context, PromptContext, []HistoryEntry, string) (string, error) {
 		called = true
 		return "x", nil
 	}, newHistoryStore(), nil)
@@ -429,7 +443,7 @@ func TestWechatUINIsBase64Decimal(t *testing.T) {
 // 群 @ 消息与单聊消息按事件名区分，其它事件忽略。
 func TestQQDispatchOnlyGroupAndC2C(t *testing.T) {
 	called := false
-	e := newQQEngine(Logger{}, func(context.Context, string, []HistoryEntry, string) (string, error) {
+	e := newQQEngine(Logger{}, func(context.Context, PromptContext, []HistoryEntry, string) (string, error) {
 		called = true
 		return "x", nil
 	}, newHistoryStore(), nil)

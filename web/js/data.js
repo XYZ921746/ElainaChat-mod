@@ -220,7 +220,6 @@ function loadSettings() {
         state.settings.visionEnabled = state.settings.visionEnabled === true || hasVisionTarget;
     }
     // 新能力不默认打开：判据是 === true，只有明确存过才算开。
-    if (state.settings.agentBrowserEnabled !== true) state.settings.agentBrowserEnabled = false;
     // 联网搜索默认关闭；数值项收敛到合法范围。
     if (state.settings.tavilySearchEnabled !== true) state.settings.tavilySearchEnabled = false;
     if (state.settings.tavilySearchDepth !== 'advanced') state.settings.tavilySearchDepth = 'basic';

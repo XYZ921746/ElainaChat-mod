@@ -10,10 +10,12 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,15 @@ var builtinSources = []string{
 	"https://testingcf.jsdelivr.net/gh/XYZ921746/web@main/store/index.json",
 }
 
+// 自动收录索引与人工索引分开：前者由 topic 扫描 CI 生成，可能暂时为空或尚未发布。
+// 它拉取失败时只走 DEBUG 日志，主索引照常返回。
+var builtinCommunitySources = []string{
+	"https://xyz921746.github.io/web/store/community.json",
+	"https://cdn.jsdelivr.net/gh/XYZ921746/web@main/store/community.json",
+	"https://gcore.jsdelivr.net/gh/XYZ921746/web@main/store/community.json",
+	"https://testingcf.jsdelivr.net/gh/XYZ921746/web@main/store/community.json",
+}
+
 // Result 是 /api/market/index 的 body。
 // 索引原文整体透传在 Raw 里：条目字段由页面解释（A24 的字段表会随商店演进），
 // 服务端只保证"拿到的是合法 JSON 且有 plugins 数组"，不在这里固化字段结构。
@@ -58,7 +69,10 @@ type Service struct {
 	UA      string
 	// Sources 覆盖内置源（测试注入用）。
 	Sources []string
-	Client  *http.Client
+	// CommunitySources 覆盖内置自动收录源（测试/自建源注入用）。
+	// 自动收录条目只在没有自定义主索引时合并，自定义源由用户自己负责。
+	CommunitySources []string
+	Client           *http.Client
 	// Log 可为 nil（测试）：商店源的成败只在服务端日志可见 —— 页面只在打开商店/检查更新时
 	// 发一次请求，拉取失败不说，用户看到的就是"商店一直是旧的"，排查没有起点。
 	Log *logx.Logger
@@ -73,7 +87,22 @@ type Service struct {
 }
 
 func New(log *logx.Logger) *Service {
-	return &Service{UA: "ElainaChat-Mod/market", Log: log, warm: make(chan struct{})}
+	s := &Service{UA: "ElainaChat-Mod/market", Log: log, warm: make(chan struct{})}
+	if raw := strings.TrimSpace(os.Getenv("ELAINA_MARKET_COMMUNITY")); raw != "" {
+		s.CommunitySources = splitSources(raw)
+	}
+	return s
+}
+
+func splitSources(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (s *Service) logf(format string, args ...any) {
@@ -265,6 +294,19 @@ func (s *Service) fetch(ctx context.Context, custom string, allowInternal bool) 
 			continue
 		}
 		s.logSuccessOnce("索引拉取成功 %s：%d 个插件（%dms）", source, count, time.Since(started).Milliseconds())
+		if custom == "" {
+			community, ccount, cerr := s.fetchCommunity(ctx, allowInternal)
+			if cerr != nil {
+				s.logDebugf("社区索引不可用：%v", cerr)
+			} else if ccount > 0 {
+				if merged, mcount, merr := MergeCommunity(raw, community); merr == nil {
+					s.logDebugf("社区索引合并：主索引 %d + 自动收录 %d = %d", count, ccount, mcount)
+					raw, count = merged, mcount
+				} else {
+					s.logDebugf("社区索引合并失败：%v", merr)
+				}
+			}
+		}
 		return Result{OK: true, Source: source, CheckedAt: checkedAt, Count: count, Raw: raw}
 	}
 	s.logDebugf("全部 %d 个索引源失败：%s", len(candidates), lastErr)
@@ -272,6 +314,48 @@ func (s *Service) fetch(ctx context.Context, custom string, allowInternal bool) 
 }
 
 func (s *Service) fetchOne(ctx context.Context, source string, allowInternal bool) (json.RawMessage, int, error) {
+	raw, count, err := s.readIndex(ctx, source, allowInternal)
+	if err != nil {
+		return nil, 0, err
+	}
+	// 空列表算失败：商店索引里没有插件，多半是拉到了错误页或半截文件，
+	// 用它覆盖上一次成功清单会让用户的"可更新"全部消失。
+	if count == 0 {
+		return nil, 0, &sourceError{"索引里没有插件"}
+	}
+	return raw, count, nil
+}
+
+// fetchCommunity 拉自动收录索引；空列表是合法状态（还没有作者打 topic），
+// 所有源失败也只记 DEBUG，由调用方继续用主索引。
+func (s *Service) fetchCommunity(ctx context.Context, allowInternal bool) (json.RawMessage, int, error) {
+	var lastErr error
+	for _, source := range s.communitySources() {
+		raw, count, err := s.readIndex(ctx, source, allowInternal)
+		if err != nil {
+			s.logDebugf("社区索引源失败 %s：%v", source, err)
+			lastErr = err
+			continue
+		}
+		if count > 0 {
+			s.logDebugf("社区索引拉取成功 %s：%d 个自动收录条目", source, count)
+		}
+		return raw, count, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("没有可用的社区索引源")
+	}
+	return nil, 0, lastErr
+}
+
+func (s *Service) communitySources() []string {
+	if len(s.CommunitySources) > 0 {
+		return s.CommunitySources
+	}
+	return builtinCommunitySources
+}
+
+func (s *Service) readIndex(ctx context.Context, source string, allowInternal bool) (json.RawMessage, int, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, s.timeout())
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, source, nil)
@@ -303,12 +387,70 @@ func (s *Service) fetchOne(ctx context.Context, source string, allowInternal boo
 	if err := json.Unmarshal(body, &probe); err != nil {
 		return nil, 0, &sourceError{"索引不是合法 JSON"}
 	}
-	// 空列表算失败：商店索引里没有插件，多半是拉到了错误页或半截文件，
-	// 用它覆盖上一次成功清单会让用户的"可更新"全部消失。
-	if len(probe.Plugins) == 0 {
-		return nil, 0, &sourceError{"索引里没有插件"}
-	}
 	return json.RawMessage(body), len(probe.Plugins), nil
+}
+
+// MergeCommunity 把自动收录索引合并进主索引：主索引优先，按 id 去重。
+// 只替换 plugins 字段，主索引的 baseUrl 等字段原样保留；社区索引为空或没有新增时返回原样。
+func MergeCommunity(main, community json.RawMessage) (json.RawMessage, int, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(main, &doc); err != nil {
+		return nil, 0, err
+	}
+	var mainPlugins []json.RawMessage
+	if raw, ok := doc["plugins"]; ok {
+		if err := json.Unmarshal(raw, &mainPlugins); err != nil {
+			return nil, 0, err
+		}
+	}
+	var extra []json.RawMessage
+	if len(community) > 0 {
+		var cdoc struct {
+			Plugins []json.RawMessage `json:"plugins"`
+		}
+		if err := json.Unmarshal(community, &cdoc); err == nil {
+			seen := make(map[string]bool, len(mainPlugins))
+			for _, p := range mainPlugins {
+				if id := pluginID(p); id != "" {
+					seen[id] = true
+				}
+			}
+			for _, p := range cdoc.Plugins {
+				id := pluginID(p)
+				if id == "" || seen[id] {
+					continue
+				}
+				seen[id] = true
+				extra = append(extra, p)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return main, len(mainPlugins), nil
+	}
+	merged := make([]json.RawMessage, 0, len(mainPlugins)+len(extra))
+	merged = append(merged, mainPlugins...)
+	merged = append(merged, extra...)
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return nil, 0, err
+	}
+	doc["plugins"] = raw
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, len(merged), nil
+}
+
+func pluginID(raw json.RawMessage) string {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		return ""
+	}
+	return strings.TrimSpace(p.ID)
 }
 
 type sourceError struct{ msg string }

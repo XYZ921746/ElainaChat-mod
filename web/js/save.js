@@ -56,7 +56,9 @@ async function saveSettings(opts) {
         agentAccess: nextAccess,
         agentPhoneEnabled: document.getElementById('settingAgentPhoneEnabled')?.checked !== false,
         // 判据是 === true：控件不在页面上时按关闭处理，不能用 "!== false" 兜成默认开启。
-        agentBrowserEnabled: document.getElementById('settingAgentBrowserEnabled')?.checked === true,
+        agentScreenEnabled: document.getElementById('settingAgentScreenEnabled')?.checked === true,
+        // 应用级授权（允许的应用列表）不在表单里：保存时从 state 带过来。
+        agentScreenAllowedApps: Array.isArray(state.settings.agentScreenAllowedApps) ? state.settings.agentScreenAllowedApps : [],
         tavilySearchEnabled: document.getElementById('settingTavilyEnabled')?.checked === true,
         searchProvider: SEARCH_PROVIDERS[document.getElementById('settingSearchProvider')?.value]
             ? document.getElementById('settingSearchProvider').value : DEFAULT_SEARCH_PROVIDER,

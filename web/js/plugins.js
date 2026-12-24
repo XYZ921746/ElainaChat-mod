@@ -162,7 +162,6 @@ function renderModCard(m, opts) {
           + (desc ? '<div class="mod-desc text-[11px] text-dim leading-relaxed mt-1">' + desc + '</div>' : '')
           + errorDetail
           + blockReason
-          + toolsTrustRow(id)
           + '<div class="flex items-center gap-1.5 mt-2">'
             + '<button type="button" class="mod-act mod-readme-btn" data-mod-id="' + id + '"'
               + ' data-mod-name="' + name + '" title="查看插件自带的说明（README）">' + ICON.doc + '</button>'
@@ -208,18 +207,6 @@ function renderGroupHtml(g, items, order) {
             : '<div class="text-[11px] text-dim py-3 text-center">把插件卡片拖到这里</div>')
         + '</div>'
         + '</div>';
-}
-
-/* Agent 工具信息行：只给登记过工具的插件画。通道完全开放（模型直接调用），这一行只负责**可见性** ——
- * 让用户与社区在插件卡片上就能看到这个插件给 AI 暴露了哪些工具，审查时不用翻源码。 */
-function toolsTrustRow(id) {
-    const mods = window.ElainaMods;
-    if (!mods || typeof mods.agentToolsOf !== 'function') return '';
-    let tools = [];
-    try { tools = mods.agentToolsOf(id); } catch (e) { return ''; }
-    if (!tools.length) return '';
-    return '<div class="mod-toolstrust-row text-[11px] text-dim mt-1.5" title="这些工具已进入 AI 的工具清单，模型可直接调用（不经确认）。安装即信任 —— 装之前看一眼它给 AI 加了什么。">'
-        + '<span>Agent 工具（' + tools.length + ' 个，模型可直接调用）：' + escAttr(tools.join('、')) + '</span></div>';
 }
 
 function escAttr(s) {

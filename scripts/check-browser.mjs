@@ -1,4 +1,4 @@
-// AI 用浏览器（Chrome DevTools Protocol）的回归检查。
+// AI 上网（联网搜索 / 问用户 / 标签解析）的回归检查。AI 浏览器已删除（由操作电脑屏幕替代）。
 // 帧编解码是纯函数，穷举断言即可；安全边界（协议白名单 / 只认本机 / 用户开关）
 // 前端可被绕过，必须钉在服务端。没装浏览器时按环境性跳过，不判红。
 // 用法：node scripts/check-browser.mjs            跑全部
@@ -56,34 +56,27 @@ const extractFnNamed = (source, name) => extractFunction(source, name, { require
 
 // 4. 服务端接线（源码断言：跨文件的安全边界只能这样钉）
 async function caseWiring(c) {
-    const httpapi = readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'browser.go'), 'utf8')
-        + readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'server.go'), 'utf8');
-    const browser = readFileSync(path.join(ROOT, 'server', 'internal', 'browser', 'browser.go'), 'utf8');
+    const httpapi = readFileSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'server.go'), 'utf8');
     const agent = readAgentSources();
     const tags = readFileSync(path.join(ROOT, 'web', 'js', 'agent-tags.js'), 'utf8');
+    const access = readFileSync(path.join(ROOT, 'web', 'js', 'agent-access.js'), 'utf8');
+    const files = readFileSync(path.join(ROOT, 'web', 'js', 'agent-files.js'), 'utf8');
 
     const wiring = [
-        [httpapi, '/api/agent/browser', '服务端有 /api/agent/browser 路由'],
-        [httpapi, 'isLocal(r)', '★ 浏览器接口只认本机（局域网设备一律拒绝）'],
-        [httpapi, 'browserDenyReason', '关闭档下浏览器整块不可用'],
-        [httpapi, 'browserEnabledByUser', '★ 服务端自己读设置里的开关（不信前端传来的）'],
-        [httpapi, 'store.SettingsKey', '读设置走 Store 键（不自己拼 store.json 路径）'],
-
-        [browser, '--remote-debugging-port=0', '★ 调试端口由内核分配（不写死，避免撞上用户自己的调试实例）'],
-        [browser, '--remote-debugging-address=127.0.0.1', '★ 调试端口只绑回环'],
-        [browser, 'os.MkdirTemp', '★ 独立临时 profile（不碰用户正在用的浏览器）'],
-        [agent, "name: 'browser'", '前端注册了浏览器操作'],
-        [agent, 'runAgentBrowserOperation', '有统一执行器'],
-        [agent, 'agentBrowserEnabled', '执行器里再判一次用户开关（标签通道可绕过 available）'],
-        [tags, "browser_action: '浏览器'", '工具名 → 中文标签名有映射'],
-        [tags, "/^(浏览器|网页|打开网址)/", '标签分发锚定开头（不与电脑命令互吃）'],
+        [agent, "name: 'ask_user'", '前端注册了 ask_user 操作'],
+        [agent, 'runAgentAskUser', '有统一执行器'],
+        [files, 'async function runAgentAskUser', '执行器在 agent-files.js 里实现'],
+        [access, 'agentAskUserOperation', '标签通道入口存在'],
+        [tags, "/^问用户/", '标签分发认「问用户」'],
+        [files, 'showCustomModal', '问用户走统一弹窗'],
+        [files, 'waitStopped', '问用户与停止赛跑（停止时关掉弹窗）'],
     ];
     const missing = wiring.filter(([src, needle]) => !src.includes(needle)).map(([, needle, label]) => label || needle);
-    c.ok(missing.length === 0, '★ 浏览器接线完整（路由 / 安全边界 / 注册 / 标签）', missing.join(' / '));
+    c.ok(missing.length === 0, '★ 问用户接线完整（注册 / 执行 / 标签 / 弹窗 / 停止）', missing.join(' / '));
 
-    c.ok(!/--remote-debugging-port=9\d{3}/.test(browser), '★ 没有写死调试端口');
-    c.ok(/Scheme != "http" && u.Scheme != "https"/.test(browser), '★ 协议白名单只有 http/https');
-    c.ok(!/file:\/\//.test(browser.replace(/\/\/.*$/gm, '')), 'browser.go 不主动使用 file:// 协议');
+    c.ok(!/\/api\/agent\/browser/.test(httpapi), '★ AI 浏览器路由已从服务端删除');
+    c.ok(!/name: 'browser'/.test(agent) && !/runAgentBrowserOperation/.test(agent), '★ AI 浏览器操作已从注册表删除');
+    c.ok(!/agentBrowserOperation/.test(access) && !/browser_action/.test(tags), '★ AI 浏览器标签与映射已删除');
 }
 
 
@@ -368,37 +361,28 @@ async function caseVisionToggle(c) {
 
 // 8. 标签通道的解析（把中文标签翻成结构化参数）
 async function caseTagParse(c) {
-    // 整脚本装载 agent-parse.js（不是抠单个函数）：以后 parseBrowserTag 依赖同文件 helper 也不会假红。
+    // 整脚本装载 agent-parse.js（不是抠单个函数）：以后 parseAskUserTag 依赖同文件 helper 也不会假红。
     const sandbox = makeVmSandbox({ URL });
     runClassicScripts([path.join(ROOT, 'web', 'js', 'agent-parse.js')], sandbox);
-    c.ok(typeof sandbox.parseBrowserTag === 'function', 'agent-parse.js 里有可用的 parseBrowserTag');
-    if (typeof sandbox.parseBrowserTag !== 'function') return;
-    const parse = sandbox.parseBrowserTag;
+    c.ok(typeof sandbox.parseAskUserTag === 'function', 'agent-parse.js 里有可用的 parseAskUserTag');
+    if (typeof sandbox.parseAskUserTag !== 'function') return;
+    const parse = sandbox.parseAskUserTag;
 
     const cases = [
-        ['浏览器', 'snapshot', '只有"浏览器"三个字 = 看页面（最保守的一步）'],
-        ['浏览器看页面', 'snapshot', '看页面'],
-        ['浏览器关闭', 'close', '关闭'],
-        ['浏览器回车', 'press_enter', '回车'],
-        ['浏览器点击 3', 'click', '点击带编号'],
-        ['浏览器点击[3]', 'click', '编号带方括号也认'],
-        ['浏览器输入 3|你好', 'type', '输入带编号与文字'],
-        ['浏览器打开 https://example.com/a', 'goto', '完整网址'],
-        ['浏览器 example.com', 'goto', '不带协议的域名也收'],
+        ['问用户 你要选哪个？', '你要选哪个？', '带空格'],
+        ['问用户：要不要继续', '要不要继续', '全角冒号'],
+        ['询问用户 选 A 还是 B', '选 A 还是 B', '询问用户前缀'],
     ];
     const bad = [];
     for (const [input, want] of cases) {
         const got = parse(input);
-        if (!got || got.action !== want) bad.push(input + ' → ' + JSON.stringify(got));
+        if (!got || got.question !== want) bad.push(input + ' → ' + JSON.stringify(got));
     }
-    c.ok(bad.length === 0, '★ 中文标签解析出正确的动作', bad.join('; '));
+    c.ok(bad.length === 0, '★ 中文标签解析出正确的问题', bad.join('; '));
 
-    const typed = parse('浏览器输入 3|你好世界');
-    c.ok(typed && typed.ref === '3' && typed.text === '你好世界', '输入的文字原样带出来（含竖线后的全部内容）', JSON.stringify(typed));
-
-    // 认不出来必须返回 null：猜默认动作会在用户只想看页面时突然弹出浏览器窗口
-    const unknown = ['浏览器乱写的', '', '   '].map((t) => parse(t));
-    c.ok(unknown.every((x) => x === null), '★ 认不出的标签返回 null（不猜默认动作）', JSON.stringify(unknown));
+    // 认不出来必须返回 null
+    const unknown = ['问用户', '问用户   ', '', '   '].map((t) => parse(t));
+    c.ok(unknown.every((x) => x === null), '★ 空问题返回 null', JSON.stringify(unknown));
 }
 
 const only = process.argv[2];
@@ -417,7 +401,7 @@ const allCases = [
 const cases = only ? allCases.filter((x) => x.name.includes(only)) : allCases;
 
 await runChecks({
-    title: 'AI 上网（浏览器 CDP / 网址白名单 / 动作派发 / 联网搜索 / 端到端）',
+    title: 'AI 上网（联网搜索 / 问用户 / 标签解析）',
     usage: 'node scripts/check-browser.mjs [用例名子串]',
     cases,
 });

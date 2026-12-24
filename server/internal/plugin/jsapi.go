@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -217,6 +220,7 @@ func (b *ctxBuilder) contextObject() map[string]any {
 			b.need("exec", "ctx.exec（执行本机命令）")
 			return b.execFn(call)
 		},
+		"httpGet": b.httpGetFn,
 		"base64": map[string]any{
 			"encodeUtf16LE": func(text string) string {
 				units := utf16.Encode([]rune(text))
@@ -554,6 +558,49 @@ func (b *ctxBuilder) utilsObject() map[string]any {
 		"isUnsafeEntryName": isUnsafeEntryName,
 		"effectiveExt":      effectiveExt,
 	}
+}
+
+// httpGetFn 提供只读 HTTP GET（net-get 能力）：插件服务端要代取公开页面时用。
+// 同步执行是有意为之：插件 VM 本身串行，异步桥要多一套事件循环，收益只有并发。
+func (b *ctxBuilder) httpGetFn(call goja.FunctionCall) goja.Value {
+	b.need("net-get", "ctx.httpGet（只读 HTTP GET）")
+	vm := b.box.vm
+	rawURL := strings.TrimSpace(call.Argument(0).String())
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		panic(vm.NewTypeError("ctx.httpGet 只接受 http/https 地址：" + rawURL))
+	}
+	headers := map[string]string{}
+	if opts := call.Argument(1); !goja.IsUndefined(opts) && !goja.IsNull(opts) {
+		if obj, ok := opts.Export().(map[string]any); ok {
+			for key, value := range obj {
+				if name := strings.TrimSpace(fmt.Sprint(key)); name != "" {
+					headers[name] = fmt.Sprint(value)
+				}
+			}
+		}
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		panic(vm.NewGoError(fmt.Errorf("ctx.httpGet 请求构造失败：%w", err)))
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		panic(vm.NewGoError(fmt.Errorf("ctx.httpGet 请求失败：%w", err)))
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		panic(vm.NewGoError(fmt.Errorf("ctx.httpGet 读取响应失败：%w", err)))
+	}
+	return vm.ToValue(map[string]any{
+		"status": resp.StatusCode,
+		"body":   string(body),
+	})
 }
 
 func (b *ctxBuilder) execFn(call goja.FunctionCall) goja.Value {

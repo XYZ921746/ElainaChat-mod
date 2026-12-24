@@ -882,6 +882,11 @@ function buildLayeredRoleplayMessages(text, options = {}) {
         const cmdSkill = agentCommandSkillText();
         if (cmdSkill) messages.push(promptTier(4, cmdSkill));
     } catch (e) { /* ignore */ }
+    // 电脑屏幕操作能力：与电脑命令同款，未启用 / 关闭时自己返回说明或空串。
+    try {
+        const pcUiSkill = agentPcUiSkillText();
+        if (pcUiSkill) messages.push(promptTier(4, pcUiSkill));
+    } catch (e) { /* ignore */ }
     // mod 注入 system 提示词是 mod 影响模型行为的唯一入口：mod 不直接改这里的拼接逻辑，而是经 host.setPromptHint 注册、宿主在此统一取出，两边只耦合一张注册表。典型用途：galgame 注入 <scene> 场景切换指令；没启用 mod 时取到空数组，提示词与未装插件时一致。
     messages.push(...buildRoleplayModHintMessages());
     // 生日补充提示词同样走 collectPromptHints() 通道，停用插件即自动摘掉。
@@ -942,6 +947,11 @@ function buildLegacyRoleplayMessages(text, options = {}) {
     try {
         const cmdSkill = agentCommandSkillText();
         if (cmdSkill) addPart(4, cmdSkill);
+    } catch (e) { /* ignore */ }
+    // 电脑屏幕操作能力：与分层版保持一致。
+    try {
+        const pcUiSkill = agentPcUiSkillText();
+        if (pcUiSkill) addPart(4, pcUiSkill);
     } catch (e) { /* ignore */ }
     // 说明书按意图预注入：与分层版同一理由（降级通道上没有 agent_help 可调），回滚路径不接上会让切回 legacy 后细节用法突然消失。
     try {

@@ -100,10 +100,9 @@ function fillSettingsForm() {
     if (typeof syncFullAccessWarning === 'function') syncFullAccessWarning();
     const phoneToggle = document.getElementById('settingAgentPhoneEnabled');
     if (phoneToggle) phoneToggle.checked = state.settings.agentPhoneEnabled !== false;
-    const browserToggle = document.getElementById('settingAgentBrowserEnabled');
-    if (browserToggle) browserToggle.checked = state.settings.agentBrowserEnabled === true;
-    void refreshBrowserStatus();
-    try { if (window.ElainaBiliAuto) window.ElainaBiliAuto.fillSettings(); } catch (e) { /* 忽略 */ }
+    const screenToggle = document.getElementById('settingAgentScreenEnabled');
+    if (screenToggle) screenToggle.checked = state.settings.agentScreenEnabled === true;
+    if (typeof renderAgentScreenAllows === 'function') renderAgentScreenAllows();
     fillTavilySettings();
     renderChatBindings();
     fillVisionSettings();

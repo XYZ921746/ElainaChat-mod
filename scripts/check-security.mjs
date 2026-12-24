@@ -868,7 +868,8 @@ async function caseSessionExpiry(c) {
     const guard = readFileSync(path.join(ROOT, 'web', 'js', 'session-guard.js'), 'utf8');
     const html = readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
     const health = readFileSync(path.join(ROOT, 'web', 'js', 'server-health.js'), 'utf8');
-    const bili = readFileSync(path.join(ROOT, 'web', 'js', 'bili-learning.js'), 'utf8');
+    const biliModPath = path.join(ROOT, 'mods', 'bili-learning-1.0.0', 'index.js');
+    const bili = existsSync(biliModPath) ? readFileSync(biliModPath, 'utf8') : '';
     const logViewer = readFileSync(path.join(ROOT, 'web', 'js', 'log-viewer.js'), 'utf8');
     const store = readFileSync(path.join(ROOT, 'web', 'js', 'store.js'), 'utf8');
     const relay = readFileSync(path.join(ROOT, 'web', 'js', 'core-relay.js'), 'utf8');
@@ -932,8 +933,8 @@ async function caseSessionExpiry(c) {
     // —— 各 401 信号源必须接上，且要停掉自己的轮询 ——
     c.ok(/response\.status === 401[\s\S]{0,200}ElainaSession[\s\S]{0,120}stopServerLogPolling/.test(health),
         '★★ 日志缓存轮询收到 401 后停轮询（否则 15 秒一条 401 刷满日志）');
-    c.ok(/res\.status === 401[\s\S]{0,200}ElainaSession/.test(bili) && /pauseSchedule/.test(bili),
-        '★★ 网瘾鱼定时器收到 401 后不再重排（否则每小时一条 401）');
+    c.ok(!bili || (/res\.status === 401[\s\S]{0,200}ElainaSession/.test(bili) && /pauseSchedule/.test(bili)),
+        '★★ 网瘾鱼插件定时器收到 401 后不再重排（否则每小时一条 401）');
     c.ok(/res\.status === 401[\s\S]{0,220}ElainaSession[\s\S]{0,80}stop\(\)/.test(logViewer),
         '★ 软件内日志查看器收到 401 后停轮询');
     c.ok(/res\.status === 401[\s\S]{0,160}AUTH_REQUIRED[\s\S]{0,160}ElainaSession/.test(store),
@@ -944,7 +945,7 @@ async function caseSessionExpiry(c) {
 
 // 外部接口（OneBot v11 / 微信 iLink / QQ 官方机器人）：把外部聊天平台接进来，由 AI 自动回复。
 // 这条链路能替用户对外发消息，所以三件事必须守死：凭据不进设置包、不写进对话记录、
-// 全部走出站连接（回调式接入需要公网，而本机没有）。
+// 不依赖公网（OneBot 监听本机反向 WS，微信 / QQ 走出站）。
 async function caseExternalBridge(c) {
     const read = (rel) => readFileSync(path.join(ROOT, rel), 'utf8');
     const onebot = read('server/internal/external/onebot.go');
@@ -964,19 +965,19 @@ async function caseExternalBridge(c) {
     const legacy = read('server/internal/store/legacy_secrets.go');
     const java = read('dist/Android/android/app/src/main/java/com/elainachat/mod/ByokSecretsPlugin.java');
 
-    // —— 三个平台都走出站连接，不需要公网 ——
-    c.ok(/wsx\.Dial/.test(onebot),
-        '★★ OneBot 走正向 WebSocket（出站连接，本机没有公网也能用）');
+    // —— 接入方向：OneBot 本机监听反向 WS，微信 / QQ 走出站 ——
+    c.ok(/wsx\.Listen/.test(onebot) && /srv\.Accept/.test(onebot),
+        '★★ OneBot 走反向 WebSocket 服务端（本机监听，OneBot 实现主动连入）');
     c.ok(/http\.NewRequestWithContext/.test(wechat) && /getupdates/.test(wechat),
         '★★ 微信 iLink 走 HTTP 长轮询（出站，不要求公网回调）');
     c.ok(/wsx\.Dial/.test(qq) && /getAppAccessToken/.test(qq),
         '★★ QQ 官方机器人连官方网关（出站 WS + HTTP 发送）');
-    c.ok(/func ValidWSURL/.test(config) && /Scheme == "ws" \|\| u\.Scheme == "wss"/.test(config),
-        '★★ OneBot 地址只接受 ws/wss（http 的回调式接入需要公网）');
+    c.ok(/func ValidWSURL/.test(config) && /u\.Scheme == "ws"/.test(config) && !/Scheme == "wss"/.test(config),
+        '★★ OneBot 监听地址只接受 ws://（反向 WS 监听本机/局域网；wss 监听未支持）');
     c.ok(/func DialWithHeaders/.test(wsx) && /tls\.Config/.test(wsx),
         '★ wsx 支持 wss/TLS 与自定义握手头（QQ 官方网关是 wss）');
     c.ok(/reconnectBase/.test(onebot) && /reconnectMax/.test(onebot),
-        '★ 断线按退避重连（不是死循环猛重试）');
+        '★ 监听失败按退避重试（不是死循环猛重试）');
 
     // —— 不能自问自答 / 不能扰民 ——
     c.ok(/ev\.UserID == selfID/.test(onebot),
@@ -1003,6 +1004,10 @@ async function caseExternalBridge(c) {
     c.ok(/"externalSecrets"/.test(legacy) && /"onebotAccessToken"/.test(legacy)
         && /"wechatBotToken"/.test(legacy) && /"qqBotAppSecret"/.test(legacy),
         '★ 凭据名进 Go 的 legacySecretNames（与前端清单一一对应）');
+    c.ok(/persistExternalSecretsToKeystore/.test(bridge) && /applyImportedSecrets/.test(bridge),
+        '★ 扫码 / 保存后把 externalSecrets 写回 Keystore（服务模式不落盘）');
+    c.ok(/externalSecretsSynced/.test(serverGo) && /s\.external\.Apply\(s\.loadExternalConfig\(\)\)/.test(serverGo),
+        '★ Keystore 首次同步到 externalSecrets 后按已保存配置补启外部接口');
     c.ok(/"externalSecrets"/.test(java) && /"onebotAccessToken"/.test(java)
         && /"wechatBotToken"/.test(java) && /"qqBotAppSecret"/.test(java),
         '★ 凭据名进 Android 白名单（漏配会让手机端填好的凭据退出即丢）');
@@ -1064,6 +1069,27 @@ async function caseExternalBridge(c) {
     c.ok(!/function renderSharedForm|externalSaveSharedBtn/.test(bridge)
         && !/id="externalSaveSharedBtn"/.test(html),
         '★ 已去掉共用设置区块（人设/前缀/历史不再单独编辑）');
+    // 会话人设：三个平台共用实例级的人设字段（绑定人设卡 + 独立世界观 / 独立人设补充），与页面「会话人设」口径一致。
+    c.ok(/id="externalCardSelect"/.test(html) && /id="externalWorldSetting"/.test(html)
+        && /id="externalCharacterPrompt"/.test(html),
+        '★★ 外部接口配置窗有会话人设区（人设卡下拉 + 独立世界观 / 独立人设补充）');
+    c.ok(/cardId/.test(config) && /worldSetting/.test(config) && /characterPrompt/.test(config),
+        '★ 实例配置带人设字段（三个平台共用）');
+    c.ok(/type PromptContext struct/.test(config) && /buildPromptContext/.test(onebot + qq + wechat),
+        '★★ 三个平台都把实例人设带进模型调用上下文');
+    c.ok(/resolveExternalCard/.test(api) && /buildExternalSystemPrompt/.test(api)
+        && /CharacterListKey/.test(api),
+        '★ 服务端按人设卡 id 从 store 解析生效卡，空/失效 id 回落当前卡');
+    c.ok(/renderExternalCardSelect/.test(bridge) && /externalCardSelect/.test(bridge)
+        && /worldText\.length \+ characterText\.length > 400/.test(bridge),
+        '★ 页面回填人设卡下拉并校验 400 字上限');
+    // 机器人 QQ 号不再手填：连上 OneBot 后由 get_login_info 自动读取 QQ 号与昵称；头像用 QQ 号取 CDN。
+    c.ok(!/id="externalSelfId"/.test(html) && !/externalSelfId/.test(bridge),
+        '★ 去掉「机器人 QQ 号」手填输入（标识自动读取）');
+    c.ok(/Nickname string `json:"nickname"`/.test(config) && /s\.Nickname = strings\.TrimSpace\(info\.Nickname\)/.test(onebot),
+        '★★ OneBot 连上后读 get_login_info，把昵称写进状态');
+    c.ok(/function oneBotAvatarUrl/.test(bridge) && /q1\.qlogo\.cn/.test(bridge),
+        '★ OneBot 方块用 QQ 号取 QQ 头像，失败回落平台图标');
     c.ok(/id="externalWeChatQR"/.test(html) && /id="externalWeChatLoginBtn"/.test(html),
         '★ 微信平台有二维码显示与扫码登录按钮');
     c.ok(/id="externalQQQR"/.test(html) && /id="externalQQLoginBtn"/.test(html),
@@ -1105,10 +1131,10 @@ async function caseExternalBridge(c) {
         '★★ 扫码登录改写实例字段后写回设置包（否则重启即丢 AppID）');
     c.ok(/e\.onPersist\(cfg\)/.test(wechat) && /e\.onPersist\(cfg\)/.test(read('server/internal/external/qq_login.go')),
         '★ 微信与 QQ 登录成功后都触发落盘回调');
-    // OneBot 正向 WS 的鉴权在握手头：填了令牌却不带，等于没填。
-    c.ok(/DialWithHeaders\(cfg\.WSURL[\s\S]{0,60}authHeaders\(cfg\)/.test(onebot)
-        && /"Authorization": "Bearer "/.test(onebot),
-        '★★ OneBot 访问令牌随握手头发出（Authorization: Bearer）');
+    // OneBot 反向 WS 的鉴权在握手时校验：实现侧连入必须带匹配的令牌。
+    c.ok(/func oneBotAuthorized/.test(onebot) && /"Bearer "\+token/.test(onebot)
+        && /access_token/.test(onebot),
+        '★★ OneBot 反向连接在握手时校验访问令牌（Authorization: Bearer / access_token）');
 
     // —— 路由要求已登录 ——
     c.ok(/\/api\/external\/status/.test(serverGo) && /\/api\/external\/config/.test(serverGo)

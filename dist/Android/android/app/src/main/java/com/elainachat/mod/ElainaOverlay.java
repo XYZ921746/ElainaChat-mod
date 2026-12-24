@@ -188,6 +188,17 @@ final class ElainaOverlay {
         });
     }
 
+    /** 前端等待确认超时后清掉允许/拒绝按钮，但保留浮层上的停止入口。 */
+    static void clearPending() {
+        final ElainaOverlay it = instance;
+        if (it == null) return;
+        it.main.post(() -> {
+            it.setOnApprove(null);
+            it.setOnDeny(null);
+            it.setPending(null);
+        });
+    }
+
     /** 收起悬浮窗。运行结束、用户停止、或总开关关掉时调用。 */
     static void hide() {
         // 排队中的更新一并作废 —— 否则 hide 之后 show 一个新会话，

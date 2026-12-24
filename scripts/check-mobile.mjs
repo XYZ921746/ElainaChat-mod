@@ -6,7 +6,7 @@
 // 用法：node scripts/check-mobile.mjs            跑全部
 //       node scripts/check-mobile.mjs 断点收口   只跑名字含该子串的用例
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { runChecks, ROOT } from './check-harness.mjs';
@@ -180,6 +180,8 @@ async function caseSidebarPanel(c) {
         '★ 顶栏卷起状态同样写入 data/');
     c.ok(/id="topbarPullCord"/.test(indexHtml) && /--topbar-pull-y/.test(layoutCss),
         '★ 挂件与顶栏之间有一条连接线');
+    c.ok(!/body\.rd-page-overlay-open #topbarPull\s*\{[\s\S]{0,80}display:\s*none/.test(layoutCss),
+        '★ 设置页打开时顶栏挂坠不被隐藏（设置是主区普通页，顶栏仍在，挂坠要能收展顶栏）');
     c.ok(/elaina_rd_topbar_pull/.test(storeSrc) && /Store\.setItem\('elaina_rd_topbar_pull'/.test(src),
         '★ 挂件拖动位置写入 data/');
     c.ok(/pointerdown/.test(src) && /setPointerCapture/.test(src) && /pointermove/.test(src),
@@ -408,76 +410,62 @@ async function caseConversationAvatarDefault(c) {
         '设置卡文案说明头像不跟人设');
 }
 
-/** 用例 11：网瘾鱼模式 —— 只读 B 站学习、结果进记忆、工具与后端路由齐全。 */
+/** 用例 11：网瘾鱼 —— 内置功能已拆成插件，宿主不再认识它。 */
 async function caseBiliLearning(c) {
     const indexHtml = read(path.join(WEB, 'index.html'));
-    const bili = readJs('bili-learning.js');
-    const memoryPage = readJs('memory-page.js');
-    const memoryJs = readJs('memory.js');
-    const agent = readJs('agent.js');
-    const agentBili = readJs('agent-bili.js');
-    const tags = readJs('agent-tags.js');
     const store = readJs('store.js');
-    const serverGo = read(path.join(ROOT, 'server', 'internal', 'httpapi', 'bili.go'));
+    const memoryPage = readJs('memory-page.js');
+    const agent = readJs('agent.js');
+    const tags = readJs('agent-tags.js');
+    const hostSlots = readJs('host-slots.js');
     const serverRoute = read(path.join(ROOT, 'server', 'internal', 'httpapi', 'server.go'));
-    c.ok(/id="memoryViewBili"[\s\S]{0,120}🐟 网瘾鱼/.test(indexHtml)
-        && /id="agentBrowserSection"[\s\S]{0,240}网瘾鱼模式/.test(indexHtml),
-        '★ 记忆页有网瘾鱼页签，设置里是网瘾鱼模式');
-    c.ok(/'elaina_bili_learnings'/.test(store)
-        && /function saveBiliLearning/.test(bili)
-        && /function formatBiliLearningsForPrompt/.test(bili),
-        '★ 学习记录有独立 Store 键与读写函数');
-    c.ok(/memoryView === 'bili'/.test(memoryPage)
-        && /function renderBiliLearningView/.test(memoryPage)
-        && /removeBiliLearning/.test(memoryPage),
-        '记忆页渲染学习记录并支持删除');
-    c.ok(/function formatRoleplayMemoryForPrompt[\s\S]{0,4000}formatBiliLearningsForPrompt\(3, userText\)/.test(memoryJs)
-        && /formatMemoryForPrompt\(days = MEMORY_DAYS, userText = ''\)/.test(memoryJs)
-        && /formatBiliLearningsForPrompt\(3, userText\)/.test(memoryJs),
-        '★ 学习记录只在当前这句话命中时注入，不再固定塞进前置提示词');
-    c.ok(/function searchBiliLearnings/.test(bili)
-        && /wantsLearning/.test(bili),
-        '学习记录按关键词 / 自然语言意图匹配');
-    c.ok(!/请提炼 1-3 条/.test(serverGo),
-        '工具结果只返回素材，不附带固定指令');
-    c.ok(/function initBiliAutoLearning/.test(bili)
-        && /function runBiliAutoLearning/.test(bili)
-        && /function biliAutoSummarize/.test(bili)
-        && /ElainaBiliAuto/.test(bili),
-        '★ 网瘾鱼有自主学习的排期、提炼与保存链路');
-    c.ok(/'elaina_bili_auto_enabled'/.test(store)
-        && /'elaina_bili_auto_interval'/.test(store)
-        && /'elaina_bili_auto_topics'/.test(store)
-        && /'elaina_bili_auto_last'/.test(store),
-        '自动学习的开关 / 间隔 / 方向 / 上次时间进了 Store');
-    c.ok(/id="settingBiliAutoEnabled"/.test(indexHtml)
-        && /id="settingBiliAutoTopics"/.test(indexHtml)
-        && /id="biliAutoNowBtn"/.test(indexHtml),
-        '设置页有自动学习开关、方向和立即学习入口');
-    c.ok(/"items": materials/.test(serverGo),
-        '后端返回结构化学习素材给自动提炼');
-    c.ok(/BILI_AUTO_DEFAULT_TOPICS = \[\]/.test(bili)
-        && /source: topic \? 'search' : 'home'/.test(bili),
-        '★ 学习方向留空时自动读首页推荐');
-    c.ok(/func biliRecommendBVIDs/.test(serverGo)
-        && /source == "home"/.test(serverGo),
-        '后端支持 B 站首页推荐流');
-    c.ok(/留空直接读首页推荐/.test(indexHtml),
-        '设置说明留空 = 首页推荐');
-    c.ok(/name: 'bili_learn'/.test(agent)
-        && /name: 'learn_save'/.test(agent)
-        && /setExec\('bili_learn'/.test(agent)
-        && /setExec\('learn_save'/.test(agent),
-        '★ Agent 工具有只读学习和写记忆两个入口');
-    c.ok(/\/api\/agent\/bili/.test(agentBili)
-        && /handleAgentBili/.test(serverGo)
-        && /pathname == "\/api\/agent\/bili"/.test(serverRoute),
-        '★ 前后端 B 站学习接口与路由齐全');
-    c.ok(/agentBiliLearn/.test(tags) && /agentLearnSave/.test(tags),
-        '标签通道也能触发学习与写记忆');
-    c.ok(/不会发评论、点赞、投币、收藏或私信/.test(indexHtml)
-        && /只读/.test(serverGo),
-        '★ 设置与后端都声明只读，不碰账号写操作');
+    const modDir = path.join(ROOT, 'mods', 'bili-learning-1.0.0');
+
+    c.ok(!/memoryViewBili|网瘾鱼模式|settingBiliAuto|openBiliMemoryBtn/.test(indexHtml),
+        '★★ 宿主设置与记忆页不再内置网瘾鱼入口');
+    c.ok(!/bili-learning\.js|agent-bili\.js/.test(indexHtml),
+        '★★ 宿主不再加载网瘾鱼脚本');
+    c.ok(!/'elaina_bili_learnings'|'elaina_bili_auto_/.test(store),
+        '★★ 网瘾鱼数据不再占宿主 Store 白名单（记录归插件存储）');
+    c.ok(!/name: 'bili_learn'|name: 'learn_save'/.test(agent)
+        && !/agentBiliLearn|agentLearnSave/.test(tags),
+        '★ 宿主 Agent 工具与标签分发不再包含网瘾鱼');
+    c.ok(!/pathname == "\/api\/agent\/bili"/.test(serverRoute)
+        && !existsSync(path.join(ROOT, 'server', 'internal', 'httpapi', 'bili.go')),
+        '★★ 宿主服务端不再内置 /api/agent/bili');
+    c.ok(/ElainaMemoryViews/.test(memoryPage) && /is-external-view/.test(memoryPage),
+        '★ 记忆页提供通用外部页签机制');
+    c.ok(/defineSlot\('memory\.tabs'/.test(hostSlots),
+        '★ 宿主挖了 memory.tabs 插槽供插件挂记录页');
+
+    if (!existsSync(modDir)) {
+        c.ok(true, '（环境性跳过）本机没有 mods/bili-learning-1.0.0，插件内部断言未执行');
+        return;
+    }
+    const manifest = JSON.parse(read(path.join(modDir, 'manifest.json')));
+    const index = read(path.join(modDir, 'index.js'));
+    const server = read(path.join(modDir, 'server.mjs'));
+    const caps = Array.isArray(manifest.capabilities) ? manifest.capabilities : [];
+    const serverCaps = (manifest.server && Array.isArray(manifest.server.capabilities))
+        ? manifest.server.capabilities : [];
+    c.ok(manifest.id === 'bili-learning' && caps.includes('agentTools'),
+        '★ 插件清单：id 与 agentTools 能力组');
+    c.ok(serverCaps.includes('route-register') && serverCaps.includes('net-get')
+        && Array.isArray(manifest.server.routes) && manifest.server.routes.includes('/api/bili-learning'),
+        '★ 服务端半边声明 route-register / net-get 与 /api/bili-learning');
+    c.ok(/name: 'bili_learn'/.test(index) && /name: 'learn_save'/.test(index) && /name: 'bili_recall'/.test(index),
+        '★ 三个 Agent 工具：只读学习、写记忆、回忆');
+    c.ok(/host\.slot\('memory\.tabs'/.test(index) && /host\.slot\('settings\.modal'/.test(index),
+        '★ 记录页与设置窗走宿主插槽');
+    c.ok(/function runAutoLearning/.test(index) && /function summarizeMaterials/.test(index)
+        && /function scheduleAuto/.test(index),
+        '★ 插件的自主学习排期、素材提炼与保存链路');
+    c.ok(/ctx\.route\('POST', '\/api\/bili-learning'/.test(server) && /ctx\.httpGet/.test(server),
+        '★ 插件服务端注册学习接口并经 net-get 抓取');
+    c.ok(/items: materials/.test(server) && /BILI_LOCAL_ONLY/.test(server),
+        '★ 服务端返回结构化素材且限制本机');
+    c.ok(/不会发评论/.test(index) && /不登录/.test(server),
+        '★ 前后端都声明只读，不碰账号写操作');
 }
 
 /** 用例：窄屏把聊天页插件按钮收进「更多」的插件分组，桌面端还原到原挂载点。 */

@@ -198,6 +198,16 @@ func (s *Server) handleAgentExec(w http.ResponseWriter, r *http.Request) {
 	}
 
 	verdict := pccmd.Classify(command)
+	if reason := pccmd.DetectInteractive(command); reason != "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":      false,
+			"blocked": true,
+			"code":    "AGENT_COMMAND_INTERACTIVE",
+			"message": "这条命令会等待交互输入，无法在后台执行：" + reason,
+			"text":    "这条命令会等待交互输入，无法在后台执行：" + reason,
+		}, nil)
+		return
+	}
 	needsApproval := access == "strict" || (access == "auto" && verdict.Risk == "dangerous")
 	if needsApproval && !s.consumeExecApproval(stringField(body, "approvalToken"), command) {
 		reasons := verdict.Reasons
@@ -221,7 +231,7 @@ func (s *Server) handleAgentExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := pccmd.Run(command, stringField(body, "shell"), cwd, pccmd.Timeout)
+	result := pccmd.RunContext(r.Context(), command, stringField(body, "shell"), cwd, pccmd.Timeout)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        result.OK,
 		"risk":      verdict.Risk,
@@ -229,6 +239,8 @@ func (s *Server) handleAgentExec(w http.ResponseWriter, r *http.Request) {
 		"shell":     result.Shell,
 		"code":      result.Code,
 		"timedOut":  result.TimedOut,
+		"canceled":  result.Canceled,
+		"blocked":   result.Blocked,
 		"truncated": result.Truncated,
 		"stdout":    result.Stdout,
 		"stderr":    result.Stderr,

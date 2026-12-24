@@ -8,9 +8,12 @@ const agentRuntime = (function () {
     let stopReason = '';
     let step = 0;
     let currentAction = '';
-    const approvedThisRun = new Set();   // 本次运行内已授权的动作
     const aborters = new Set();          // 在途请求的 AbortController
     let approvalOpen = false;
+    // 等用户确认的死线：没人点「允许/拒绝」时，运行不能无限挂在弹窗上。
+    const APPROVAL_TIMEOUT_MS = 120000;
+    let approvalTimedOut = false;
+    let approvalModalOpen = false;
 
     // 系统悬浮窗（APK 独有）：常驻「停止」，需确认时出现「允许 / 拒绝」；AI 操作的是别的 App，用户切回来会把目标 App 切到后台。
     let overlayListenerReady = false;
@@ -58,6 +61,7 @@ const agentRuntime = (function () {
         if (typeof agentSessionActive === 'function' && agentSessionActive()) return;
         halted = false;
         stopRequested = false;      // 新的用户请求 = 新的一批：停止状态到这里才解除
+        approvalTimedOut = false;
         // 新一批也可能和上一轮迟到的请求重叠：递增代号，让那些旧回复自己作废。
         generation += 1;
     }
@@ -113,12 +117,7 @@ const agentRuntime = (function () {
         stopWaiters.clear();
         for (const wake of waiters) { try { wake('stopped'); } catch (e) { /* 忽略 */ } }
         // 关掉正在等待的确认弹窗（按「拒绝」处理）：两条路都要关，只关应用内弹窗会让悬浮窗那条 await 永远挂住。
-        if (approvalOpen) {
-            try { elements.customModalCancelBtn?.click(); } catch (e) { /* 忽略 */ }
-            const pending = overlayApprovalPending;
-            overlayApprovalPending = null;
-            if (pending) pending(false);
-        }
+        if (approvalOpen) closeApprovalUI();
         settleStoppedRun();
         // 停止也要有交代：过程话没有发给用户，不在这里补一段总结就等于这次操作在对话里毫无痕迹。
         if (typeof agentFinishRun === 'function') {
@@ -193,24 +192,54 @@ const agentRuntime = (function () {
 
         // 优先走系统悬浮窗确认（应用内弹窗要用户切回来，会把目标 App 切到后台）；浮层不可用时回退应用内弹窗，不能静默拒绝（那会让功能看起来"坏了"）。
         approvalOpen = true;
-        let ok = false;
-        try {
-            ok = await requestApprovalViaOverlay(action, detail);
-        } catch (e) { ok = false; }
-        if (ok === null) {
+        approvalTimedOut = false;
+        const ask = (async () => {
+            let ok = null;
             try {
-                ok = await showCustomModal({
-                    title: askRisk === 'dangerous' ? '危险操作确认' : '敏感操作确认',
-                    message: lines.join('\n'),
-                    confirmText: '允许这次',
-                    cancelText: '拒绝'
-                });
-            } catch (e) { ok = false; }
-        }
+                ok = await requestApprovalViaOverlay(action, detail);
+            } catch (e) { ok = null; }
+            if (ok === null) {
+                approvalModalOpen = true;
+                try {
+                    ok = await showCustomModal({
+                        title: askRisk === 'dangerous' ? '危险操作确认' : '敏感操作确认',
+                        message: lines.join('\n'),
+                        confirmText: '允许这次',
+                        cancelText: '拒绝'
+                    });
+                } catch (e) { ok = false; } finally { approvalModalOpen = false; }
+            }
+            return ok === true;
+        })();
+
+        // 等人确认也要有死线：用户离开屏幕时，弹窗/浮层不能把整条运行挂在这里。
+        let timer = 0;
+        const outcome = await Promise.race([
+            ask,
+            new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), APPROVAL_TIMEOUT_MS); })
+        ]);
+        clearTimeout(timer);
         approvalOpen = false;
-        if (!ok) return false;
-        approvedThisRun.add(action);
-        return !stopRequested;   // 用户可能在弹窗期间点了停止
+        if (outcome === 'timeout') {
+            approvalTimedOut = true;
+            closeApprovalUI();
+            return false;
+        }
+        return outcome === true && !stopRequested;   // 用户可能在弹窗期间点了停止
+    }
+
+    /** 关闭正在等待的授权界面：应用内弹窗按取消，悬浮窗清掉允许/拒绝按钮。 */
+    function closeApprovalUI() {
+        if (approvalModalOpen) {
+            try { elements.customModalCancelBtn?.click(); } catch (e) { /* 弹窗已经关了 */ }
+        }
+        const pending = overlayApprovalPending;
+        overlayApprovalPending = null;
+        if (pending) pending(false);
+        const plugin = nativeBridge();
+        if (plugin && typeof plugin.cancelOverlayApproval === 'function') {
+            try { void plugin.cancelOverlayApproval(); } catch (e) { /* 原生层没有这个方法时跳过 */ }
+        }
     }
 
     // 通过系统悬浮窗请求确认：返回 null = 浮层不可用，调用方回退应用内弹窗。
@@ -356,6 +385,7 @@ const agentRuntime = (function () {
         isRunning: () => running,
         isStopRequested: () => stopRequested,
         isHalted: () => halted,
+        wasApprovalTimedOut: () => approvalTimedOut,
         getStep: () => step,
         riskOf,
         showOverlay,

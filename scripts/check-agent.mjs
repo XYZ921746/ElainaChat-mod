@@ -173,7 +173,11 @@ async function caseAccess(c) {
 //    本段锁三点：熔断提示不再触发续跑；预算按用户请求重置；收尾判据不靠定时器（drive() 异步）。
 
 async function caseContinue(c) {
-    const html = readFrontend();
+    // 续跑白名单只约束宿主自己的调用点；插件里的 insertAgentResult 由插件卡片与故障预算隔离。
+    const html = readFrontend()
+        .split(/\n(?=\/\* ==== 文件: )/)
+        .filter((chunk) => !/^\/\* ==== 文件: mods\//.test(chunk))
+        .join('\n');
     const extractFn = (name) => extractFnFrom(html, name);
 
     const insertFn = extractFn('insertAgentResult');
@@ -190,11 +194,13 @@ async function caseContinue(c) {
         { re: /insertAgentResult\(nodeRef\.error, \{ continueLoop: true, asContext: true, progress: false \}\)/, label: '元素引用过期 / 未找到（让模型重读）' },
         { re: /insertAgentResult\(opResult, \{ continueLoop: true, asContext: true, progress, observation: true, currentScreen, step: stepNo, summary: stepSummary \}\)/, label: '手机操作成功' },
         { re: /insertAgentResult\('命令执行结果：\\n' \+ text, \{ continueLoop: true, asContext: true \}\)/, label: '电脑命令成功' },
-        { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '浏览器操作成功' },
-        // 联网搜索与浏览器共用同一插入形态，这条登记保持"新增成功路径必须显式登记"纪律。
+        { re: /insertAgentResult\('命令没有执行：' \+ text, \{ continueLoop: true, asContext: true \}\)/, label: '命令被拦截（交互 / 取消，让模型换方式）' },
+        // 联网搜索与电脑屏幕操作共用同一插入形态，这条登记保持"新增成功路径必须显式登记"纪律。
         { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '联网搜索结果' },
-        { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '网瘾鱼学习结果' },
-        { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '学习记录写入' },
+        // 电脑屏幕操作与浏览器同形态（服务端执行、文本结果回灌、截图走 pendingAgentImage）。
+        { re: /insertAgentResult\(text, \{ continueLoop: true, asContext: true \}\)/, label: '电脑屏幕操作成功' },
+        // 问用户：回答作为结果回灌后继续下一步（用户跳过时 progress:false 同样续跑让模型决定）。
+        { re: /insertAgentResult\(resultText, \{ continueLoop: true, asContext: true, progress: ok \? undefined : false \}\)/, label: '询问用户结果' },
     ];
     const continueLines = html.split('\n')
         .filter((l) => !l.trim().startsWith('//') && !l.trim().startsWith('*'))
@@ -575,6 +581,7 @@ async function caseOverlay(c) {
         c.ok(/static\s+void\s+show\s*\(/.test(src), '提供 show()（显示浮层）');
         c.ok(/static\s+void\s+hide\s*\(/.test(src), '提供 hide()（收起浮层）');
         c.ok(/static\s+void\s+askApproval\s*\(/.test(src), '提供 askApproval()（就地确认）');
+        c.ok(/static\s+void\s+clearPending\s*\(/.test(src), '提供 clearPending()（审批超时清按钮）');
         c.ok(/static\s+boolean\s+isShowing\s*\(/.test(src), '提供 isShowing()（状态查询）');
 
         c.ok(src.includes('停止'), '浮层上有「停止」按钮');
@@ -586,7 +593,7 @@ async function caseOverlay(c) {
 
     {
         const src = readFileSync(PLUGIN_JAVA, 'utf8');
-        for (const m of ['overlayStatus', 'requestOverlay', 'showOverlay', 'updateOverlay', 'askOverlayApproval', 'hideOverlay']) {
+        for (const m of ['overlayStatus', 'requestOverlay', 'showOverlay', 'updateOverlay', 'askOverlayApproval', 'cancelOverlayApproval', 'hideOverlay']) {
             c.ok(new RegExp('public\\s+void\\s+' + m + '\\s*\\(\\s*PluginCall').test(src),
                 '插件暴露 ' + m + '()');
         }
@@ -646,8 +653,12 @@ async function caseOverlay(c) {
     {
         // 点「停止」时 overlayApprovalPending 没人 resolve → await 永远挂住，"点了停止没反应"。
         const stopFn = html.slice(html.indexOf('function requestStop(reason)'), html.indexOf('function assertNotStopped()'));
-        c.ok(/overlayApprovalPending/.test(stopFn), 'requestStop 里了结了等待中的浮层确认');
-        c.ok(/pending\(false\)/.test(stopFn), '以"未允许"结束那个 Promise');
+        c.ok(/closeApprovalUI\s*\(/.test(stopFn), 'requestStop 里关掉等待中的浮层确认');
+        const closeFnStart = html.indexOf('function closeApprovalUI(');
+        const closeFnEnd = html.indexOf('// 通过系统悬浮窗请求确认', closeFnStart);
+        const closeFn = closeFnStart > 0 && closeFnEnd > closeFnStart ? html.slice(closeFnStart, closeFnEnd) : '';
+        c.ok(/overlayApprovalPending/.test(closeFn), 'closeApprovalUI 了结了等待中的浮层确认');
+        c.ok(/pending\(false\)/.test(closeFn), '以"未允许"结束那个 Promise');
 
         const listener = html.slice(html.indexOf("addListener('overlayStop'"), html.indexOf("addListener('overlayApproval'"));
         c.ok(/overlayApprovalPending/.test(listener), '浮层「停止」回调里也了结了它');
@@ -659,6 +670,8 @@ async function caseOverlay(c) {
         const end = html.indexOf('function requestApprovalViaOverlay(');
         const body = start > 0 ? html.slice(start, end) : '';
         c.ok(/risk\s*!==\s*'dangerous'/.test(body), 'dangerous 操作不受"不询问"策略影响（仍然必问）');
+        c.ok(/APPROVAL_TIMEOUT_MS/.test(body) && /Promise\.race/.test(body),
+            'requestApproval 有等待确认的超时死线');
         c.ok(/AGENT_RISK/.test(html), '风险分级表仍在使用');
     }
 
@@ -1411,9 +1424,11 @@ async function caseTags(c) {
                 closeVideoCall: () => calls.push('closeVideoCall'),
                 organizeMemory: () => calls.push('organizeMemory'),
                 agentPhoneOperation: (v) => calls.push('phone:' + v),
+                agentPcUiOperation: (v) => calls.push('pcui:' + v),
                 agentCommandOperation: (v) => calls.push('cmd:' + v),
                 agentFileOperation: (v) => calls.push('file:' + v),
-                agentBrowserOperation: (v) => calls.push('browser:' + v),
+                agentAskUserOperation: (v) => calls.push('askuser:' + v.replace(/^问用户\s*/, '')),
+                agentWebSearchOperation: (v) => calls.push('search:' + v),
             },
         },
     };
@@ -1454,6 +1469,21 @@ async function caseTags(c) {
         T.drive('[操作:手机点击 500 800]');
         c.ok(calls.includes('phone:手机点击 500 800'), '★ 手机操作被分发');
 
+        T.drive('[操作:电脑点击 500 800]');
+        c.ok(calls.includes('pcui:电脑点击 500 800'), '★ 电脑屏幕操作被分发');
+        T.drive('[操作:电脑截图]');
+        c.ok(calls.includes('pcui:电脑截图'), '电脑截图被分发');
+        T.drive('[操作:问用户 选哪个？]');
+        c.ok(calls.includes('askuser:选哪个？'), '★ 问用户操作被分发');
+        // 电脑命令分支必须排在电脑屏幕操作之前，且锚定开头：命令正文里的「电脑」不会被屏幕操作分支吃掉。
+        calls.length = 0;
+        T.drive('[操作:电脑命令 dir /s]');
+        c.ok(calls.length === 1 && calls[0].startsWith('cmd:'),
+            '★ 电脑命令不会被电脑屏幕操作分支误吃（顺序正确）', JSON.stringify(calls));
+        calls.length = 0;
+        T.drive('[操作:电脑打开 notepad]');
+        c.ok(calls.includes('pcui:电脑打开 notepad'), '电脑打开被分发（不会被浏览器分支吃掉）');
+
         T.drive('[操作:整理记忆]');
         c.ok(calls.includes('organizeMemory'), '整理记忆被分发');
 
@@ -1466,14 +1496,11 @@ async function caseTags(c) {
         c.ok(calls.length === 1 && calls[0].startsWith('cmd:'),
             '★ 命令正文不会被文件分支误吃（顺序正确）', JSON.stringify(calls));
 
-        T.drive('[操作:浏览器打开 https://example.com]');
-        c.ok(calls.includes('browser:浏览器打开 https://example.com'), '★ 浏览器操作被分发');
-
-        // 浏览器分支必须锚定开头，否则 `[操作:电脑命令 start chrome]` 会被它吃掉
+        // 浏览器已删除：不再有 browser 分支；命令正文里的「chrome」直接走命令分支。
         calls.length = 0;
         T.drive('[操作:电脑命令 start chrome]');
         c.ok(calls.length === 1 && calls[0].startsWith('cmd:'),
-            '★ 命令正文里的「chrome」不会被浏览器分支误吃', JSON.stringify(calls));
+            '★ 命令正文里的「chrome」不会被误吃（浏览器分支已删除）', JSON.stringify(calls));
 
         calls.length = 0;
         T.drive('[操作:打开视频通话][操作:整理记忆]');
@@ -1623,19 +1650,20 @@ async function caseOps(c) {
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-manuals.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-tools.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-continue.js'), 'utf8')
-        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-browser.js'), 'utf8')
+        + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent-files.js'), 'utf8')
         + '\n' + readFileSync(path.join(ROOT, 'web', 'js', 'agent.js'), 'utf8');
-    const expectOps = ['file_ls', 'file_read', 'file_write', 'file_delete', 'pc_command', 'phone', 'app_memory', 'recall_search', 'browser', 'bili_learn', 'learn_save', 'web_search', 'agent_help'];
+    const expectOps = ['file_ls', 'file_read', 'file_write', 'file_delete', 'pc_command', 'phone', 'pc_ui', 'ask_user', 'app_memory', 'recall_search', 'web_search', 'agent_help'];
     const noDecl = expectOps.filter((n) => !agentSrc.includes("name: '" + n + "'"));
     c.ok(noDecl.length === 0, 'agent.js 声明了全部电脑 / 手机 / 应用操作', noDecl.join(','));
     const noWire = [
         "ElainaOps.invoke('file_ls'", "ElainaOps.invoke('file_write'", "ElainaOps.invoke('file_delete'",
         "ElainaOps.invoke('file_' + action", "ElainaOps.invoke('pc_command'", "ElainaOps.invoke('phone'",
+        "ElainaOps.invoke('pc_ui'",
         "ElainaOps.invoke('app_memory')",
     ].filter((s) => !agentSrc.includes(s));
-    // 浏览器走 agentActions → runAgentBrowserOperation，不经 invoke；断言只钉标签分发侧。
-    c.ok(agentSrc.includes('agentBrowserOperation(raw)') && agentSrc.includes('runAgentBrowserOperation(parsed)'),
-        '★ 浏览器标签经统一执行器（不自己发请求）');
+    // 浏览器已删除：问用户与搜索标签经统一执行器（不自己发请求）。
+    c.ok(agentSrc.includes('agentAskUserOperation(raw)') && agentSrc.includes("ElainaOps.invoke('ask_user'"),
+        '★ 问用户标签经统一执行器（不自己发请求）');
     c.ok(agentSrc.includes('agentWebSearchOperation(raw)') && agentSrc.includes('runAgentWebSearch({ query })'),
         '★ 搜索标签经统一执行器（不自己发请求）');
     c.ok(noWire.length === 0, '标签分发全部经 ElainaOps.invoke（不再直接调执行函数）', noWire.join(' / '));
@@ -1716,8 +1744,9 @@ async function caseAgentParse(c) {
     vm.createContext(sandbox);
     vm.runInContext(parseSrc + `\n;globalThis.__parseApi = {
         recallDateHintOf, recallDiaryDateMatches, recallExcerpt,
-        parsePhoneOperation, describePhoneOperation, parseBrowserTag, summarizeBrowserArgs,
-        AGENT_PHONE_OPS,
+        parsePhoneOperation, describePhoneOperation, parseAskUserTag, summarizeAskUserArgs,
+        parsePcUiOperation, describePcUiOperation,
+        AGENT_PHONE_OPS, AGENT_PC_UI_OPS,
     };`, sandbox);
     const A = sandbox.__parseApi;
     const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1758,26 +1787,36 @@ async function caseAgentParse(c) {
         && A.describePhoneOperation({ action: '不存在', args: '' }) === '',
         '手机操作描述：已知动作有文案，未知动作返回空串');
 
-    c.ok(eq(A.parseBrowserTag('浏览器打开 https://example.com'), { action: 'goto', url: 'https://example.com' })
-        && eq(A.parseBrowserTag('浏览器'), { action: 'snapshot' })
-        && eq(A.parseBrowserTag('点击 3'), { action: 'click', ref: '3' })
-        && eq(A.parseBrowserTag('输入 2|你好'), { action: 'type', ref: '2', text: '你好' })
-        && A.parseBrowserTag('看不懂') === null,
-        '浏览器标签解析：goto / snapshot / click / type / null 全覆盖',
-        JSON.stringify([A.parseBrowserTag('浏览器打开 https://example.com'), A.parseBrowserTag('浏览器')]));
+    c.ok(eq(A.parsePcUiOperation('电脑点击 100 200'), { action: '电脑点击', args: '100 200' })
+        && eq(A.parsePcUiOperation('[操作:电脑截图]'), { action: '电脑截图', args: '' })
+        && eq(A.parsePcUiOperation('电脑输入 你好 世界'), { action: '电脑输入', args: '你好 世界' })
+        && A.parsePcUiOperation('不是电脑操作') === null,
+        '电脑屏幕操作解析：动作 + 参数正确，整条标签剥包装，认不出返回 null',
+        JSON.stringify([A.parsePcUiOperation('电脑点击 100 200'), A.parsePcUiOperation('不是电脑操作')]));
+    c.ok(A.AGENT_PC_UI_OPS.length === 16 && A.AGENT_PC_UI_OPS.includes('电脑窗口列表')
+        && A.AGENT_PC_UI_OPS.includes('电脑控件树') && A.AGENT_PC_UI_OPS.includes('电脑选择窗口')
+        && A.AGENT_PC_UI_OPS.includes('电脑拖拽') && A.AGENT_PC_UI_OPS.includes('电脑激活'),
+        '电脑窗口操作词表齐全（窗口对象式 16 条动作）');
+    c.ok(A.describePcUiOperation({ action: '电脑点击', args: '10 20' }) === '点击：10 20'
+        && A.describePcUiOperation({ action: '电脑窗口截图', args: '' }) === '截取窗口画面'
+        && A.describePcUiOperation({ action: '电脑选择窗口', args: 'w:1a' }) === '选择窗口：w:1a'
+        && A.describePcUiOperation({ action: '不存在', args: '' }) === '',
+        '电脑窗口操作描述：已知动作有文案，未知动作返回空串');
 
-    c.ok(A.summarizeBrowserArgs({ url: 'https://x' }) === 'https://x'
-        && A.summarizeBrowserArgs({ ref: '3' }) === '[3]'
-        && A.summarizeBrowserArgs({ ref: '3', text: 'abc' }) === '[3] ← abc'
-        && A.summarizeBrowserArgs({}) === '',
-        '浏览器参数摘要：url / ref / ref+text / 空');
+    c.ok(eq(A.parseAskUserTag('问用户 你要选哪个？'), { question: '你要选哪个？' })
+        && eq(A.parseAskUserTag('问用户：要不要继续'), { question: '要不要继续' })
+        && A.parseAskUserTag('问用户') === null,
+        '问用户标签解析：问题正文 / 全角冒号 / 空问题返回 null',
+        JSON.stringify([A.parseAskUserTag('问用户 你要选哪个？'), A.parseAskUserTag('问用户')]));
+    c.ok(A.summarizeAskUserArgs({ question: 'abc' }) === 'abc' && A.summarizeAskUserArgs({}) === '',
+        '问用户参数摘要：问题截取 / 空');
 
     const agentSrc = readFileSync(path.join(ROOT, 'web', 'js', 'agent.js'), 'utf8');
     const idxHtml = readFileSync(path.join(ROOT, 'web', 'index.html'), 'utf8');
     const ip = idxHtml.indexOf('/js/agent-parse.js');
     const ia = idxHtml.indexOf('/js/agent.js');
     c.ok(ip > 0 && ia > ip, 'agent-parse.js 在 agent.js 之前加载', 'parse@' + ip + ' agent@' + ia);
-    c.ok(['parsePhoneOperation', 'describePhoneOperation', 'parseBrowserTag', 'summarizeBrowserArgs',
+    c.ok(['parsePhoneOperation', 'describePhoneOperation', 'parseAskUserTag', 'summarizeAskUserArgs',
         'recallExcerpt', 'recallDateHintOf', 'recallDiaryDateMatches'].every((n) => !new RegExp('function ' + n + '\\(').test(agentSrc)),
         '这些纯解析函数已集中到 agent-parse.js（agent.js 不再重复定义）');
 }
@@ -2579,22 +2618,18 @@ async function caseAgentSession(c) {
 
     // 八、PC 并入会话：执行器入口启动会话 / 结果路由进会话 / 失败解释与熔断记账单源。
     const files = readWebFile('js/agent-files.js');
-    const browser = readWebFile('js/agent-browser.js');
     const search = readWebFile('js/agent-search.js');
     const tools = readWebFile('js/agent-tools.js');
     c.ok((files.match(/if \(typeof agentSessionStart === 'function'\) agentSessionStart\(state\._agentGoal\);/g) || []).length === 2
-        && /if \(typeof agentSessionStart === 'function'\) agentSessionStart\(state\._agentGoal\);/.test(browser)
         && /if \(typeof agentSessionStart === 'function'\) agentSessionStart\(state\._agentGoal\);/.test(search),
-        '★ 四个 PC 执行器入口启动会话（与手机侧同款；标签 / 工具 / 会话三条通道都覆盖）');
+        '★ PC 执行器入口启动会话（与手机侧同款；标签 / 工具 / 会话三条通道都覆盖）');
     c.ok(/op\.ns === 'file' \|\| op\.ns === 'pc'/.test(session)
         && /void ElainaOps\.invoke\(toolName, toolArgs, \{ access: currentAgentAccess\(\) \}\);/.test(session),
         '★ 会话步把 file / pc 工具调用路由回 ElainaOps（观察由执行器进会话）');
     c.ok(/function agentSessionRouteResult\(/.test(session)
-        && /agentSessionRouteResult\(/.test(files) && /agentSessionRouteResult\(/.test(browser)
-        && /agentSessionRouteResult\(/.test(search),
+        && /agentSessionRouteResult\(/.test(files) && /agentSessionRouteResult\(/.test(search),
         '★ 执行器结果出口统一收口：会话模式观察进会话（含紧凑摘要回主对话协议对）');
     c.ok(/!routed && ownTrace\) await explainAgentFailure/.test(files)
-        && /!routed && ownTrace\) await explainAgentFailure/.test(browser)
         && /!routed && ownTrace\) await explainAgentFailure/.test(search),
         '失败解释只在一体模式让角色开口（会话模式重试由会话自己的循环承担）');
     c.ok(/agentSessionRecordFailure\(/.test(files) && /agentSessionRecordFailure\(/.test(access),

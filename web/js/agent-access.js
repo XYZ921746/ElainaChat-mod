@@ -94,6 +94,10 @@ window.agentActions = {
     agentPhoneOperation(raw) {
         void ElainaOps.invoke('phone', { raw });
     },
+    // 电脑屏幕操作：[操作:电脑截图] / [操作:电脑点击 500 800]；确认与开关在 agent-pc.js 的执行器里。
+    agentPcUiOperation(raw) {
+        void ElainaOps.invoke('pc_ui', { raw });
+    },
     // 问主代理：子代理向主对话求助（需要记忆 / 偏好 / 主观判断的事）；答复直接喂回子代理上下文
     agentAskMain(raw) {
         const question = String(raw || '').replace(/^问主代理[:：]?\s*/, '').trim();
@@ -113,47 +117,15 @@ window.agentActions = {
         }
         void runAgentWebSearch({ query });
     },
-    // 浏览器：[操作:浏览器打开 <网址>] / 看页面 / 点击 3 / 输入 3|文字 / 回车 / 关闭；标签通道传中文原文，工具通道传结构化参数，翻译后两条通道走同一个执行器。
-    agentBrowserOperation(raw) {
-        const parsed = parseBrowserTag(String(raw || ''));
-        if (!parsed) {
-            agentSessionRecordFailure('看不懂这条浏览器操作。可用写法：'
-                + '\n· [操作:浏览器打开 <网址>]'
-                + '\n· [操作:浏览器看页面]'
-                + '\n· [操作:浏览器点击 <编号>]'
-                + '\n· [操作:浏览器输入 <编号>|<文字>]'
-                + '\n· [操作:浏览器回车]'
-                + '\n· [操作:浏览器关闭]',
-                { progress: false, summary: '浏览器标签看不懂' });
+    // 问用户：[操作:问用户 要问的问题]；弹窗问用户本人，回答作为结果回灌。
+    agentAskUserOperation(raw) {
+        const question = String(raw || '').replace(/^问用户\s*[:：]?\s*/, '').trim();
+        if (!question) {
+            agentSessionRecordFailure('没有给出要问用户的内容。请用 [操作:问用户 你的问题] 的格式。',
+                { progress: false, summary: '问用户缺少问题' });
             return;
         }
-        void runAgentBrowserOperation(parsed);
-    },
-    // 网瘾鱼：[操作:网瘾鱼 首页推荐] 或 [操作:网瘾鱼 学一下 人工智能入门]；只读阅读，结果回灌给模型提炼。
-    agentBiliLearn(raw) {
-        let topic = String(raw || '').trim();
-        topic = topic.replace(/^(?:网瘾鱼|B站学习|哔哩学习|学习视频|学一下)\s*[:：]?\s*/i, '')
-            .replace(/^(?:学一下|学点|学习)\s*/, '').trim();
-        if (!topic || /首页|推荐/.test(topic)) {
-            void ElainaOps.invoke('bili_learn', { source: 'home' });
-            return;
-        }
-        void ElainaOps.invoke('bili_learn', { topic });
-    },
-    // 学习记录：[操作:学习记录 标题|摘要|来源|标签1,标签2]；写入记忆页的网瘾鱼分区。
-    agentLearnSave(raw) {
-        const text = String(raw || '').trim().replace(/^学习记录\s*[:：]?\s*/, '');
-        const parts = text.split('|');
-        const title = String(parts[0] || '').trim();
-        const summary = String(parts[1] || '').trim();
-        const source = String(parts[2] || '').trim();
-        const tags = String(parts[3] || '').split(/[,，、]/).map((s) => s.trim()).filter(Boolean);
-        if (!title || !summary) {
-            agentSessionRecordFailure('学习记录要写成 [操作:学习记录 标题|摘要|来源|标签]。',
-                { progress: false, summary: '学习记录缺少标题或摘要' });
-            return;
-        }
-        void ElainaOps.invoke('learn_save', { title, summary, source, tags });
+        void ElainaOps.invoke('ask_user', { question });
     },
     // 电脑命令：[操作:电脑命令 dir]；三档都可执行，区别只在要不要问（见 doAgentCommand 与 server 的 agentExec）。
     agentCommandOperation(raw) {

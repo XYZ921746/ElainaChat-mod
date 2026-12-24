@@ -287,11 +287,11 @@ if (IS_NATIVE_APP) {
     // /api/market/ 是商店索引（多源兜底 + 缓存在服务端）；/api/app/update 是版本检查（版本比较在服务端）。
     // /api/plugins/fetch-install 是市场安装（下载与 zip 完整性检查在服务端）：APK 没有等价的原生实现，
     // 必须转发，否则市场安装整体 404。
-    const NODE_FIXED_PREFIXES = ['/api/logs/', '/api/client-log', '/api/mods/status', '/api/memory/', '/api/auth/', '/api/provider/', '/api/announcements', '/api/secrets', '/api/market/', '/api/app/update', '/api/plugins/fetch-install'];
+    const NODE_FIXED_PREFIXES = ['/api/logs/', '/api/client-log', '/api/mods/status', '/api/memory/', '/api/auth/', '/api/provider/', '/api/announcements', '/api/secrets', '/api/market/', '/api/app/update', '/api/plugins/fetch-install', '/api/external/'];
     // 只由内嵌服务实现的端点（APK 没有等价原生实现）：转发不可用（node 掉线 / 未就绪）时
     // 必须明确回 503。否则请求落到 WebView 静态服务，页面把 index.html 当 200 空数据用，
     // 报出来的是「商店源不可用」这类伪原因，真正的故障（内嵌服务没起来）被藏掉。
-    const NODE_ONLY_PATHS = ['/api/plugins/fetch-install', '/api/app/update', '/api/market/'];
+    const NODE_ONLY_PATHS = ['/api/plugins/fetch-install', '/api/app/update', '/api/market/', '/api/external/'];
     // 转发超时：普通请求 30s，上传放宽到 5 分钟（200MB 上限按慢网络也要走得完）；调用方自带 AbortSignal 时透传。
     const NODE_TIMEOUT_MS = 30000;
     const NODE_UPLOAD_TIMEOUT_MS = 300000;

@@ -1775,6 +1775,9 @@ async function caseMemoryItemsIndex(c) {
             '转发清单含 /api/memory（记忆权威）', prefixes.join(' '));
         ok(prefixes.some((p) => p.startsWith('/api/provider')),
             '★ 转发清单含 /api/provider（服务商代理，音频二进制只能由内嵌 Go 服务返回）', prefixes.join(' '));
+        // 外部接口（OneBot / 微信 / QQ）的配置、状态、扫码请求都在 Go 服务里。
+        ok(prefixes.some((p) => p.startsWith('/api/external')),
+            '★ 转发清单含 /api/external（手机端外部接口）', prefixes.join(' '));
     }
 }
 

@@ -238,6 +238,7 @@ function resetAgentContinueBudget() {
     state._agentNarrationStreak = 0;
     // 新一轮任务不再继承上一轮挂住的设备调用：队列里留着它，之后所有手机操作都会排在它后面卡死。
     if (typeof resetPhoneOperationQueue === 'function') resetPhoneOperationQueue();
+    if (typeof resetPcUiOperationQueue === 'function') resetPcUiOperationQueue();
     // 上一轮的界面快照对新界面没有意义：坐标与「没有变化」结论一并作废。
     if (typeof resetPhoneObservation === 'function') resetPhoneObservation();
     // 新一轮用户请求 = 新一轮运行：运行方式要重新问（上次选了后台，这次可能想盯着看）；续跑不重置它 —— 那正是「一轮只问一次」的关键。

@@ -106,12 +106,8 @@ func (e *WeChatEngine) setLogin(fn func(*LoginState)) {
 // Start 按给定配置启动。已登录（密钥表有 bot_token）就直接进长轮询；
 // 没有凭据时只置为「需要扫码」，不自动开始轮询。
 func (e *WeChatEngine) Start(cfg Instance, shared Config) {
-	e.mu.Lock()
-	oldCancel := e.cancel
-	e.mu.Unlock()
-	if oldCancel != nil {
-		oldCancel()
-	}
+	// 重启必须走 Stop：它负责取消 ctx 并清 running；否则 waitStopped 每次都会空等满 3 秒。
+	e.Stop()
 	e.waitStopped(3 * time.Second)
 
 	e.mu.Lock()
@@ -380,8 +376,9 @@ func (e *WeChatEngine) handleMessage(ctx context.Context, baseURL, token string,
 
 	e.mu.Lock()
 	shared := e.shared
-	instID := e.cfg.ID
+	inst := e.cfg
 	e.mu.Unlock()
+	instID := inst.ID
 
 	isGroup := strings.TrimSpace(msg.GroupID) != ""
 	if isGroup && shared.Trigger != "all" {
@@ -406,12 +403,12 @@ func (e *WeChatEngine) handleMessage(ctx context.Context, baseURL, token string,
 		return
 	}
 
-	systemPrompt := buildSystemPrompt(shared, "微信", isGroup, "")
+	prompt := buildPromptContext(shared, inst, "微信", isGroup, "")
 	history := e.history.snapshot(convKey)
 
 	replyCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	reply, err := e.model(replyCtx, systemPrompt, history, text)
+	reply, err := e.model(replyCtx, prompt, history, text)
 	if err != nil {
 		e.log.warn("生成回复失败（%s）：%v", convKey, err)
 		return

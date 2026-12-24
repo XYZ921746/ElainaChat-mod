@@ -39,6 +39,11 @@ const (
 // Conn 是一条已握手的 WebSocket。读循环把完整消息交给 Handler；Close 后 Handler 不再被调用。
 type Conn struct {
 	conn net.Conn
+	// reader 复用握手阶段已缓冲的数据：握手响应与首帧可能粘在一个 TCP 包里，
+	// 另起 bufio.Reader 会把这部分字节丢掉。
+	reader *bufio.Reader
+	// server 表示这条连接由 Listen/Accept 建立：发帧不加掩码（RFC 6455 只要求客户端掩码）。
+	server bool
 
 	writeMu sync.Mutex
 	closeMu sync.Mutex
@@ -151,13 +156,13 @@ func DialWithHeaders(rawURL string, timeout time.Duration, headers map[string]st
 		return nil, errors.New("WebSocket 握手校验失败（Sec-WebSocket-Accept 不匹配）")
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return &Conn{conn: conn}, nil
+	return &Conn{conn: conn, reader: reader}, nil
 }
 
 // OnClose 在连接断开时回调一次。
 func (c *Conn) OnClose(fn func()) { c.onClose = fn }
 
-// Send 发一条文本消息（FIN=1，带掩码）。
+// Send 发一条文本消息（FIN=1；客户端帧带掩码，服务端帧不带）。
 func (c *Conn) Send(text string) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
@@ -167,14 +172,25 @@ func (c *Conn) Send(text string) error {
 	if closed {
 		return errors.New("WebSocket 已关闭")
 	}
-	_, err := c.conn.Write(encodeFrame(opText, []byte(text)))
+	_, err := c.writeFrame(opText, []byte(text))
 	return err
 }
+
+// writeFrame 在持有 writeMu 时调用：按连接方向决定是否掩码。
+func (c *Conn) writeFrame(op byte, payload []byte) (int, error) {
+	return c.conn.Write(encodeFrame(op, payload, !c.server))
+}
+
+// RemoteAddr 返回对端地址。
+func (c *Conn) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }
 
 // ReadLoop 持续读帧并分派完整文本消息。阻塞直到连接断开；调用方应放在 goroutine 里。
 func (c *Conn) ReadLoop(onMessage func([]byte)) {
 	defer c.closeWithCallback()
-	reader := bufio.NewReader(c.conn)
+	reader := c.reader
+	if reader == nil {
+		reader = bufio.NewReader(c.conn)
+	}
 	var fragments []byte
 	fragmentOp := byte(0)
 	for {
@@ -185,14 +201,14 @@ func (c *Conn) ReadLoop(onMessage func([]byte)) {
 		switch op {
 		case opPing:
 			c.writeMu.Lock()
-			_, _ = c.conn.Write(encodeFrame(opPong, payload))
+			_, _ = c.writeFrame(opPong, payload)
 			c.writeMu.Unlock()
 			continue
 		case opPong:
 			continue
 		case opClose:
 			c.writeMu.Lock()
-			_, _ = c.conn.Write(encodeFrame(opClose, nil))
+			_, _ = c.writeFrame(opClose, nil)
 			c.writeMu.Unlock()
 			return
 		case opCont:
@@ -244,30 +260,37 @@ func (c *Conn) closeWithCallback() {
 	}
 }
 
-func encodeFrame(opcode byte, payload []byte) []byte {
+func encodeFrame(opcode byte, payload []byte, mask bool) []byte {
 	length := len(payload)
+	maskBit := byte(0)
+	if mask {
+		maskBit = 0x80
+	}
 	var header []byte
 	switch {
 	case length < 126:
 		header = make([]byte, 2)
-		header[1] = 0x80 | byte(length)
+		header[1] = maskBit | byte(length)
 	case length < 65536:
 		header = make([]byte, 4)
-		header[1] = 0x80 | 126
+		header[1] = maskBit | 126
 		binary.BigEndian.PutUint16(header[2:], uint16(length))
 	default:
 		header = make([]byte, 10)
-		header[1] = 0x80 | 127
+		header[1] = maskBit | 127
 		binary.BigEndian.PutUint64(header[2:], uint64(length))
 	}
 	header[0] = 0x80 | (opcode & 0x0f) // FIN=1
-	mask := make([]byte, 4)
-	_, _ = rand.Read(mask)
+	if !mask {
+		return append(header, payload...)
+	}
+	maskKey := make([]byte, 4)
+	_, _ = rand.Read(maskKey)
 	masked := make([]byte, length)
 	for i := 0; i < length; i++ {
-		masked[i] = payload[i] ^ mask[i&3]
+		masked[i] = payload[i] ^ maskKey[i&3]
 	}
-	return append(append(header, mask...), masked...)
+	return append(append(header, maskKey...), masked...)
 }
 
 func readFrame(reader *bufio.Reader) (fin bool, opcode byte, payload []byte, err error) {

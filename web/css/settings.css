@@ -2530,18 +2530,6 @@ html.rd #settingsOverlay #settingsContent .cpc-danger-zone .cpc-delete { color: 
     html.rd #settingsOverlay #settingsContent .cpc-model-tools { flex-basis: 100%; }
 }
 
-/* 网瘾鱼：设置页里的「记忆 → 网瘾鱼」文字按钮 */
-html.rd .bili-memory-link {
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--rd-accent);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-}
-html.rd .bili-memory-link:hover { text-decoration: underline; }
-
 /* 高级设置里多个分组共用一张卡：组之间用分隔线断开，避免标题直接贴在上一组的说明上。 */
 html.rd #settingsOverlay #tab-advanced .adv-group + .adv-group {
     margin-top: 18px;
@@ -3079,6 +3067,12 @@ html.rd #settingsOverlay #tab-advanced .ext-tile-icon {
     object-fit: contain;
 }
 
+html.rd #settingsOverlay #tab-advanced .ext-tile-icon.is-avatar {
+    padding: 0;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
 html.rd #settingsOverlay #tab-advanced .ext-tile-name {
     max-width: 100%;
     font-size: 11.5px;
@@ -3424,4 +3418,70 @@ html.rd .ext-btn-danger {
     border-color: var(--rd-danger-border);
     background: var(--rd-danger-soft);
     color: var(--rd-danger);
+}
+
+/* 「!」说明提示：标题旁的圆形按钮 + 挂在 body 下的单例浮层。
+   浮层不嵌在设置面板里 —— 面板的 overflow 会裁切它。桌面悬停显示，触屏点击切换。 */
+html.rd .info-tip {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+}
+
+html.rd .info-tip-btn {
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--rd-border);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--rd-text-3);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0;
+    transition: border-color .15s ease, color .15s ease, background-color .15s ease;
+}
+
+html.rd .info-tip-btn:hover,
+html.rd .info-tip-btn[aria-expanded="true"] {
+    border-color: var(--rd-accent-border);
+    color: var(--rd-accent);
+    background: var(--rd-accent-soft);
+}
+
+html.rd .info-tip-btn:focus-visible {
+    outline: 2px solid var(--rd-accent);
+    outline-offset: 2px;
+}
+
+html.rd #infoTipPopover {
+    position: fixed;
+    z-index: 100060;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--rd-border);
+    border-radius: 10px;
+    background: var(--rd-surface);
+    color: var(--rd-text-2);
+    box-shadow: var(--rd-shadow-2);
+    font-size: 11.5px;
+    line-height: 1.65;
+    text-align: left;
+    pointer-events: auto;
+}
+
+html.rd #infoTipPopover.hidden { display: none; }
+
+html.rd #infoTipPopover b { color: var(--rd-text); }
+html.rd #infoTipPopover code {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--rd-accent-soft);
+    color: var(--rd-accent);
+    font-size: .94em;
 }

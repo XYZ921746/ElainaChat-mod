@@ -98,36 +98,9 @@ async function changeAccessPassword() {
     }
 }
 
-// 刷新「浏览器」那一块的现状说明。必须问服务端：浏览器进程是服务端起的，前端无从知道它是否在跑，
-// 而"试探性地拉一次"会真的把浏览器打开，所以走只读的 /api/agent/browser/status。
-async function refreshBrowserStatus() {
-    const box = document.getElementById('settingBrowserStatus');
-    if (!box) return;
-    if (typeof IS_NATIVE_APP !== 'undefined' && IS_NATIVE_APP) {
-        box.textContent = '手机版浏览器功能只支持电脑侧。';
-        return;
-    }
-    box.textContent = '检测中…';
-    try {
-        const res = await fetch('/api/agent/browser/status?access=' + encodeURIComponent(currentAgentAccess()));
-        const data = await res.json();
-        if (!data.ok) { box.textContent = String(data.message || '检测失败'); return; }
-        if (!data.available) {
-            box.textContent = '这台电脑上没找到 Chrome / Edge —— 装一个才能用（也可以用环境变量 ELAINA_BROWSER 指定路径）。';
-            return;
-        }
-        const name = String(data.executable || '').split(/[\\/]/).pop() || '浏览器';
-        box.textContent = '已找到 ' + name + '。' + (data.running ? '现在开着（空闲几分钟后会自动关闭）。' : '现在没开，用到时才启动。');
-    } catch (e) {
-        box.textContent = '检测失败：' + String((e && e.message) || e);
-    }
-}
-
 // 「电脑操作权限」与「手机操作」两组设置按设备形态只显示一组：电脑给「允许操作电脑」，手机给「手机操作」。
 // 用 IS_MOBILE_DEVICE（设备本身）而不是窗口宽度 —— 电脑上把窗口拖窄不该变成"手机"。
 // 定时任务的保活提示只讲安卓那三件事（自启动 / 电池优化 / 后台锁定），电脑上无从照做，一并按设备隐藏。
-// 浏览器那一整块只在电脑端有意义：它依赖电脑侧的本机服务，手机上没有可执行的东西，
-// 留着只会让用户在手机上点一个必然失败的开关。
 function syncAgentSectionsByDevice() {
     const pcSection = document.getElementById('agentPermissionSection');
     const phoneSection = document.getElementById('agentPhoneSection');
@@ -135,7 +108,7 @@ function syncAgentSectionsByDevice() {
     if (phoneSection) phoneSection.classList.toggle('hidden', !IS_MOBILE_DEVICE);
     const keepAlive = document.getElementById('scheduledTaskKeepAliveHint');
     if (keepAlive) keepAlive.classList.toggle('hidden', !IS_MOBILE_DEVICE);
-    const browserSection = document.getElementById('agentBrowserSection');
-    if (browserSection) browserSection.classList.toggle('hidden', IS_MOBILE_DEVICE);
+    const pcUiSection = document.getElementById('agentPcUiSection');
+    if (pcUiSection) pcUiSection.classList.toggle('hidden', IS_MOBILE_DEVICE);
 }
 

@@ -235,11 +235,16 @@ async function doAgentCommand(command, access, traceItem) {
     // 首个 PC 动作实际执行前启动子代理会话（与手机侧同款；已在运行时幂等）
     if (typeof agentSessionStart === 'function') agentSessionStart(state._agentGoal);
     try {
+        const controller = new AbortController();
+        if (window.agentRuntime && typeof window.agentRuntime.track === 'function') {
+            window.agentRuntime.track(controller);
+        }
         // 批准凭据是服务端签发的一次性令牌（绑定命令全文），不是请求体里的布尔：
         // 布尔等于任何持会话的脚本都能替用户点头。首拍不带令牌，确认后带 403 里的 approvalToken 重试。
         const send = (approvalToken) => fetch('/api/agent/exec', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify(approvalToken ? { access, command, approvalToken } : { access, command })
         }).then(r => r.json());
 
@@ -248,10 +253,15 @@ async function doAgentCommand(command, access, traceItem) {
         if (result && result.needApproval) {
             updateTurnTool(traceItem, { state: 'running', result: '⚠️ 这条命令被判定为危险操作，正在等用户确认…' });
             if (!await confirmAgentDangerousCommand(command, result.reasons)) {
-                updateTurnTool(traceItem, { state: 'stopped', result: '用户没有允许执行这条命令' });
-                agentSessionRecordFailure('已跳过这条命令：用户没有允许。请换一种更安全的方式，或先向用户说明为什么要执行它。',
-                    { asContext: true, progress: false, summary: '命令被用户拒绝' });
-                return { ok: false, text: '用户没有允许执行这条命令' };
+                const timedOut = window.agentRuntime && typeof window.agentRuntime.wasApprovalTimedOut === 'function'
+                    && window.agentRuntime.wasApprovalTimedOut();
+                const denied = timedOut ? '等待确认超时，已跳过这条命令' : '用户没有允许执行这条命令';
+                updateTurnTool(traceItem, { state: 'stopped', result: denied });
+                agentSessionRecordFailure(timedOut
+                    ? '用户没有在时限内确认这条命令（可能不在屏幕前）。请先说明这条命令要做什么，不要重复提交同一条命令。'
+                    : '已跳过这条命令：用户没有允许。请换一种更安全的方式，或先向用户说明为什么要执行它。',
+                    { asContext: true, progress: false, summary: timedOut ? '命令确认超时' : '命令被用户拒绝' });
+                return { ok: false, text: denied };
             }
             updateTurnTool(traceItem, { state: 'running', result: '用户已允许，正在执行…', resetTimer: true });
             result = await send(result.approvalToken);
@@ -270,6 +280,15 @@ async function doAgentCommand(command, access, traceItem) {
             if (!routed && ownTrace) insertAgentResult('命令执行结果：\n' + text, { continueLoop: true, asContext: true });
             // 会话模式只回紧凑摘要：完整输出已进会话观察，主对话的协议对不携带全文
             return { ok: true, text: routed ? commandSummary + '（完成，输出已回灌子代理）' : text };
+        } else if (result && (result.blocked || result.canceled)) {
+            const text = String(result.message || result.text || (result.canceled ? '命令已取消' : '命令无法执行'));
+            updateTurnTool(traceItem, { state: result.canceled ? 'stopped' : 'error', result: text });
+            if (!result.canceled) {
+                const routed = (typeof agentSessionRouteResult === 'function')
+                    && agentSessionRouteResult('命令没有执行：' + text, { progress: false, summary: '命令被拦截' });
+                if (!routed && ownTrace) insertAgentResult('命令没有执行：' + text, { continueLoop: true, asContext: true });
+            }
+            return { ok: false, text };
         } else {
             const errMsg = String(result?.message || result?.text || result?.stderr || '命令执行失败');
             updateTurnTool(traceItem, { state: 'error', result: errMsg });
@@ -280,6 +299,10 @@ async function doAgentCommand(command, access, traceItem) {
             return { ok: false, text: errMsg };
         }
     } catch (err) {
+        if (err && (err.name === 'AbortError' || err.agentAborted)) {
+            updateTurnTool(traceItem, { state: 'stopped', result: '已停止' });
+            return { ok: false, text: '已停止' };
+        }
         const reason = (err && err.message) || String(err);
         updateTurnTool(traceItem, { state: 'error', result: reason });
         agentConsecutiveFailures += 1;
@@ -293,3 +316,86 @@ async function doAgentCommand(command, access, traceItem) {
 // 连续失败计数：解释完失败原因后允许自动重试一次（最常见失败是猜错路径，原因里已带真实路径）。
 // 必须限次，否则「失败 → 解释 → 重试」会变成无限循环，一次误判刷光额度。
 let agentConsecutiveFailures = 0;
+
+// 问用户：AI 拿不准选哪个 / 需要用户偏好或是否继续时弹窗询问，回答作为结果回灌。
+async function runAgentAskUser(args, traceItem) {
+    const rt = window.agentRuntime;
+    const question = String((args && args.question) || '').trim();
+    const rawOptions = Array.isArray(args && args.options) ? args.options : [];
+    const options = rawOptions.map((o) => String(o == null ? '' : o).trim()).filter(Boolean).slice(0, 4);
+    const defaultValue = String((args && args.defaultValue) || '');
+    const ownTrace = !traceItem;
+    if (ownTrace) {
+        traceItem = recordTurnTool({
+            kind: 'ask',
+            title: '询问用户',
+            summary: question.slice(0, 80),
+            args: JSON.stringify({ question, options }).slice(0, 300),
+            state: 'running',
+        });
+    } else {
+        updateTurnTool(traceItem, { kind: 'ask', title: '询问用户', summary: question.slice(0, 80) });
+    }
+    if (!question) {
+        const m = '没有给出要问用户的问题。请用 ask_user 并在 question 里写清楚要问什么。';
+        updateTurnTool(traceItem, { state: 'error', result: m });
+        return { ok: false, text: m };
+    }
+    if (rt && typeof rt.isHalted === 'function' && rt.isHalted()) {
+        const m = '用户已停止本次操作，这一步没有执行。';
+        updateTurnTool(traceItem, { state: 'stopped', result: m });
+        return { ok: false, text: m };
+    }
+    const askPromise = options.length
+        ? showCustomModal({
+            title: '需要你选一下',
+            message: question,
+            options: options.map((o) => ({ value: o, label: o })),
+            cancelText: '跳过',
+            showCancel: true,
+        })
+        : showCustomModal({
+            title: '需要你回答',
+            message: question,
+            input: true,
+            defaultValue,
+            placeholder: '输入你的回答',
+            confirmText: '回答',
+            cancelText: '跳过',
+            showCancel: true,
+        });
+    let outcome;
+    const stop = rt && typeof rt.waitStopped === 'function' ? rt.waitStopped() : null;
+    if (stop) {
+        outcome = await Promise.race([
+            askPromise.then((v) => ({ kind: 'answer', value: v })),
+            stop.promise.then(() => ({ kind: 'stopped' })),
+        ]);
+        stop.cancel();
+        if (outcome.kind === 'stopped') {
+            try { elements.customModalCancelBtn?.click(); } catch (e) { /* 弹窗已关 */ }
+            const m = '用户已停止本次操作，这一步没有执行。';
+            updateTurnTool(traceItem, { state: 'stopped', result: m });
+            return { ok: false, text: m };
+        }
+    } else {
+        outcome = { kind: 'answer', value: await askPromise };
+    }
+    const value = outcome.value;
+    const cancelled = value === false || value === null || value === undefined;
+    const answered = (typeof value === 'string' && value.trim()) ? value.trim() : '';
+    const resultText = cancelled
+        ? '用户没有回答（跳过了这个问题）。不要反复追问；能自己判断就按最合理的默认继续，否则如实说明卡在哪里。'
+        : (answered
+            ? '用户回答：' + answered
+            : '用户没有填写内容（直接提交了空回答）。请按最合理的默认继续，或说明需要用户提供什么。');
+    const ok = !cancelled && Boolean(answered);
+    updateTurnTool(traceItem, { state: ok ? 'ok' : 'stopped', result: resultText });
+    const summary = '询问用户：' + question.slice(0, 60);
+    const routed = (typeof agentSessionRouteResult === 'function')
+        && agentSessionRouteResult(resultText, { summary, progress: ok ? undefined : false });
+    if (!routed && ownTrace) {
+        insertAgentResult(resultText, { continueLoop: true, asContext: true, progress: ok ? undefined : false });
+    }
+    return { ok, text: resultText };
+}

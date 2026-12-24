@@ -231,9 +231,7 @@
         getModRoot: () => MOD_ROOT,
         isAppReady: () => appReadyFired,
         markAppReadyState: () => { appReadyFired = true; },
-        /* 某插件登记的 Agent 工具名清单（设置卡片据此画「工具免确认」开关）；
-         * 收它的必须是 ElainaModsApi —— plugins.js 读的是 window.ElainaMods.agentToolsOf，
-         * 传给 ElainaModsHost 会被它的解构清单直接丢弃，卡片上那行就永远画不出来。 */
+        /* 某插件登记的 Agent 工具名清单（诊断/插件自查用；插件卡片不展示，工具用途由插件 README 说明）。 */
         agentToolsOf: (modId) => {
             const b = host().agentTools;
             try { return b ? b.byMod(modId) : []; } catch (e) { return []; }

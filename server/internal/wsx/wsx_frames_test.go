@@ -39,7 +39,7 @@ func serverFrame(opcode byte, fin bool, payload string) []byte {
 // 客户端帧头逐字段核对：掩码位（漏了会连上就断）、FIN、opcode、
 // 以及 7 位 / 16 位 / 64 位三档长度编码的切换边界。
 func TestEncodeFrameHeaderFields(t *testing.T) {
-	small := encodeFrame(opText, []byte("hello"))
+	small := encodeFrame(opText, []byte("hello"), true)
 	if small[0]&0x80 == 0 {
 		t.Errorf("客户端帧必须 FIN=1（单帧消息）")
 	}
@@ -63,7 +63,7 @@ func TestEncodeFrameHeaderFields(t *testing.T) {
 		t.Errorf("掩码后的载荷应能用帧里的掩码键还原：%q", plain)
 	}
 
-	mid := encodeFrame(opText, bytes.Repeat([]byte("x"), 300))
+	mid := encodeFrame(opText, bytes.Repeat([]byte("x"), 300), true)
 	if mid[1]&0x7f != 126 {
 		t.Errorf("300 字节应切换到 16 位长度标记，实际 7 位值 %d", mid[1]&0x7f)
 	}
@@ -71,7 +71,7 @@ func TestEncodeFrameHeaderFields(t *testing.T) {
 		t.Errorf("16 位长度应填 300，实际 %d", got)
 	}
 
-	big := encodeFrame(opText, bytes.Repeat([]byte("x"), 70000))
+	big := encodeFrame(opText, bytes.Repeat([]byte("x"), 70000), true)
 	if big[1]&0x7f != 127 {
 		t.Errorf("70KB 应切换到 64 位长度标记，实际 7 位值 %d", big[1]&0x7f)
 	}
@@ -93,7 +93,7 @@ func TestReadFrameDecodesServerTextFrame(t *testing.T) {
 
 // 服务端带掩码的帧也能解（对端实现不规范时读循环不至于断）。
 func TestReadFrameDecodesMaskedFrame(t *testing.T) {
-	frame := encodeFrame(opText, []byte("masked"))
+	frame := encodeFrame(opText, []byte("masked"), true)
 	fin, op, payload, err := readFrame(bufio.NewReader(bytes.NewReader(frame)))
 	if err != nil || !fin || op != opText || string(payload) != "masked" {
 		t.Fatalf("掩码帧解码失败：err=%v fin=%v op=%d payload=%q", err, fin, op, payload)

@@ -56,9 +56,6 @@
         run_command: '电脑命令',
         phone_action: '手机',
         organize_memory: '整理记忆',
-        browser_action: '浏览器',
-        bili_learn: '网瘾鱼',
-        learn_save: '学习记录',
         web_search: '搜索',
     };
 
@@ -89,17 +86,18 @@
         if (/打开|开始|进入/.test(name) && /视频通话|通话|live2d/i.test(name)) return void callAction('openVideoCall');
         if (/关闭|结束|挂断/.test(name) && /视频通话|通话|live2d/i.test(name)) return void callAction('closeVideoCall');
         if (/整理记忆|记忆整理/.test(name)) return void callAction('organizeMemory');
-        // 浏览器锚定开头，与「电脑命令」不冲突：[操作:电脑命令 start chrome] 是命令，不是浏览器操作。
-        if (/^(浏览器|网页|打开网址)/.test(name)) return void callAction('agentBrowserOperation', name);
-        // 网瘾鱼只读学习与写学习记录：先于文件分支判断（避免“学习记录”被泛文件词吃掉）。
-        if (/^(网瘾鱼|B站学习|哔哩学习|学习视频|学一下)/i.test(name)) return void callAction('agentBiliLearn', name);
-        if (/^学习记录/.test(name)) return void callAction('agentLearnSave', name);
+        // 问用户：直接弹窗问用户本人（选哪个 / 偏好 / 是否继续）。
+        if (/^问用户/.test(name)) return void callAction('agentAskUserOperation', name);
         // 搜索必须排在文件分支之前并锚定开头，否则「查看文件 搜索记录.txt」会被这里吃掉。
         if (/^(搜索|搜一下|联网搜索|查一下)/.test(name)) return void callAction('agentWebSearchOperation', name);
         // 问主代理：子代理向主对话求助（需要记忆 / 偏好 / 主观判断的事），必须排在手机分支之前不冲突（锚定开头）
         if (/^问主代理/.test(name)) return void callAction('agentAskMain', name);
         if (/^(手机|设备)/.test(name)) return void callAction('agentPhoneOperation', name);
         if (/^(电脑命令|执行命令|运行命令|电脑执行)/.test(name)) return void callAction('agentCommandOperation', name);
+        // 电脑屏幕操作锚定开头并排在电脑命令之后：动作名与 AGENT_PC_UI_OPS 同一份词表（[操作:电脑命令 …] 不会落进来）。
+        if (/^(电脑窗口列表|电脑窗口截图|电脑控件树|电脑选择窗口|电脑状态|电脑等待|电脑激活|电脑打开|电脑点击|电脑拖拽|电脑滚动|电脑输入|电脑按键|电脑查看窗口|电脑截图|电脑滑动)/.test(name)) {
+            return void callAction('agentPcUiOperation', name);
+        }
         // 删除必须排在下面的文件分支之前：文件分支的词眼很宽（「查看文件」等），顺序反了会把删除正文吃掉一半。
         if (/^(?:删除|删掉|移除)(?:文件|目录|文件夹)?/.test(name)) return void callAction('agentFileOperation', name);
         if (/列出文件|列出目录|查看文件夹|查看文件|读取文件|读文件|保存文件|写入文件|写文件|创建文件|新建文件/.test(name)) {

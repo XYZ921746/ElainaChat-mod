@@ -7,7 +7,7 @@ import (
 )
 
 func TestEncodeFrameIsMasked(t *testing.T) {
-	frame := encodeFrame(opText, []byte("hello"))
+	frame := encodeFrame(opText, []byte("hello"), true)
 	if len(frame) != 2+4+5 {
 		t.Fatalf("帧长度不对：%d", len(frame))
 	}
@@ -30,7 +30,7 @@ func TestEncodeFrameIsMasked(t *testing.T) {
 
 func TestEncodeLongFrame(t *testing.T) {
 	payload := bytes.Repeat([]byte("a"), 70000)
-	frame := encodeFrame(opText, payload)
+	frame := encodeFrame(opText, payload, true)
 	fin, op, got, err := readFrame(bufio.NewReader(bytes.NewReader(frame)))
 	if err != nil || !fin || op != opText || !bytes.Equal(got, payload) {
 		t.Fatalf("长帧往返失败：err=%v len=%d", err, len(got))

@@ -1565,6 +1565,15 @@ public class ElainaShellPlugin extends Plugin {
         call.resolve(out);
     }
 
+    /** 前端审批超时后清掉浮层上的允许/拒绝按钮，避免按钮留在屏幕上却已经没人接收结果。 */
+    @PluginMethod
+    public void cancelOverlayApproval(PluginCall call) {
+        ElainaOverlay.clearPending();
+        JSObject out = new JSObject();
+        out.put("ok", true);
+        call.resolve(out);
+    }
+
     /** 收起悬浮窗。一次运行结束、用户停止、或总开关关掉时调用。 */
     @PluginMethod
     public void hideOverlay(PluginCall call) {

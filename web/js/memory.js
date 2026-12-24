@@ -346,12 +346,6 @@ function formatMemoryForPrompt(days = MEMORY_DAYS, userText = '') {
             if (content) parts.push(`${cleanMemoryPromptText(e && e.date, 40)}: ${content}`);
         });
     }
-    try {
-        if (typeof formatBiliLearningsForPrompt === 'function') {
-            const learned = formatBiliLearningsForPrompt(3, userText);
-            if (learned) parts.push(learned);
-        }
-    } catch (e) { /* 学习记录不可用时不影响其它记忆 */ }
     return parts.join('\n');
 }
 
@@ -476,13 +470,6 @@ function formatRoleplayMemoryForPrompt(userText) {
         '## 与本轮相关或最近发生的经历',
         diaryCandidates.map(entry => `${entry.date || '日期不详'}: ${entry.content}`)
     );
-
-    try {
-        if (typeof formatBiliLearningsForPrompt === 'function') {
-            const learned = formatBiliLearningsForPrompt(3, userText);
-            if (learned) parts.push(learned);
-        }
-    } catch (e) { /* 学习记录不可用时不影响其它记忆 */ }
 
     return parts.join('\n');
 }

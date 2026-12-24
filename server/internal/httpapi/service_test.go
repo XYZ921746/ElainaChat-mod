@@ -325,19 +325,6 @@ func TestServiceModePasswordStillGuardsShareLogin(t *testing.T) {
 	}
 }
 
-// 关停必须把浏览器会话一起收掉：它的空闲计时器最长 5 分钟，
-// 进程退出不会等它，不主动关就会留下孤儿浏览器进程与 %TEMP% 里的 profile 目录。
-func TestBeginShutdownClosesBrowser(t *testing.T) {
-	s := newServiceTestServer(t)
-	if s.browser == nil {
-		t.Fatal("前置条件：browser 会话应已创建")
-	}
-	s.BeginShutdown()
-	if s.browser.IsRunning() {
-		t.Error("BeginShutdown 后浏览器会话应已关闭")
-	}
-}
-
 // BeginShutdown 必须停掉全部 MCP 客户端：http.Server.Shutdown 不会取消仍在执行的
 // handler，远程会话与 stdio 子进程不显式停就会遗留到进程退出之后。
 func TestBeginShutdownStopsMCP(t *testing.T) {

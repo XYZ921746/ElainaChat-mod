@@ -68,18 +68,44 @@ function newInstanceId() {
     return 'ext-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-/** 方块副标题：优先显示机器人标识，其次地址 / AppID。 */
+/**
+ * 手机端：把服务端密钥表里的 externalSecrets 写回 Keystore。
+ * 服务模式不把密钥落盘，页面启动时只把 Keystore 当权威；扫码登录 / 手填凭据
+ * 只写进了服务端覆盖层，不写回 Keystore 的话下一次页面加载或冷启动就会丢。
+ * 桌面端没有原生插件，函数会在内部直接返回。
+ */
+function persistExternalSecretsToKeystore() {
+    if (typeof applyImportedSecrets !== 'function') return;
+    void applyImportedSecrets();
+}
+
+/** 方块副标题：优先显示机器人名称 / 标号，其次地址 / AppID。 */
 function instanceSub(inst) {
+    const st = externalLastStatuses[inst.id] || {};
     switch (inst.platform) {
-        case 'onebot11':
-            return inst.selfId ? 'QQ ' + inst.selfId : (inst.wsUrl || '未填地址');
+        case 'onebot11': {
+            const qq = String(st.selfId || inst.selfId || '').trim();
+            const nick = String(st.nickname || '').trim();
+            if (nick && qq) return nick + '（QQ ' + qq + '）';
+            if (nick) return nick;
+            return qq ? 'QQ ' + qq : (inst.wsUrl || '未填地址');
+        }
         case 'wechat':
-            return inst.botId || '未登录';
+            return inst.botId || st.selfId || '未登录';
         case 'qq':
             return inst.appId ? 'AppID ' + inst.appId : '未填 AppID';
         default:
             return '';
     }
+}
+
+/** OneBot 机器人头像：标准 v11 无头像接口，用 get_login_info 回报的 QQ 号取 QQ 头像 CDN。 */
+function oneBotAvatarUrl(inst) {
+    if (!inst || inst.platform !== 'onebot11') return '';
+    const st = externalLastStatuses[inst.id] || {};
+    const qq = String(st.selfId || '').trim();
+    if (!/^\d{5,}$/.test(qq)) return '';
+    return 'https://q1.qlogo.cn/g?b=qq&nk=' + qq + '&s=100';
 }
 
 /** 方块状态：已连接 / 连接中 / 未连接 / 未启用。 */
@@ -112,12 +138,19 @@ function renderExternalList() {
         tile.title = (inst.name || meta.label) + ' · ' + instanceSub(inst);
 
         const icon = document.createElement('img');
-        icon.className = 'ext-tile-icon';
-        icon.src = meta.icon;
+        const avatar = oneBotAvatarUrl(inst);
+        icon.className = 'ext-tile-icon' + (avatar ? ' is-avatar' : '');
+        icon.src = avatar || meta.icon;
         icon.alt = '';
         icon.width = 40;
         icon.height = 40;
         icon.decoding = 'async';
+        if (avatar) {
+            icon.addEventListener('error', () => {
+                icon.classList.remove('is-avatar');
+                icon.src = meta.icon;
+            });
+        }
 
         const name = document.createElement('span');
         name.className = 'ext-tile-name';
@@ -163,7 +196,9 @@ function renderEditorStatus(inst) {
     const parts = [];
     if (state === 'connected') {
         parts.push('已连接');
-        if (s.selfId) parts.push('机器人：' + s.selfId);
+        const nick = String(s.nickname || '').trim();
+        const botId = String(s.selfId || '').trim();
+        if (nick || botId) parts.push('机器人：' + [nick, botId].filter(Boolean).join(' · '));
         if (Number(s.messages) > 0) parts.push('已处理 ' + s.messages + ' 条');
         if (Number(s.reconnects) > 0) parts.push('重连 ' + s.reconnects + ' 次');
     } else if (state === 'connecting') {
@@ -302,6 +337,28 @@ function setInputChecked(id, value) {
     if (el && !el.dataset.userEdited) el.checked = Boolean(value);
 }
 
+/** 人设卡下拉：空值表示跟随「人设与世界观」里的全局当前卡，与页面「会话人设」的读侧口径一致。 */
+function renderExternalCardSelect(value) {
+    const sel = externalEl('externalCardSelect');
+    if (!sel) return;
+    const cards = (typeof state !== 'undefined' && Array.isArray(state.characterCards)) ? state.characterCards : [];
+    const currentId = (typeof state !== 'undefined') ? state.currentCardId : '';
+    const current = cards.find((c) => c.id === currentId) || cards[0] || null;
+    const currentLabel = current ? (current.name || '未命名') : '伊蕾娜';
+    sel.textContent = '';
+    const follow = document.createElement('option');
+    follow.value = '';
+    follow.textContent = '跟随当前人设卡（' + currentLabel + '）';
+    sel.appendChild(follow);
+    cards.forEach((card) => {
+        const opt = document.createElement('option');
+        opt.value = card.id;
+        opt.textContent = (card.name || '未命名') + (card.title ? '（' + card.title + '）' : '');
+        sel.appendChild(opt);
+    });
+    sel.value = value && cards.some((card) => card.id === value) ? value : '';
+}
+
 /** 配置视图回填。 */
 function fillEditorForm(inst) {
     if (!inst) return;
@@ -310,7 +367,6 @@ function fillEditorForm(inst) {
     setInputChecked('externalEnabled', inst.enabled);
     if (inst.platform === 'onebot11') {
         setInputValue('externalWsUrl', inst.wsUrl || 'ws://127.0.0.1:3001');
-        setInputValue('externalSelfId', inst.selfId || '');
     } else if (inst.platform === 'wechat') {
         setInputValue('externalWeChatBaseUrl', inst.baseUrl || 'https://ilinkai.weixin.qq.com');
         setInputValue('externalWeChatBotId', inst.botId || '');
@@ -318,6 +374,9 @@ function fillEditorForm(inst) {
         setInputValue('externalQQAppId', inst.appId || '');
         setInputChecked('externalQQSandbox', inst.sandbox);
     }
+    renderExternalCardSelect(inst.cardId || '');
+    setInputValue('externalWorldSetting', inst.worldSetting || '');
+    setInputValue('externalCharacterPrompt', inst.characterPrompt || '');
     // 凭据永远不回显：只清空输入框，占位文案由 markSecretPresence 处理。
     const field = externalEl('externalToken_' + inst.platform);
     if (field) field.value = '';
@@ -380,8 +439,9 @@ function openExternalEditor(id) {
     const cancel = externalEl('externalModalCancel');
     if (cancel) cancel.textContent = '取消';
 
-    ['externalName', 'externalEnabled', 'externalWsUrl', 'externalSelfId',
-        'externalWeChatBaseUrl', 'externalWeChatBotId', 'externalQQAppId', 'externalQQSandbox']
+    ['externalName', 'externalEnabled', 'externalWsUrl',
+        'externalWeChatBaseUrl', 'externalWeChatBotId', 'externalQQAppId', 'externalQQSandbox',
+        'externalCardSelect', 'externalWorldSetting', 'externalCharacterPrompt']
         .forEach((elId) => { const el = externalEl(elId); if (el) delete el.dataset.userEdited; });
     fillEditorForm(inst);
     markSecretPresence(inst);
@@ -446,7 +506,7 @@ function readEditorForm(inst) {
     out.enabled = Boolean(externalEl('externalEnabled')?.checked);
     if (inst.platform === 'onebot11') {
         out.wsUrl = String(externalEl('externalWsUrl')?.value || '').trim();
-        out.selfId = String(externalEl('externalSelfId')?.value || '').trim();
+        delete out.selfId;
     } else if (inst.platform === 'wechat') {
         out.baseUrl = String(externalEl('externalWeChatBaseUrl')?.value || '').trim();
         out.botId = String(externalEl('externalWeChatBotId')?.value || '').trim();
@@ -454,6 +514,9 @@ function readEditorForm(inst) {
         out.appId = String(externalEl('externalQQAppId')?.value || '').trim();
         out.sandbox = Boolean(externalEl('externalQQSandbox')?.checked);
     }
+    out.cardId = String(externalEl('externalCardSelect')?.value || '').trim();
+    out.worldSetting = String(externalEl('externalWorldSetting')?.value || '').trim();
+    out.characterPrompt = String(externalEl('externalCharacterPrompt')?.value || '').trim();
     return out;
 }
 
@@ -508,6 +571,12 @@ function externalHint(text) {
 async function saveExternalConfig() {
     const inst = findInstance(externalActiveId);
     if (!inst) { externalHint('先选一个接口'); return; }
+    const worldText = String(externalEl('externalWorldSetting')?.value || '').trim();
+    const characterText = String(externalEl('externalCharacterPrompt')?.value || '').trim();
+    if (worldText.length + characterText.length > 400) {
+        externalHint('独立世界观与独立人设补充合计最多 400 字');
+        return;
+    }
     const secret = String(externalEl('externalToken_' + inst.platform)?.value || '').trim();
     externalHint('保存中…');
     try {
@@ -527,6 +596,7 @@ async function saveExternalConfig() {
         }
         const cfg = buildConfigFromForms();
         if (!(await postExternalConfig(cfg))) return;
+        persistExternalSecretsToKeystore();
         externalHint('已保存并应用');
         externalFormTouched = false;
         await refreshExternalStatus();
@@ -585,6 +655,7 @@ async function removeExternal() {
             return;
         }
         externalLastConfig = json.config || null;
+        persistExternalSecretsToKeystore();
         closeExternalModal();
         externalHint('已删除');
         await refreshExternalStatus();
@@ -627,6 +698,7 @@ function pollWeChatLogin(id) {
             if (login.state === 'confirmed' || login.state === 'expired' || login.state === 'error') {
                 stopWeChatLoginPoll();
                 if (login.state === 'confirmed') {
+                    persistExternalSecretsToKeystore();
                     externalHint('微信登录成功，已开始连接');
                     externalFormTouched = false;
                     await refreshExternalStatus();
@@ -650,6 +722,7 @@ async function logoutWeChat() {
     externalHint('正在退出登录…');
     try {
         await fetch('/api/external/wechat/logout?id=' + encodeURIComponent(inst.id), { method: 'POST' });
+        persistExternalSecretsToKeystore();
         externalHint('已退出微信登录');
         await refreshExternalStatus();
     } catch (e) {
@@ -691,6 +764,7 @@ function pollQQLogin(id) {
             if (login.state === 'confirmed' || login.state === 'expired' || login.state === 'error') {
                 stopQQLoginPoll();
                 if (login.state === 'confirmed') {
+                    persistExternalSecretsToKeystore();
                     externalHint('QQ 机器人已创建，凭据已自动填入');
                     externalFormTouched = false;
                     await refreshExternalStatus();
@@ -752,8 +826,9 @@ function bindExternalSettings() {
     }
 
     const inputs = [
-        'externalName', 'externalEnabled', 'externalWsUrl', 'externalSelfId',
+        'externalName', 'externalEnabled', 'externalWsUrl',
         'externalWeChatBaseUrl', 'externalWeChatBotId', 'externalQQAppId', 'externalQQSandbox',
+        'externalCardSelect', 'externalWorldSetting', 'externalCharacterPrompt',
         'externalToken_onebot11', 'externalToken_wechat', 'externalToken_qq',
     ];
     inputs.forEach((id) => {

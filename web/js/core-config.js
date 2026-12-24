@@ -431,8 +431,10 @@ const DEFAULT_SETTINGS = {
     // MCP 服务器清单：默认空数组（不配即能力不存在）；配了也要 enabled:true 才生效。
     mcpServers: [],
     visionEnabled: false,
-    // 浏览器默认关闭：会弹窗并以用户身份操作网站；与 agentAccess 是两层：off 整块关电脑操作，这里只是"不用浏览器"。
-    agentBrowserEnabled: false,
+    // 电脑屏幕操作默认关闭：能截屏看到整个屏幕并控制鼠标键盘；与 agentAccess 是两层（off 整块关，这里只是"不用屏幕操作"）。
+    agentScreenEnabled: false,
+    // 已记住「始终允许」的应用（应用级授权，可在设置里清除）。
+    agentScreenAllowedApps: [],
     // 手机「读取信息」没有应用层开关：能否读到只由安卓系统权限决定（见 agent-permissions.js）。
     // 用户通过系统文件选择器授权的文件夹（SAF 持久化 URI）。空 = 没授权。
     agentFolderUri: '',

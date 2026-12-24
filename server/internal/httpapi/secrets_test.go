@@ -102,6 +102,22 @@ func TestSecretsStatusAndSetNeverReturnPlaintext(t *testing.T) {
 	}
 }
 
+// 服务模式下外部接口凭据只存在覆盖层，Keystore 的整份快照里可能还没有它。
+// 全量替换不能把 externalSecrets 当成“页面删除了”，否则扫码后一次刷新就丢。
+func TestApplySecretRefsKeepsExternalSecretsOnFullSnapshot(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.serviceMode = true
+	if err := s.applySecretRefs(map[string]string{"setting:externalSecrets": `{"i":"token"}`}, false); err != nil {
+		t.Fatalf("写入外部凭据失败：%v", err)
+	}
+	if err := s.applySecretRefs(map[string]string{"setting:apiKey": "sk-other"}, true); err != nil {
+		t.Fatalf("全量替换失败：%v", err)
+	}
+	if got := s.secrets.Get("setting:externalSecrets"); got != `{"i":"token"}` {
+		t.Fatalf("全量替换误删了 externalSecrets：%q", got)
+	}
+}
+
 func TestSecretsExportIsLocalOnly(t *testing.T) {
 	s, _ := newTestServer(t)
 	if err := s.store.SetSecretRefs(map[string]string{"provider:prov_export": "sk-export"}); err != nil {

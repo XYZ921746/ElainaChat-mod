@@ -20,7 +20,6 @@ import (
 	"elainachat/server/internal/agent"
 	"elainachat/server/internal/announcements"
 	"elainachat/server/internal/auth"
-	"elainachat/server/internal/browser"
 	"elainachat/server/internal/config"
 	"elainachat/server/internal/external"
 	"elainachat/server/internal/fsx"
@@ -50,7 +49,6 @@ type Server struct {
 	relay    *relay.Handler
 	agent    *agent.Handler
 	mcp      *mcp.Registry
-	browser  *browser.Session
 	lan      *lanshare.Handler
 	update   *updatecheck.Checker
 	announce *announcements.Service
@@ -69,6 +67,10 @@ type Server struct {
 	rebuildMu sync.Mutex
 
 	serviceMode bool
+	// externalSecretsSynced 记录本进程是否已经用 Keystore 同步上来的外部接口凭据
+	// 重放过一次外部配置。服务模式下外部凭据不落盘，启动时引擎读不到，页面同步后要补一次；
+	// 只补第一次，避免每次页面刷新都把正在连接的外部接口全部重启。
+	externalSecretsSynced atomic.Bool
 	// serviceToken 是服务模式下的本机 API 凭据（见 service.go 的 serviceTokenOK）。
 	// 空串表示没注入（旧包），此时退回 Origin 单判据。
 	serviceToken string
@@ -114,7 +116,6 @@ func New(cfg *config.Config, log *logx.Logger, authStore *auth.Store, guard *aut
 		relay:         relayHandler,
 		agent:         agentHandler,
 		mcp:           mcp.NewRegistry(log),
-		browser:       browser.New(log, os.Getenv("ELAINA_BROWSER_HEADLESS") == "1"),
 		storeHub:      newStoreHub(),
 		execApprovals: make(map[string]execApproval),
 		update:        updatecheck.New(os.Getenv("ELAINA_UPDATE_REPO"), ""),
@@ -177,8 +178,6 @@ func (s *Server) StartAnnouncements(ctx context.Context) {
 
 // BeginShutdown 通知长连接主动收尾。SSE（/api/store/stream）不会自己结束，
 // 不先断开它，http.Server.Shutdown 只能干等到调用方给的超时（用户看到的就是关窗卡几秒）。
-// 浏览器会话也在这里收：它的空闲计时器最长 5 分钟，进程退出不会等它，
-// 不管的话每次带活跃会话退出都会留下孤儿 Chrome 进程与 %TEMP% 里的 profile 目录。
 func (s *Server) BeginShutdown() {
 	s.closeOnce.Do(func() {
 		close(s.closing)
@@ -189,9 +188,6 @@ func (s *Server) BeginShutdown() {
 		}
 		if s.lan != nil {
 			s.lan.Close()
-		}
-		if s.browser != nil {
-			s.browser.Close()
 		}
 		// 外部接口是长连接：不收尾会留下半死的连接，实现侧还要等心跳超时。
 		if s.external != nil {
@@ -622,6 +618,9 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	case pathname == "/api/plugins/fetch-install" && r.Method == http.MethodPost:
 		s.handlePluginFetchInstall(w, r)
 		return
+	case pathname == "/api/plugins/install-repo" && r.Method == http.MethodPost:
+		s.handlePluginRepoInstall(w, r)
+		return
 	case pathname == "/api/plugins/install" && r.Method == http.MethodPost:
 		s.handlePluginInstall(w, r)
 		return
@@ -649,14 +648,8 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	case pathname == "/api/mcp/status" && r.Method == http.MethodGet:
 		s.handleMCPStatus(w, r)
 		return
-	case pathname == "/api/agent/browser" && r.Method == http.MethodPost:
-		s.handleAgentBrowser(w, r)
-		return
-	case pathname == "/api/agent/bili" && r.Method == http.MethodPost:
-		s.handleAgentBili(w, r)
-		return
-	case pathname == "/api/agent/browser/status" && r.Method == http.MethodGet:
-		s.handleAgentBrowserStatus(w, r)
+	case pathname == "/api/agent/pcui" && r.Method == http.MethodPost:
+		s.handleAgentPcUi(w, r)
 		return
 	case pathname == "/api/agent/activity" && r.Method == http.MethodGet:
 		s.handleAgentActivity(w, r)
@@ -704,13 +697,21 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 			return
 		}
 		// 全量快照来自 APK 原生层（Keystore）。服务模式不落盘，桌面端把非空值补进磁盘表。
-		if err := s.applySecretRefs(store.ParseSecretRefs(body.Secrets), true); err != nil {
+		refs := store.ParseSecretRefs(body.Secrets)
+		if err := s.applySecretRefs(refs, true); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok":      false,
 				"code":    "SECRET_PERSIST_FAILED",
 				"message": "密钥保存失败：" + err.Error(),
 			}, nil)
 			return
+		}
+		// 服务模式下外部接口凭据只在内存覆盖层里，启动时 Keystore 还没同步上来，
+		// 引擎已经以“未登录 / 未填 AppSecret”的状态停住。第一次同步到 externalSecrets
+		// 时按已保存配置补启一次；之后页面刷新不再重复重启。
+		if _, hasExternal := refs["setting:"+externalSecretsKey]; hasExternal &&
+			s.serviceMode && s.external != nil && !s.externalSecretsSynced.Swap(true) {
+			s.external.Apply(s.loadExternalConfig())
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": s.secrets.Count()}, nil)
 		return
@@ -960,7 +961,7 @@ const sessionRenewThreshold = auth.SessionTTL / 2
 
 // renewSessionForInteraction 在用户真正操作时续期。
 //
-// 与「每个请求都续」的区别：后台轮询（日志缓存 15s、网瘾鱼定时器、SSE 重连）
+// 与「每个请求都续」的区别：后台轮询（日志缓存 15s、插件定时器、SSE 重连）
 // 也算请求，如果它们参与续期，页面开着不动就会永久有效，24 小时空闲失效就形同虚设。
 // 所以续期由前端在**真实交互**（点发送、切换会话、保存设置等）时调专用接口触发，
 // 这里只负责「给这张凭据换新的」这一件事。

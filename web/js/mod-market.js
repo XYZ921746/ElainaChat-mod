@@ -106,6 +106,12 @@
                     + '缺依赖：' + esc(missing.join('、')) + ' —— 先把它装上并打开开关</span>';
             }
         }
+        var repoLine = '';
+        if (typeof p.sourceRepo === 'string' && /^https:\/\//.test(p.sourceRepo)) {
+            repoLine = '<div class="text-[10px] text-dim leading-relaxed mt-1">源码：'
+                + '<a href="' + esc(p.sourceRepo) + '" target="_blank" rel="noopener" class="underline hover:text-soft">'
+                + esc(p.sourceRepo.replace(/^https?:\/\//, '')) + '</a></div>';
+        }
 
         // 通用插件不打角标：多数插件都是通用，全打等于没打。
         var plat = platformOf(p);
@@ -118,7 +124,7 @@
             ? badge('官方', 'accent', '由 ElainaChat Mod 维护')
             : (isReviewedThirdParty(p)
                 ? badge('第三方·已审核', 'ok', '源码 PR 进本仓库，合并即审核通过')
-                : badge('第三方·未审核', 'warn', '只有 release 下载地址，源码未进仓库，请谨慎使用'));
+                : badge('第三方·未审核', 'warn', '源码未进本仓库，请谨慎使用'));
         var verBadge = p.version ? '<span class="text-[10px] text-dim ml-1">v' + esc(p.version) + '</span>' : '';
         var stateBadge = (st === 'installed')
             ? badge('已安装', 'ok')
@@ -138,6 +144,7 @@
                   + verBadge + platBadge + kindBadge + sourceBadge + stateBadge
                   + '<div class="text-[11px] text-dim leading-relaxed mt-0.5">' + md(p.description) + '</div>'
                   + depLine
+                  + repoLine
                 + '</div>'
                 + '<div class="flex-none pt-0.5">' + btn + '</div>'
               + '</div>'
@@ -230,11 +237,11 @@
         box.innerHTML = normal.map(function (p) { return marketCard(p, installed, animate); }).join('')
             // 第三方未审核分区紧跟普通列表：只给 release 下载地址的投稿要有稳定的位置与醒目的警告，不能混进官方列表
             + (third.length
-                ? marketSectionHead('marketThird', '第三方插件（未审核）', third.length, '只有 release 下载地址 · 源码未进仓库')
+                ? marketSectionHead('marketThird', '第三方插件（未审核）', third.length, '源码未进本仓库 · 未经审核')
                     + '<div id="marketThirdBody" class="space-y-2' + (marketSectionOpen.third ? '' : ' hidden') + '">'
                     + '<div class="text-[11px] leading-relaxed rounded-lg px-3 py-2 text-warn"'
                     + ' style="background:rgba(208,168,60,.08);border:1px solid rgba(208,168,60,.35)">'
-                    + '⚠️ 此分区插件<strong>未经审核</strong>（作者只提交了 release 下载地址，源码不在本仓库），请谨慎下载使用。'
+                    + '⚠️ 此分区插件<strong>未经审核</strong>（源码不在本仓库：来自作者的仓库或 release 下载地址），请谨慎下载使用。'
                     + '安装即信任它的代码与其注册的 AI 工具。源码 PR 进仓库的投稿已审核，带「第三方·已审核」角标，在普通列表。'
                     + '</div>'
                     + third.map(function (p) { return marketCard(p, installed, animate); }).join('')
@@ -561,6 +568,56 @@
         }
     }
 
+    /** 仓库直装：仓库根目录的 manifest.json 决定插件 id 与入口，服务端只接受 github.com 的 owner/repo。
+        安装包来源不在商店索引里，按未审核来源处理，安装前必须让用户明确确认。 */
+    async function installFromRepo() {
+        if (!batchInstalling && typeof modsUpdateBusy !== 'undefined' && modsUpdateBusy) {
+            if (typeof showCustomAlert === 'function') showCustomAlert('正在更新插件，等这一轮结束再安装。', '请稍候');
+            return;
+        }
+        var input = $('marketRepo');
+        var repo = input ? String(input.value || '').trim() : '';
+        if (!repo) {
+            setHint('请填 GitHub 仓库地址，例如 owner/repo。', 'text-danger');
+            return;
+        }
+        var okToGo = (typeof showCustomConfirm === 'function')
+            ? await showCustomConfirm('从 GitHub 仓库「' + repo + '」安装插件？\n\n仓库根目录需有 manifest.json。插件代码未经商店审核，安装即信任它的代码。', '从仓库安装')
+            : true;
+        if (!okToGo) return;
+        var btn = $('marketRepoInstall');
+        var label = btn ? btn.textContent : '';
+        if (btn) { btn.disabled = true; btn.textContent = '安装中…'; }
+        setHint('正在从 GitHub 下载并安装 ' + repo + ' …', 'text-dim');
+        try {
+            var res = await fetch('/api/plugins/install-repo', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ repo: repo }),
+            });
+            var data = await res.json().catch(function () { return null; });
+            if (!res.ok || !data || !data.ok) {
+                throw new Error((data && data.message) || ('HTTP ' + res.status));
+            }
+            var reloaded = false;
+            try {
+                if (window.ElainaMods && typeof window.ElainaMods.reload === 'function') {
+                    await window.ElainaMods.reload([data.id]);
+                    reloaded = true;
+                }
+            } catch (e) { /* 加载失败不该把"安装成功"说成失败 */ }
+            if (input) input.value = '';
+            if (typeof refreshModsList === 'function') void refreshModsList();
+            setHint('✅ 已安装 ' + (data.name || data.id)
+                + (reloaded ? '，已加载生效。' : '，刷新页面后生效。')
+                + ' 仓库直装的插件在「插件」栏管理。', 'text-ok');
+        } catch (err) {
+            setHint('安装失败：' + String((err && err.message) || err), 'text-danger');
+        } finally {
+            if (btn) { btn.disabled = false; btn.textContent = label; }
+        }
+    }
+
     /** 更新检查：拉一遍商店索引（自定义源优先，多源回退），与本机已装版本逐条比对；索引拉不动就抛给调用方处理。
         判定是本地纯计算（几个版本号比较），不走服务端：每个列表页发一次请求换不来收益，还多一个失败点。 */
     async function checkModUpdates(installedList) {
@@ -631,6 +688,12 @@
                 if (window.Store && typeof Store._flush === 'function') Store._flush();
             } catch (e) { /* 忽略 */ }
             void refreshMarketList();
+        });
+
+        // 仓库直装：输入 owner/repo 或仓库地址，回车也可以直接提交
+        $('marketRepoInstall')?.addEventListener('click', function () { void installFromRepo(); });
+        $('marketRepo')?.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter') { ev.preventDefault(); void installFromRepo(); }
         });
 
         // 安装按钮用事件委托：卡片是整批 innerHTML 重写的，逐个绑定会失效

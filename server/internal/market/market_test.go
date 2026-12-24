@@ -19,6 +19,7 @@ func newTestService(sources ...string) *Service {
 	s.Timeout = 2 * time.Second
 	s.UA = "test"
 	s.Sources = sources
+	s.CommunitySources = nil
 	return s
 }
 
@@ -247,5 +248,138 @@ func TestClientTransportReclaimsIdleConns(t *testing.T) {
 	}
 	if tr.DialContext == nil {
 		t.Fatalf("拨号期 SSRF 复检缺失（DialContext 为 nil）")
+	}
+}
+
+func TestMergeCommunityPrefersMainAndDedupes(t *testing.T) {
+	main := json.RawMessage(`{"baseUrl":"https://example/","plugins":[{"id":"a","name":"主索引"},{"id":"b","name":"主 B"}]}`)
+	community := json.RawMessage(`{"plugins":[{"id":"a","name":"自动 A"},{"id":"b","name":"自动 B"},{"id":"c","name":"自动 C"},{"name":"缺 id"}]}`)
+	merged, count, err := MergeCommunity(main, community)
+	if err != nil {
+		t.Fatalf("合并失败：%v", err)
+	}
+	if count != 3 {
+		t.Fatalf("合并后应有 3 个插件，实际 %d", count)
+	}
+	var doc struct {
+		BaseURL string `json:"baseUrl"`
+		Plugins []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(merged, &doc); err != nil {
+		t.Fatalf("合并结果不是合法 JSON：%v", err)
+	}
+	if doc.BaseURL != "https://example/" {
+		t.Fatalf("主索引其它字段应保留：%q", doc.BaseURL)
+	}
+	if len(doc.Plugins) != 3 {
+		t.Fatalf("plugins 数量不对：%d", len(doc.Plugins))
+	}
+	byID := map[string]string{}
+	for _, p := range doc.Plugins {
+		byID[p.ID] = p.Name
+	}
+	if byID["a"] != "主索引" || byID["b"] != "主 B" || byID["c"] != "自动 C" {
+		t.Fatalf("去重/优先级不对：%v", byID)
+	}
+}
+
+func TestMergeCommunityIgnoresEmptyOrBadCommunity(t *testing.T) {
+	main := json.RawMessage(`{"plugins":[{"id":"a"}]}`)
+	for _, community := range []string{"", "not-json", `{"plugins":[]}`, `{"plugins":[{"id":"a"}]}`} {
+		merged, count, err := MergeCommunity(main, json.RawMessage(community))
+		if err != nil || count != 1 || string(merged) != string(main) {
+			t.Fatalf("社区索引为 %q 时主索引应原样返回：count=%d err=%v", community, count, err)
+		}
+	}
+}
+
+func TestGetMergesCommunityIndex(t *testing.T) {
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a","name":"main"}]}`))
+	}))
+	defer main.Close()
+	community := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a","name":"auto"},{"id":"b","name":"auto-b"}]}`))
+	}))
+	defer community.Close()
+	s := newTestService(main.URL)
+	s.CommunitySources = []string{community.URL}
+	result := s.Get(context.Background(), "", true)
+	if !result.OK || result.Count != 2 {
+		t.Fatalf("应合并为 2 个插件：ok=%v count=%d msg=%s", result.OK, result.Count, result.Message)
+	}
+	var doc struct {
+		Plugins []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"plugins"`
+	}
+	if err := json.Unmarshal(result.Raw, &doc); err != nil {
+		t.Fatalf("合并结果不是合法 JSON：%v", err)
+	}
+	names := map[string]string{}
+	for _, p := range doc.Plugins {
+		names[p.ID] = p.Name
+	}
+	if names["a"] != "main" || names["b"] != "auto-b" {
+		t.Fatalf("合并结果不对：%v", names)
+	}
+}
+
+func TestCommunityEmptyOrFailedKeepsMain(t *testing.T) {
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a"}]}`))
+	}))
+	defer main.Close()
+	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[]}`))
+	}))
+	defer empty.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer bad.Close()
+
+	s := newTestService(main.URL)
+	s.CommunitySources = []string{empty.URL}
+	if got := s.Get(context.Background(), "", true); !got.OK || got.Count != 1 {
+		t.Fatalf("社区索引为空不应影响主索引：ok=%v count=%d", got.OK, got.Count)
+	}
+	s2 := newTestService(main.URL)
+	s2.CommunitySources = []string{bad.URL}
+	if got := s2.Get(context.Background(), "", true); !got.OK || got.Count != 1 {
+		t.Fatalf("社区索引失败不应影响主索引：ok=%v count=%d", got.OK, got.Count)
+	}
+}
+
+func TestCustomSourceSkipsCommunity(t *testing.T) {
+	main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"a"}]}`))
+	}))
+	defer main.Close()
+	community := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"auto"}]}`))
+	}))
+	defer community.Close()
+	custom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"custom"},{"id":"custom2"}]}`))
+	}))
+	defer custom.Close()
+	s := newTestService(main.URL)
+	s.CommunitySources = []string{community.URL}
+	got := s.Get(context.Background(), custom.URL, true)
+	if got.Count != 2 {
+		t.Fatalf("自定义源不应叠加自动收录：count=%d", got.Count)
+	}
+}
+
+func TestNewReadsCommunityEnv(t *testing.T) {
+	t.Setenv("ELAINA_MARKET_COMMUNITY", "https://a.example/community.json, https://b.example/community.json")
+	s := New(nil)
+	if len(s.CommunitySources) != 2 || s.CommunitySources[0] != "https://a.example/community.json" {
+		t.Fatalf("环境变量没有解析成社区源：%v", s.CommunitySources)
 	}
 }

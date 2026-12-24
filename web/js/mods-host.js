@@ -75,24 +75,52 @@
         { prefix: 'galgame.live2d.', modId: 'galgame', stripPrefix: false },
         { prefix: 'live2d.', modId: 'galgame', stripPrefix: false },
     ];
+    /* 把宿主独立键里的学习记录与自动学习配置搬进插件存储：插件只能读 host.storage 的分区，
+     * 不搬的话已有记录在插件里看不到。目标分区已有记录时不覆盖（用户可能已经在新插件里学过东西）。 */
+    function migrateLegacyBiliLearning(all) {
+        const bucket = (all['bili-learning'] && typeof all['bili-learning'] === 'object' && !Array.isArray(all['bili-learning']))
+            ? all['bili-learning'] : null;
+        if (bucket && bucket.learnings !== undefined) return false;
+        const read = (key) => {
+            try { return Store.getItem(key); } catch (e) { return null; }
+        };
+        const rawLessons = read('elaina_bili_learnings');
+        if (!rawLessons) return false;
+        let learnings;
+        try { learnings = JSON.parse(rawLessons); } catch (e) { return false; }
+        if (!Array.isArray(learnings)) return false;
+        const target = bucket || (all['bili-learning'] = {});
+        target.learnings = learnings;
+        const autoEnabled = read('elaina_bili_auto_enabled');
+        if (autoEnabled !== null) target.autoEnabled = autoEnabled !== '0';
+        const interval = Number(read('elaina_bili_auto_interval'));
+        if (interval) target.autoInterval = interval;
+        const topics = read('elaina_bili_auto_topics');
+        if (topics !== null) target.autoTopics = String(topics);
+        const last = Number(read('elaina_bili_auto_last'));
+        if (last) target.autoLast = last;
+        return true;
+    }
+
     function migrateLegacyModStorage() {
-        let ls = null;
-        try { ls = window.localStorage; } catch (e) { return; }
-        if (!ls) return;
         const all = readModStorage();
-        let changed = false;
-        for (const rule of LEGACY_MOD_STORAGE) {
-            let bucket = all[rule.modId];
-            if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) bucket = all[rule.modId] = {};
-            for (let i = 0; i < ls.length; i++) {
-                const key = ls.key(i);
-                if (!key || key.indexOf(rule.prefix) !== 0) continue;
-                const target = rule.stripPrefix ? key.slice(rule.prefix.length) : key;
-                if (!target || Object.prototype.hasOwnProperty.call(bucket, target)) continue;
-                const value = ls.getItem(key);
-                if (value === null) continue;
-                bucket[target] = value;
-                changed = true;
+        let changed = migrateLegacyBiliLearning(all);
+        let ls = null;
+        try { ls = window.localStorage; } catch (e) { ls = null; }
+        if (ls) {
+            for (const rule of LEGACY_MOD_STORAGE) {
+                let bucket = all[rule.modId];
+                if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) bucket = all[rule.modId] = {};
+                for (let i = 0; i < ls.length; i++) {
+                    const key = ls.key(i);
+                    if (!key || key.indexOf(rule.prefix) !== 0) continue;
+                    const target = rule.stripPrefix ? key.slice(rule.prefix.length) : key;
+                    if (!target || Object.prototype.hasOwnProperty.call(bucket, target)) continue;
+                    const value = ls.getItem(key);
+                    if (value === null) continue;
+                    bucket[target] = value;
+                    changed = true;
+                }
             }
         }
         if (changed) writeModStorage(all);

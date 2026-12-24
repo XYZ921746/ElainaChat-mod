@@ -1627,8 +1627,8 @@ async function caseModHostApi(c) {
 
         // 插槽集中在一个文件里；数插槽先剥注释（host-slots.js 头部说明里有 defineSlot 例子，不剥会多数一个）
         const slotNames = [...stripComments(slotsSrc).matchAll(/defineSlot\(\s*'([^']+)'/g)].map((m) => m[1]);
-        c.ok(slotNames.length === 6, '★ host-slots.js 集中声明了 6 个插槽', JSON.stringify(slotNames));
-        for (const s of ['settings.tabs', 'settings.modal', 'header.actions', 'sidebar.footer', 'composer.actions', 'chat.message.actions']) {
+        c.ok(slotNames.length === 7, '★ host-slots.js 集中声明了 7 个插槽', JSON.stringify(slotNames));
+        for (const s of ['settings.tabs', 'settings.modal', 'header.actions', 'sidebar.footer', 'composer.actions', 'memory.tabs', 'chat.message.actions']) {
             c.ok(slotNames.includes(s), '插槽存在：' + s);
         }
         // 插件一多，主设置里会堆一排分栏，插件设置默认走独立弹窗
@@ -2188,8 +2188,13 @@ async function caseModHostApi(c) {
                             return orig.apply(this, arguments);
                         };
                         of.click();
-                        await until(() => /已打开/.test(document.getElementById('modsHint').textContent || ''));
-                        out.folderHint = document.getElementById('modsHint').textContent;
+                        // 提示条会被插件列表的异步刷新覆盖：命中的那一刻就记下文本，别等 until 返回后再读一次。
+                        await until(() => {
+                            const text = document.getElementById('modsHint').textContent || '';
+                            if (!/已打开/.test(text)) return false;
+                            out.folderHint = text;
+                            return true;
+                        });
                         window.fetch = orig;
                     }
                     // 开关：这个前置没有任何依赖方，可以安全停用
@@ -3307,9 +3312,82 @@ async function caseManifestFieldSync(c) {
         missingCheck.join('、'));
 }
 
+// 插件可见的 host API 类型声明（web/js/elaina-host.d.ts）与宿主实际下发的清单必须同步：
+// 手写声明漂了，插件作者看到的签名就是假的，比没有类型更糟。判定面是两份清单的双向比对。
+async function caseHostTypeDecl(c) {
+    const dtsPath = path.join(WEB, 'js', 'elaina-host.d.ts');
+    const exists = existsSync(dtsPath);
+    c.ok(exists, 'web/js/elaina-host.d.ts 存在');
+    if (!exists) return;
+    const dts = readFileSync(dtsPath, 'utf8');
+    const utilsSrc = readFileSync(path.join(WEB, 'js', 'mods-utils.js'), 'utf8');
+
+    // HOST_CAPABILITIES 的键（host.has 的合法参数）
+    const capMatch = utilsSrc.match(/const HOST_CAPABILITIES = \{([\s\S]*?)\n    \};/);
+    c.ok(Boolean(capMatch), '能解析 HOST_CAPABILITIES');
+    const capKeys = capMatch
+        ? [...capMatch[1].matchAll(/^\s*([A-Za-z_$][\w$]*)\s*:/gm)].map((x) => x[1])
+        : [];
+
+    // HOST_API_GROUPS 的成员（除 core 外的组必须按组声明才下发）
+    const groupsMatch = utilsSrc.match(/const HOST_API_GROUPS = \{([\s\S]*?)\n    \};/);
+    c.ok(Boolean(groupsMatch), '能解析 HOST_API_GROUPS');
+    const groupMembers = [];
+    if (groupsMatch) {
+        for (const line of groupsMatch[1].split('\n')) {
+            const g = line.match(/^\s*(\w+)\s*:\s*\[([\s\S]*?)\]/);
+            if (!g || g[1] === 'core') continue;
+            for (const m of g[2].matchAll(/'([^']+)'/g)) groupMembers.push({ group: g[1], member: m[1] });
+        }
+    }
+
+    // HostCapability 联合类型必须与 HOST_CAPABILITIES 键集合一致（双向）
+    const unionMatch = dts.match(/type\s+HostCapability\s*=([\s\S]*?);/);
+    c.ok(Boolean(unionMatch), '.d.ts 声明了 HostCapability 联合类型');
+    const unionCaps = unionMatch ? [...unionMatch[1].matchAll(/'([^']+)'/g)].map((x) => x[1]) : [];
+    const missingInUnion = capKeys.filter((k) => !unionCaps.includes(k));
+    const extraInUnion = unionCaps.filter((k) => !capKeys.includes(k));
+    c.ok(missingInUnion.length === 0,
+        '★ HOST_CAPABILITIES 的每个能力名都在 .d.ts 的 HostCapability 里（host.has 不会漏签名）',
+        missingInUnion.join('、'));
+    c.ok(extraInUnion.length === 0,
+        '★ HostCapability 里没有 HOST_CAPABILITIES 未登记的名字（不给出假能力名）',
+        extraInUnion.join('、'));
+
+    // 抠出 interface ElainaHostApi 的成员名（只收 4 空格缩进的顶层成员）
+    const extractBraceBody = (src, marker) => {
+        const start = src.indexOf(marker);
+        if (start < 0) return '';
+        const open = src.indexOf('{', start);
+        if (open < 0) return '';
+        let depth = 0;
+        for (let i = open; i < src.length; i++) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(open + 1, i); }
+        }
+        return '';
+    };
+    const apiBody = extractBraceBody(dts, 'interface ElainaHostApi');
+    c.ok(apiBody.length > 100, '能抠出 interface ElainaHostApi 的成员区');
+    c.ok(/has\(\s*capability:\s*HostCapability\s*\)/.test(apiBody),
+        '★ host.has 的参数声明用的是 HostCapability（声明生效，不是死类型）');
+
+    for (const { group, member } of groupMembers) {
+        // 成员可能是顶层属性（theme / unlock…），也可能是嵌套对象的方法（appUi.openAppSettings）
+        const declared = new RegExp('\\b' + member + '\\??\\s*[:(]').test(apiBody);
+        c.ok(declared,
+            `★ 能力组成员 ${group}.${member} 在 ElainaHostApi 里有声明（插件声明了组才拿得到）`);
+    }
+
+    // window.ElainaMods 的公共接口声明存在，插件作者才能对 ElainaMods.* 拿到签名
+    c.ok(/interface\s+ElainaModsApi\b/.test(dts) && /ElainaMods\s*:\s*ElainaModsApi/.test(dts),
+        '.d.ts 声明了 window.ElainaMods 的形状');
+}
+
 const allCases = [
     { name: '插件包服务端下载安装', fn: caseServerFetchInstall },
     { name: '契约规则 D12 / D16 / D18', fn: caseContractRules },
+    { name: '宿主接口类型声明（.d.ts 与 HOST_API 清单同步）', fn: caseHostTypeDecl },
     { name: '边界规则 D1 / D2 / D3 / D4 / D6 / D14 / D15', fn: caseBoundaryRules },
     { name: 'manifest 字段三处同步 D11', fn: caseManifestFieldSync },
     { name: '插件系统核心（扫描 / 安装 / 清单 / 安全）', fn: caseModsCore },

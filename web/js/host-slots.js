@@ -1,6 +1,8 @@
 // 宿主插槽清单：mod 只能往这里挖好的插槽注册；普通插槽注册时挂载一次，spec = { id, ..., render(container, ctx) }。
 // 每项级插槽（item: true）必须提供 cleanup(modId) 把已画上的东西立刻摘掉（否则用户关了插件，按钮还留着）；加插槽用 defineSlot('xxx.yyy', containerSlot(…))，但不要顺手新增 host API 方法。
 
+// @ts-check
+
 function modSlotCssEscape(id) {
     const s = String(id || '');
     if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
@@ -155,6 +157,7 @@ function containerSlot(containerId, note) {
             if (!overlay || !bodyEl) { ctx.log('error', '找不到插件设置弹窗容器，未注册'); return null; }
 
             // 每个插件各有一个自己的容器（挂在 bodyEl 里）：共用一个会坏 —— 插件首次打开才渲染，渲染第一件事是清空容器，打开 B 会把 A 清掉。
+            /** @type {HTMLElement | null} */
             let paneEl = null;
             let rendered = false;
 
@@ -216,8 +219,9 @@ function containerSlot(containerId, note) {
                 closeOverlayPanel(overlay);
             };
 
-            if (!overlay.__modSettingsBound) {
-                overlay.__modSettingsBound = true;
+            const boundOverlay = /** @type {any} */ (overlay);
+            if (!boundOverlay.__modSettingsBound) {
+                boundOverlay.__modSettingsBound = true;
                 document.getElementById('modSettingsClose')?.addEventListener('click', () => dismiss());
                 overlay.addEventListener('click', (e) => {
                     if (e.target === overlay) dismiss();
@@ -281,6 +285,34 @@ function containerSlot(containerId, note) {
     window.ElainaMods.defineSlot('sidebar.footer', containerSlot('sidebarModSlot', '侧栏底部的一块区域'));
 
 
+    // memory.tabs —— 记忆页页签栏多一项；宿主负责按钮、显隐与生命周期，插件只给 render(container)
+    window.ElainaMods.defineSlot('memory.tabs', {
+        note: '记忆页的一个外部页签；render(container) 在切到该页签时调用',
+        spec: { required: ['id', 'label', 'render'], types: { id: 'string', label: 'string', title: 'string', render: 'function' } },
+        mount(spec, ctx) {
+            const api = window.ElainaMemoryViews;
+            if (!api || typeof api.register !== 'function') {
+                ctx.log('error', '宿主没有记忆页外部视图接口，页签未注册');
+                return null;
+            }
+            const shortId = String(spec.id || '').trim();
+            const render = (container) => runModCallback(ctx.modId, '记忆页页签 ' + shortId + ' 渲染',
+                () => spec.render(container), ctx.log);
+            const handle = api.register({
+                id: ctx.modId + ':' + shortId,
+                label: spec.label,
+                title: spec.title,
+                render,
+            });
+            if (!handle) {
+                ctx.log('error', '记忆页页签「' + shortId + '」注册失败（撞名或容器缺失）');
+                return null;
+            }
+            return { el: handle.el, dispose: handle.dispose };
+        },
+    });
+
+
     // composer.actions —— 输入框那一行（文本输入与麦克风/发送之间）；容器 display:contents，插件元素直接参与该行 flex 布局
     window.ElainaMods.defineSlot('composer.actions', containerSlot('composerModSlot', '输入框那一行的按钮位'));
 
@@ -308,6 +340,7 @@ function containerSlot(containerId, note) {
         try { boxes = [...root.querySelectorAll('.message-slot-actions')]; } catch (e) { return; }
         if (!boxes.length) return;
 
+        /** @type {any} */
         let conv = null;
         try {
             conv = (state.conversations || []).find((c) => c.id === state.currentConversationId) || null;

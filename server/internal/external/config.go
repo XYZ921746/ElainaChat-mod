@@ -1,17 +1,17 @@
 // Package external 把外部聊天平台接进本应用，由 AI 自动回复。
 //
-// 目前支持三个平台，接入方向各不相同，但都只走**出站**连接：
+// 目前支持三个平台：
 //
-//   - onebot11：OneBot v11 正向 WebSocket。连到 NapCat / LLOneBot / go-cqhttp 一类实现的
-//     ws://…/ 地址，事件与发送都走同一条连接。适合自建 QQ 机器人。
+//   - onebot11：OneBot v11 反向 WebSocket 服务端。本应用监听 ws:// 地址，NapCat / LLOneBot /
+//     go-cqhttp 一类实现作为 WS 客户端连入；事件与发送都走同一条连接。主流机器人框架
+//     （AstrBot 等）也是这个方向，OneBot 实现侧只需配一个反向 WS 地址。
 //   - wechat：微信 iLink（ClawBot）HTTP/JSON 协议。扫码登录后长轮询收消息、HTTP 发消息，
 //     不需要公网地址，也不需要 WebSocket。
 //   - qq：QQ 官方机器人（QQ 开放平台）v2。用 AppID/AppSecret 换 access_token，连官方
 //     WebSocket 网关收事件，回复走 HTTP API。
 //
-// 为什么都做「出站」：OneBot 的回调式接入（HTTP POST / 反向 WS）与微信/QQ 官方的回调式接入
-// 都要求外部平台能访问到本机，而本应用默认只监听回环、绝大多数用户也没有公网地址。出站连接
-// 本机或局域网就能跑。
+// 微信 / QQ 官方走「出站」：它们的回调式接入要求外部平台能访问到本机，而本应用默认只监听回环、
+// 绝大多数用户也没有公网地址。OneBot 反向 WS 的监听放在回环或局域网即可，同样不需要公网。
 //
 // 一条配置对应一个「实例」：同一个平台可以加任意多条（两个 OneBot 实现、两个微信号、
 // 两个 QQ 官方机器人），各自独立开关、独立状态、独立凭据。实例由前端生成 id，
@@ -59,7 +59,7 @@ type Instance struct {
 	// —— OneBot v11 ——
 	// WSURL 是 OneBot 实现的 WebSocket 地址，例如 ws://127.0.0.1:3001。
 	WSURL string `json:"wsUrl,omitempty"`
-	// SelfID 是机器人自己的 QQ 号。用来过滤自己发出的消息（否则会自问自答）。
+	// SelfID 是兼容既有配置的 QQ 号提示；实际值以实现侧 get_login_info 回报为准，界面不提供手动填写。
 	SelfID string `json:"selfId,omitempty"`
 
 	// —— 微信 iLink ——
@@ -73,6 +73,14 @@ type Instance struct {
 	AppID string `json:"appId,omitempty"`
 	// Sandbox 走沙箱域名（调试用）；正式环境留 false。
 	Sandbox bool `json:"sandbox,omitempty"`
+
+	// —— 会话人设（三个平台共用，对应页面「会话人设」） ——
+	// CardID 绑定的人设卡 id；空串表示跟随应用当前的全局人设卡。
+	CardID string `json:"cardId,omitempty"`
+	// WorldSetting 是独立世界观，只对这个外部接口生效。
+	WorldSetting string `json:"worldSetting,omitempty"`
+	// CharacterPrompt 是独立人设补充，只对这个外部接口生效。
+	CharacterPrompt string `json:"characterPrompt,omitempty"`
 }
 
 // Config 是「外部接口」的整份用户配置。它随设置包（elaina_external_bridge）保存。
@@ -101,7 +109,7 @@ const (
 // DefaultWeChatBaseURL 是 iLink 业务 API 的默认基座。扫码确认后若服务端回不同 baseurl，以回的为准。
 const DefaultWeChatBaseURL = "https://ilinkai.weixin.qq.com"
 
-// DefaultOneBotWSURL 是 OneBot 实现的默认地址（go-cqhttp 系最常用的 3001 端口）。
+// DefaultOneBotWSURL 是 OneBot 反向 WebSocket 的默认监听地址。
 const DefaultOneBotWSURL = "ws://127.0.0.1:3001"
 
 // DefaultConfig 返回一份空配置（不预置任何实例）。
@@ -131,6 +139,12 @@ func (i Instance) Normalize() Instance {
 	out.ID = strings.TrimSpace(out.ID)
 	out.Platform = strings.TrimSpace(out.Platform)
 	out.Name = strings.TrimSpace(out.Name)
+	out.CardID = strings.TrimSpace(out.CardID)
+	if len([]rune(out.CardID)) > 120 {
+		out.CardID = string([]rune(out.CardID)[:120])
+	}
+	out.WorldSetting = clipRunes(strings.TrimSpace(out.WorldSetting), 400)
+	out.CharacterPrompt = clipRunes(strings.TrimSpace(out.CharacterPrompt), 400)
 	switch out.Platform {
 	case PlatformOneBotV11:
 		if out.Name == "" {
@@ -232,14 +246,14 @@ func (c Config) RemoveInstance(id string) (Config, bool) {
 	return out, found
 }
 
-// ValidWSURL 判断地址形状是否可用。只允许 ws/wss：OneBot 的正向接入就是 WebSocket，
-// 放行 http 只会让用户以为填了地址就能用。
+// ValidWSURL 判断 OneBot 反向 WebSocket 的监听地址是否可用：本应用监听它，
+// 只接受 ws://（明文；wss 监听未支持）。
 func ValidWSURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" {
 		return false
 	}
-	return u.Scheme == "ws" || u.Scheme == "wss"
+	return u.Scheme == "ws"
 }
 
 // ValidBaseURL 判断微信基座是否可用：必须是 http/https 且带主机名。
@@ -253,7 +267,19 @@ func ValidBaseURL(raw string) bool {
 
 // ModelFunc 是「把一段对话送进模型，拿回文本」的能力。
 // 由 httpapi 装配时注入，本包不依赖 relay / store，便于单独测试。
-type ModelFunc func(ctx context.Context, systemPrompt string, history []HistoryEntry, userText string) (string, error)
+// prompt 里带外部平台场景与该实例的人设设置；绑定的人设卡内容由 httpapi 从 store 解析。
+type ModelFunc func(ctx context.Context, prompt PromptContext, history []HistoryEntry, userText string) (string, error)
+
+// PromptContext 是一次外部回复需要的角色与场景上下文。
+type PromptContext struct {
+	// Scene 是平台场景说明（平台名、群聊/私聊、附加人设说明）。
+	Scene string
+	// CardID 绑定的人设卡 id；空串表示跟随应用当前人设卡。
+	CardID string
+	// WorldSetting / CharacterPrompt 是该实例的独立世界观与人设补充。
+	WorldSetting    string
+	CharacterPrompt string
+}
 
 // Status 是给设置页看的单条实例状态快照。
 type Status struct {
@@ -263,6 +289,8 @@ type Status struct {
 	Detail string `json:"detail"`
 	// SelfID 是当前连上的机器人标识（OneBot 的 QQ 号 / iLink 的 bot_id / QQ 的 AppID）。
 	SelfID string `json:"selfId"`
+	// Nickname 是机器人昵称（OneBot 的 get_login_info 回报；其它平台为空）。
+	Nickname string `json:"nickname"`
 	// Since 是状态开始时间（Unix 毫秒），用于显示「已连接 3 分钟」。
 	Since int64 `json:"since"`
 	// LastError 是最近一次失败原因；成功后清空。

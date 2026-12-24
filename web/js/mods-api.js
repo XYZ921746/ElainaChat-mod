@@ -1,3 +1,4 @@
+// @ts-check
 /* 插件系统对外接口 window.ElainaMods：注册 / 查找 / 列表 / 开关 / 插槽 / 事件 / 设置窗；状态由调用方注入。 */
 (function () {
     'use strict';
@@ -199,7 +200,7 @@
 
         /** 宿主插槽的名字清单（诊断与 mod 自查用） */
         slotNames: () => [...slotImpls.keys()],
-        /** 某插件登记的 Agent 工具名清单（设置卡片据此画「工具免确认」开关） */
+        /** 某插件登记的 Agent 工具名清单（诊断用；插件卡片不展示，工具用途由插件 README 说明） */
         agentToolsOf: deps.agentToolsOf || (() => []),
         _disposeContributions: disposeContributions,
         _registry: getRegistry(),

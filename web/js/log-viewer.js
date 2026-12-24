@@ -33,13 +33,17 @@
         return TAG_COLORS[h % TAG_COLORS.length];
     }
 
-    // "排除用户对话"的判据刻意窄（只认这几种正文）：这些行含真实聊天内容，排障时是噪音、分享日志时是隐私面；不用"含中文就排除"这类宽判据，那会把要看的中文报错一起藏掉。
-    const CHAT_LINE_RE = /^(提问|回复|提问来自自动功能)/;
+    // 「排除用户对话」隐藏的是一次对话中途的过程日志：以 INFO 的「提问」为开始点，「回复」为结束点，两行本身保留当边界。不按行隐藏对话内容 —— 对话起止是读日志的锚点，排障时要靠它定位过程。
+    const CONV_START_RE = /^(提问|提问来自自动功能)/;
+    const CONV_END_RE = /^回复：/;
+    const EXTERNAL_END_RE = /^已回复 /;
 
     let timer = null;
     let lastTs = 0;          // 增量拉取：只取比这更新的
     let lastSeq = -1;        // 增量游标：同一毫秒内靠写入序号区分（见 log-buffer.mjs 的 query）
     let knownTags = new Set();
+    // 「排除用户对话」的区间状态：读到提问 → 进入区间，读到回复 → 退出；增量刷新要接着上次的状态
+    let convFilter = { inConv: false };
     let bound = false;
     // 请求序号：连点药丸会并发发出多个请求，返回顺序不保证与发出顺序一致，只渲染最后一次发起的那个。
     let reqSeq = 0;
@@ -76,14 +80,37 @@
         return isPrefix ? order[min] : '';
     }
 
-    function passesLocalFilter(e) {
+    function levelAllowed(e, sel) {
+        return sel.includes(e.level);
+    }
+
+    function isConvStart(e) {
+        return e.tag === 'Chat' && CONV_START_RE.test(String(e.message || '').trim());
+    }
+
+    function isConvEnd(e) {
+        const msg = String(e.message || '').trim();
+        if (e.tag === 'Chat') return CONV_END_RE.test(msg);
+        return e.tag === 'External' && EXTERNAL_END_RE.test(msg);
+    }
+
+    // 按时间顺序处理（旧→新），state.inConv 跨增量刷新延续；全量拉取时由调用方重置。
+    function filterEntries(entries, state) {
         const sel = selectedLevels();
-        if (!sel.length) return false;
-        if (!sel.includes(e.level)) return false;
-        if (el('logHideChat')?.checked && e.tag === 'Chat' && CHAT_LINE_RE.test(String(e.message || '').trim())) {
-            return false;
+        const hideChat = el('logHideChat')?.checked;
+        const visible = [];
+        let hidden = 0;
+        for (const e of entries) {
+            let keep = levelAllowed(e, sel);
+            if (hideChat) {
+                if (isConvStart(e)) state.inConv = true;
+                else if (isConvEnd(e)) state.inConv = false;
+                else if (state.inConv) keep = false;
+            }
+            if (keep) visible.push(e);
+            else hidden++;
         }
-        return true;
+        return { visible, hidden };
     }
 
     // 字段顺序与级别写法都与 bat 面板 / 日志文件对齐（[时刻] [模块] [级别] [来源] 正文）：顺序不同，同一行日志在两个窗口里看起来像两件事。
@@ -110,8 +137,8 @@
         const res = await fetch('/api/logs/tail?' + params.toString(), { cache: 'no-store' });
         const json = await res.json().catch(() => null);
         if (!res.ok || !json || !json.ok) { say('导出失败：日志服务不可用'); return null; }
-        const entries = (json.entries || []).slice().reverse()
-            .filter(passesLocalFilter);
+        const filtered = filterEntries((json.entries || []).slice().reverse(), { inConv: false });
+        const entries = filtered.visible;
         if (!entries.length) { say('当前过滤下没有日志可导出'); return null; }
         return { entries, lv, tag, search };
     }
@@ -131,7 +158,7 @@
             lv && lv !== 'DEBUG' ? '级别≥' + lv : '',
             tag ? '模块=' + tag : '',
             search ? '关键词=' + search : '',
-            el('logHideChat')?.checked ? '已排除对话' : '',
+            el('logHideChat')?.checked ? '已隐藏对话过程' : '',
         ].filter(Boolean).join('，') || '无';
         const head = [
             'ElainaChat 运行日志导出',
@@ -320,8 +347,10 @@
 
             // 顺序与 bat 面板一致（旧在上、新在下）：服务端返回新→旧，这里翻过来；两个窗口顺序相反就无法逐行对照。
             const ordered = entries.slice().reverse();
-            // 前端这一侧再筛一遍（级别多选 / 排除对话）—— 服务端已按 level/tag/search 筛过，这里只处理它表达不了的两件事。
-            const visible = ordered.filter(passesLocalFilter);
+            // 前端这一侧再筛一遍（级别多选 / 对话区间）—— 服务端已按 level/tag/search 筛过，这里只处理它表达不了的两件事。
+            if (full) convFilter = { inConv: false };
+            const filtered = filterEntries(ordered, convFilter);
+            const visible = filtered.visible;
 
             if (full) {
                 box.innerHTML = visible.map(renderEntry).join('')
@@ -341,7 +370,7 @@
                 lastSeq = Number(entries[0].seq ?? -1);
             }
 
-            const hiddenByLocal = ordered.length - visible.length;
+            const hiddenByLocal = filtered.hidden;
             setMeta([
                 `内存缓冲 <b>${json.total}</b> 条`
                     + (json.dropped ? `（已滚动丢弃 ${json.dropped} 条旧记录）` : ''),

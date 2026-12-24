@@ -143,7 +143,7 @@
     }
 
     /** 第三方里的「已审核」：同样只认显式声明（reviewed === true）。审核状态与投稿方式一一对应——
-     * 源码 PR 进本仓库 = 合并即审核通过（代码在仓库里可见可审）；只给 release 下载地址 = 未审核。
+     * 源码 PR 进本仓库 = 合并即审核通过（代码在仓库里可见可审）；release 下载地址或 topic 自动收录 = 未审核。
      * 客户端按声明展示，不自行推断。 */
     function isReviewedThirdParty(p) {
         return isThirdParty(p) && p.reviewed === true;

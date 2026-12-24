@@ -242,6 +242,32 @@ function agentComputerUnavailableSkillText() {
         + '**绝不**承诺"能读写这台电脑上的任意路径"。';
 }
 
+/** 注入系统提示词的「电脑窗口操作」能力说明：不告诉模型窗口对象的存在它就永远不会调。手机上（APK）不注入；off 档由 agentDisabledSkillText 统一说明。 */
+function agentPcUiSkillText() {
+    if (IS_NATIVE_APP) return '';
+    if (agentAccessDisabled()) return '';
+    if (state.settings.agentScreenEnabled !== true) {
+        return '# Agent 能力：电脑屏幕操作（当前未启用）\n'
+            + '这台电脑支持屏幕操作（窗口对象 / 控件树 / 截图 / 点击 / 输入），但用户还没有在「设置 → 能力 → 电脑屏幕操作」里打开「允许依蕾娜操作电脑」。\n'
+            + '因此你现在**不能**操作电脑屏幕，也**不要**尝试调用 pc_ui_action 或输出 [操作:电脑…] 标签。\n'
+            + '如果用户希望你操作屏幕，请如实说明还没有启用，并引导他去「设置 → 能力 → 电脑屏幕操作」打开开关。';
+    }
+    return '# Agent 能力：电脑屏幕操作（Windows，窗口对象式）\n'
+        + '通过 **pc_ui_action** 工具（action 枚举 + 参数）操作这台 Windows 电脑上的**应用窗口**：\n'
+        + '· status —— 屏幕尺寸与前台窗口\n'
+        + '· windows —— 列出可见窗口，每个带窗口 id（w:<hex>）；调它会刷新窗口列表\n'
+        + '· select（window: id）—— 选中窗口（后续动作默认作用在它上面）；首次操作某应用会弹确认并可记住\n'
+        + '· tree —— 读选中窗口的**控件树**（UI Automation）：元素带 #编号、名字与中心坐标\n'
+        + '· screenshot —— 截选中窗口的画面（附在下一条消息里）\n'
+        + '· click（x,y 或 element:"#3"；button: left/right/double/middle）、drag（x,y→to_x,to_y）、scroll（x,y,direction,amount）、'
+        + 'type（text）、key（key，如 Enter / Ctrl+C）—— 输入类动作\n'
+        + '· activate —— 把窗口带到前台；open（target）—— 启动应用；wait（ms）—— 等待\n'
+        + '**先看再点**：windows → select → tree / screenshot → 动作 → 再看 tree / screenshot 确认结果；'
+        + '不要凭猜测点坐标。元素引用（#3）只对最近一次 tree 有效，界面变了要重读。\n'
+        + '输入默认走**窗口消息投递**（不改前台）；需要系统键鼠队列时传 use_system_input: true（目标窗口须在前台）。\n'
+        + '动作的 OK 只表示已派发，不证明生效 —— 一律以 tree / screenshot 的回灌为准，**绝不编造**"我已经点了/已经成功了"。';
+}
+
 /** 注入系统提示词的「电脑命令」能力说明：不告诉模型标签存在它就永远不会输出。三档模型下一律注入（三档都能执行命令，区别只在要不要问），提示词按档位改写「要不要确认」那一句，否则模型会编造「命令已执行」。 */
 function agentCommandSkillText() {
     // APK 的 /api/agent/* 不在转发清单（Go 服务里有路由，但 PC 命令在手机上无意义），注入了也执行不了。必须用 IS_NATIVE_APP 而不是看协议 —— Capacitor 的 androidScheme 是 https，按协议判断会把 APK 当成网页版。
@@ -571,7 +597,6 @@ function closeBackendPanel() {
 // 入口在「设置 → 手机操作」里（不在侧边栏 —— 手机上侧边栏收起后那里进不去）
 document.getElementById('settingBackendChooseBtn')?.addEventListener('click', openBackendPanel);
 document.getElementById('settingBackendRefreshBtn')?.addEventListener('click', () => { void refreshBackendStatus(); });
-// 浏览器那一块的「重新检测」：只在设置页打开时才会被点到，直接刷一次状态；函数定义在 auth.js（与浏览器状态那块 UI 同一文件），这里只挂按钮。
 // 联网搜索：开关切换要立刻反映到下面那块控件上（不等保存）
 document.getElementById('settingTavilyEnabled')?.addEventListener('change', (ev) => {
     const on = Boolean(ev.target && ev.target.checked);
@@ -595,9 +620,6 @@ document.getElementById('settingSearchCustomAuth')?.addEventListener('change', (
 });
 document.getElementById('testTavilyBtn')?.addEventListener('click', () => {
     if (typeof testTavilyConnection === 'function') void testTavilyConnection();
-});
-document.getElementById('settingBrowserRefreshBtn')?.addEventListener('click', () => {
-    if (typeof refreshBrowserStatus === 'function') void refreshBrowserStatus();
 });
 document.getElementById('backendRefresh')?.addEventListener('click', () => { void refreshBackendStatus(); });
 // 「检测副屏」：真建一次副屏，把这台设备能不能后台运行的原话告诉用户。

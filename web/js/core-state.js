@@ -1,7 +1,9 @@
 // 全局 state 与 DOM elements。依赖 core-config 的 DEFAULT_SETTINGS / DEFAULT_CHARACTER_CARD，
 // 必须在 core.js 之前加载；elements 在脚本执行时取 DOM 引用（页面脚本位于 body 末尾）。
+// @ts-check
 'use strict';
 
+/** @type {ElainaState} */
 const state = {
     voiceState: 'idle',
     settings: { ...DEFAULT_SETTINGS },
@@ -111,7 +113,6 @@ const elements = {
     memoryTierSettingsBtn: document.getElementById('memoryTierSettingsBtn'),
     memoryViewTiers: document.getElementById('memoryViewTiers'),
     memoryViewDiary: document.getElementById('memoryViewDiary'),
-    memoryViewBili: document.getElementById('memoryViewBili'),
     exitMemoryBtn: document.getElementById('exitMemoryBtn'),
     achievementsPage: document.getElementById('achievementsPage'),
     achCount: document.getElementById('achCount'),

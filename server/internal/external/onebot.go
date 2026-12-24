@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,8 +16,7 @@ import (
 )
 
 // 重连退避：首次 3 秒，之后翻倍到 30 秒封顶。
-// OneBot 实现没起来时用户最常见的情况是「刚打开设置就填了地址」，
-// 这时一直用 3 秒重试会刷满日志；翻倍退避既快又不会失控。
+// 监听失败（端口被占或地址暂不可用）时用退避重试，不把日志刷满。
 const (
 	reconnectBase = 3 * time.Second
 	reconnectMax  = 30 * time.Second
@@ -25,21 +26,23 @@ const (
 	echoPrefix = "elaina-"
 )
 
-// OneBotEngine 是一条 OneBot 连接的生命周期持有者。
-// 同一个实例只跑一条连接；Start 重复调用是幂等的，Stop 之后可以再 Start（配置改了就重启）。
+// OneBotEngine 是一条 OneBot v11 反向 WebSocket 连接的持有者：
+// 本应用监听配置地址，OneBot 实现（NapCat / LLOneBot / go-cqhttp 等）作为 WS 客户端连入，
+// 事件与动作都走这条连接。同一个实例只监听一个地址；Stop 之后可以再 Start（配置改了就重启）。
 type OneBotEngine struct {
 	log     Logger
 	model   ModelFunc
 	history *historyStore
 	status  statusBox
-	// table 读访问令牌：OneBot 的鉴权在握手头里，令牌按实例存。
+	// table 读访问令牌：OneBot 实现连入时在握手请求里带，按实例存。
 	table secretTable
 
-	mu      sync.Mutex
-	cfg     Instance
-	conn    *wsx.Conn
-	cancel  context.CancelFunc
-	running bool
+	mu       sync.Mutex
+	cfg      Instance
+	conn     *wsx.Conn
+	listener *wsx.Server
+	cancel   context.CancelFunc
+	running  bool
 	// pending 是动作请求的等待表：echo → chan 回包。
 	pendingMu sync.Mutex
 	pending   map[string]chan oneBotActionResp
@@ -61,15 +64,12 @@ func newOneBotEngine(log Logger, model ModelFunc, history *historyStore, secrets
 // Status 返回当前状态快照。
 func (e *OneBotEngine) Status() Status { return e.status.get() }
 
-// Start 按给定配置启动连接。已在运行时先停旧的（配置可能变了）。
+// Start 按给定配置开始监听。已在运行时先停旧的（配置可能变了）。
 // shared 是跨平台的共用设置（触发方式、人设、历史条数）。
 func (e *OneBotEngine) Start(cfg Instance, shared Config) {
-	e.mu.Lock()
-	oldCancel := e.cancel
-	e.mu.Unlock()
-	if oldCancel != nil {
-		oldCancel()
-	}
+	// 重启必须走 Stop：只取消 ctx 不关闭 listener 与 conn 时旧监听不会退出，
+	// waitStopped 永远等不到 running=false，旧连接还会继续收事件。
+	e.Stop()
 	// 等旧连接退出：否则新旧两条会同时收事件，同一条消息被回两次。
 	e.waitStopped(3 * time.Second)
 
@@ -90,7 +90,7 @@ func (e *OneBotEngine) Start(cfg Instance, shared Config) {
 		e.mu.Unlock()
 		e.status.set(func(s *Status) {
 			s.State = StateError
-			s.Detail = "地址无效：需要 ws:// 或 wss:// 开头"
+			s.Detail = "监听地址无效：需要以 ws:// 开头"
 			s.LastError = s.Detail
 			s.Since = nowMillis()
 		})
@@ -104,7 +104,7 @@ func (e *OneBotEngine) Start(cfg Instance, shared Config) {
 	go e.run(ctx, cfg, shared)
 }
 
-// Stop 停止连接。可重复调用。
+// Stop 停止监听并断开当前连接。可重复调用。
 func (e *OneBotEngine) Stop() {
 	e.mu.Lock()
 	cancel := e.cancel
@@ -112,12 +112,17 @@ func (e *OneBotEngine) Stop() {
 	e.running = false
 	conn := e.conn
 	e.conn = nil
+	srv := e.listener
+	e.listener = nil
 	e.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	if conn != nil {
 		_ = conn.Close()
+	}
+	if srv != nil {
+		_ = srv.Close()
 	}
 	e.status.set(func(s *Status) {
 		s.State = StateStopped
@@ -139,23 +144,54 @@ func (e *OneBotEngine) waitStopped(timeout time.Duration) {
 	}
 }
 
-// authHeaders 取实现侧要求的访问令牌。
-//
-// OneBot 正向 WS 的鉴权在握手头里（Authorization: Bearer <token>，go-cqhttp 系的口径）；
-// 令牌为空时不带这个头 —— 没设令牌的实现收到空的 Bearer 会直接拒绝。
-func (e *OneBotEngine) authHeaders(cfg Instance) map[string]string {
-	if e.table.store == nil {
-		return nil
-	}
-	token := strings.TrimSpace(e.table.get(cfg.ID))
+// oneBotAuthorized 校验 OneBot 实现连入时带的访问令牌：
+// Authorization: Bearer <token>（OneBot v11 通用）或 ?access_token=<token>。
+// 令牌为空表示不校验（实现侧没设令牌）。
+func oneBotAuthorized(token string, hs *wsx.Handshake) bool {
 	if token == "" {
-		return nil
+		return true
 	}
-	return map[string]string{"Authorization": "Bearer " + token}
+	auth := strings.TrimSpace(hs.Header.Get("Authorization"))
+	if strings.EqualFold(auth, "Bearer "+token) {
+		return true
+	}
+	return hs.Query.Get("access_token") == token
 }
 
-// run 是连接主循环：连上 → 读事件 → 断了就退避重连，直到 ctx 取消。
+// oneBotListenAddr 把配置里的监听地址转成 net.Listen 需要的 host:port。
+// 缺端口时按默认端口 3001 补，方便只填 ws://127.0.0.1。
+func oneBotListenAddr(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", errors.New("地址无效：需要 ws:// 开头")
+	}
+	if u.Scheme != "ws" {
+		return "", errors.New("只支持 ws:// 监听地址")
+	}
+	host := u.Hostname()
+	if host == "" {
+		return "", errors.New("缺少监听主机名")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "3001"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+// run 是反向 WebSocket 服务端主循环：监听地址 → 接受 OneBot 实现连入 → 收事件 / 执行动作。
 func (e *OneBotEngine) run(ctx context.Context, cfg Instance, shared Config) {
+	addr, err := oneBotListenAddr(cfg.WSURL)
+	if err != nil {
+		e.status.set(func(s *Status) {
+			s.State = StateError
+			s.Detail = "监听地址无效：" + err.Error()
+			s.LastError = s.Detail
+			s.Since = nowMillis()
+		})
+		e.log.warn("OneBot 监听地址无效：%v", err)
+		return
+	}
 	backoff := reconnectBase
 	reconnects := int64(0)
 	for {
@@ -164,30 +200,89 @@ func (e *OneBotEngine) run(ctx context.Context, cfg Instance, shared Config) {
 		}
 		e.status.set(func(s *Status) {
 			s.State = StateConnecting
-			s.Detail = "正在连接 " + cfg.WSURL
+			s.Detail = "正在监听 " + addr
 			s.Since = nowMillis()
 		})
-		conn, err := wsx.DialWithHeaders(cfg.WSURL, 10*time.Second, e.authHeaders(cfg))
+		srv, err := wsx.Listen(addr)
 		if err != nil {
 			e.status.set(func(s *Status) {
 				s.State = StateError
-				s.Detail = "连接失败：" + err.Error()
+				s.Detail = "监听 " + addr + " 失败：" + err.Error()
 				s.LastError = err.Error()
 				s.Since = nowMillis()
 			})
-			e.log.warn("连接 %s 失败：%v（%s 后重试）", cfg.WSURL, err, backoff)
+			e.log.warn("OneBot 监听 %s 失败：%v（%s 后重试）", addr, err, backoff)
 			if !sleepCtx(ctx, backoff) {
 				return
 			}
 			backoff = nextBackoff(backoff)
-			reconnects++
 			continue
+		}
+		e.mu.Lock()
+		e.listener = srv
+		e.mu.Unlock()
+		backoff = reconnectBase
+		e.status.set(func(s *Status) {
+			s.State = StateConnecting
+			s.Detail = "等待 OneBot 连接：ws://" + srv.Addr().String()
+			s.Since = nowMillis()
+			s.LastError = ""
+		})
+		e.log.info("OneBot 反向 WS 监听：ws://%s", srv.Addr().String())
+
+		e.acceptLoop(ctx, srv, cfg, shared, reconnects)
+
+		e.mu.Lock()
+		if e.listener == srv {
+			e.listener = nil
+		}
+		e.mu.Unlock()
+		if ctx.Err() != nil {
+			return
+		}
+		reconnects++
+		e.status.set(func(s *Status) {
+			s.State = StateError
+			s.Detail = fmt.Sprintf("监听中断，%s 后重试", backoff)
+			s.Since = nowMillis()
+			s.Reconnects = reconnects
+		})
+		e.log.warn("OneBot 监听中断，%s 后重试", backoff)
+		if !sleepCtx(ctx, backoff) {
+			return
+		}
+		backoff = nextBackoff(backoff)
+	}
+}
+
+// acceptLoop 接受 OneBot 实现的连接：同一时刻只保留最新一条，新连入的会关掉旧连接
+// （实现侧重连时旧连接可能还没断干净）。连接断开后继续等待下一次连入。
+func (e *OneBotEngine) acceptLoop(ctx context.Context, srv *wsx.Server, cfg Instance, shared Config, reconnects int64) {
+	token := strings.TrimSpace(e.table.get(cfg.ID))
+	for {
+		conn, err := srv.Accept(func(hs *wsx.Handshake) error {
+			if oneBotAuthorized(token, hs) {
+				return nil
+			}
+			e.log.warn("OneBot 连接被拒绝：访问令牌不匹配（来自 %s）", hs.Remote)
+			return errors.New("访问令牌不匹配")
+		})
+		if err != nil {
+			return
+		}
+		if ctx.Err() != nil {
+			_ = conn.Close()
+			return
 		}
 
 		e.mu.Lock()
+		old := e.conn
 		e.conn = conn
 		e.mu.Unlock()
-		backoff = reconnectBase
+		if old != nil {
+			_ = old.Close()
+		}
+
 		e.status.set(func(s *Status) {
 			s.State = StateConnected
 			s.Detail = "已连接"
@@ -195,14 +290,15 @@ func (e *OneBotEngine) run(ctx context.Context, cfg Instance, shared Config) {
 			s.LastError = ""
 			s.Reconnects = reconnects
 		})
-		e.log.info("已连接 %s", cfg.WSURL)
+		e.log.info("OneBot 已连接：%s", conn.RemoteAddr())
 
+		connCtx, connCancel := context.WithCancel(ctx)
 		// 连上就问一次登录信息：界面上显示「当前是哪个 QQ」比只显示「已连接」有用得多。
-		go e.probeLoginInfo(ctx)
-
+		go e.probeLoginInfo(connCtx)
 		conn.ReadLoop(func(raw []byte) {
-			e.handleFrame(ctx, cfg, shared, raw)
+			e.handleFrame(connCtx, cfg, shared, raw)
 		})
+		connCancel()
 
 		e.mu.Lock()
 		if e.conn == conn {
@@ -216,16 +312,12 @@ func (e *OneBotEngine) run(ctx context.Context, cfg Instance, shared Config) {
 		}
 		reconnects++
 		e.status.set(func(s *Status) {
-			s.State = StateError
-			s.Detail = fmt.Sprintf("连接断开，%s 后重连", backoff)
+			s.State = StateConnecting
+			s.Detail = "连接已断开，等待 OneBot 重新连接"
 			s.Since = nowMillis()
 			s.Reconnects = reconnects
 		})
-		e.log.warn("连接断开，%s 后重连", backoff)
-		if !sleepCtx(ctx, backoff) {
-			return
-		}
-		backoff = nextBackoff(backoff)
+		e.log.warn("OneBot 连接断开，等待重新连接")
 	}
 }
 
@@ -369,9 +461,7 @@ func (e *OneBotEngine) probeLoginInfo(ctx context.Context) {
 	}
 	e.status.set(func(s *Status) {
 		s.SelfID = strconv.FormatInt(info.UserID, 10)
-		if info.Nickname != "" {
-			s.Detail = "已连接：" + info.Nickname
-		}
+		s.Nickname = strings.TrimSpace(info.Nickname)
 	})
 }
 
@@ -420,12 +510,12 @@ func (e *OneBotEngine) handleMessage(ctx context.Context, cfg Instance, shared C
 	if senderName == "" {
 		senderName = ev.Sender.Nickname
 	}
-	systemPrompt := buildSystemPrompt(shared, "QQ", isGroup, senderName)
+	prompt := buildPromptContext(shared, cfg, "QQ", isGroup, senderName)
 	history := e.history.snapshot(convKey)
 
 	replyCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	reply, err := e.model(replyCtx, systemPrompt, history, text)
+	reply, err := e.model(replyCtx, prompt, history, text)
 	if err != nil {
 		e.log.warn("生成回复失败（%s）：%v", convKey, err)
 		return
@@ -495,6 +585,24 @@ func buildSystemPrompt(shared Config, platform string, isGroup bool, senderName 
 		b.WriteString("\n\n" + shared.SystemPrompt)
 	}
 	return b.String()
+}
+
+// buildPromptContext 把共用场景与实例的人设设置装成一次模型调用的上下文。
+func buildPromptContext(shared Config, inst Instance, platform string, isGroup bool, senderName string) PromptContext {
+	return PromptContext{
+		Scene:           buildSystemPrompt(shared, platform, isGroup, senderName),
+		CardID:          inst.CardID,
+		WorldSetting:    inst.WorldSetting,
+		CharacterPrompt: inst.CharacterPrompt,
+	}
+}
+
+func clipRunes(text string, max int) string {
+	runes := []rune(text)
+	if len(runes) <= max {
+		return text
+	}
+	return string(runes[:max])
 }
 
 func clip(text string, max int) string {

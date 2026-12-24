@@ -531,42 +531,6 @@ document.getElementById('ccPresetDelete')?.addEventListener('click', () => { voi
     elements.memoryTierSettingsBtn.addEventListener('click', openMemoryTierSettings);
     elements.memoryViewTiers.addEventListener('click', () => setMemoryView('tiers'));
     elements.memoryViewDiary.addEventListener('click', () => setMemoryView('diary'));
-    elements.memoryViewBili?.addEventListener('click', () => setMemoryView('bili'));
-    document.getElementById('openBiliMemoryBtn')?.addEventListener('click', () => {
-        if (typeof closeSettingsPanel === 'function') closeSettingsPanel();
-        if (typeof enterMemoryPage === 'function') enterMemoryPage();
-        setMemoryView('bili');
-    });
-    document.getElementById('settingAgentBrowserEnabled')?.addEventListener('change', () => {
-        window.setTimeout(() => {
-            if (window.ElainaBiliAuto) window.ElainaBiliAuto.schedule(5000);
-        }, 120);
-    });
-    document.getElementById('settingBiliAutoEnabled')?.addEventListener('change', (e) => {
-        window.ElainaBiliAuto?.save({ enabled: e.target.checked === true });
-        window.ElainaBiliAuto?.schedule(5000);
-    });
-    document.getElementById('settingBiliAutoEvery')?.addEventListener('change', (e) => {
-        window.ElainaBiliAuto?.save({ interval: Number(e.target.value) || 6 });
-        window.ElainaBiliAuto?.schedule(5000);
-    });
-    document.getElementById('settingBiliAutoTopics')?.addEventListener('change', (e) => {
-        window.ElainaBiliAuto?.save({ topics: String(e.target.value || '') });
-        window.ElainaBiliAuto?.schedule(5000);
-    });
-    document.getElementById('biliAutoNowBtn')?.addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
-        const old = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = '正在学…';
-        try {
-            const result = await window.ElainaBiliAuto?.runNow();
-            btn.textContent = result && result.ok ? '已学完' : '再试一次';
-        } catch (err) {
-            btn.textContent = '再试一次';
-        }
-        window.setTimeout(() => { btn.disabled = false; btn.textContent = old; }, 1600);
-    });
 
     elements.exitNotesBtn.addEventListener('click', () => {
         if (state.notesMode) exitNotesMode();

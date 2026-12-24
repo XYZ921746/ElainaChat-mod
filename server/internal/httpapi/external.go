@@ -30,17 +30,18 @@ func (s *Server) initExternal() {
 		return
 	}
 	cfg := s.loadExternalConfig()
+	// 即使当前没有启用实例也要 Apply：Manager 需要为关闭的实例保留引擎，
+	// 否则重启后用户对一条未启用实例点「扫码登录」会得到“这条接口不存在”。
+	s.external.Apply(cfg)
 	enabled := 0
 	for _, inst := range cfg.Instances {
 		if inst.Enabled {
 			enabled++
 		}
 	}
-	if enabled == 0 {
-		return
+	if enabled > 0 {
+		s.log.Infof("External", "按已保存的配置启动外部接口：%d 条启用", enabled)
 	}
-	s.external.Apply(cfg)
-	s.log.Infof("External", "按已保存的配置启动外部接口：%d 条启用", enabled)
 }
 
 // loadExternalConfig 从设置包读配置；读不到时回默认值。
@@ -112,7 +113,14 @@ func (s *Server) saveExternalConfig(cfg external.Config) error {
 // 登录发生在引擎内部（拿到 token / AppID 后立即连），页面此刻可能已经关了，
 // 所以不能指望页面再提交一次配置 —— 这里直接按键合并写回。
 func (s *Server) persistExternalInstance(inst external.Instance) {
-	cfg := s.loadExternalConfig().UpsertInstance(inst).Normalize()
+	cfg := s.loadExternalConfig()
+	// 扫码轮询还在跑时实例可能已经被删掉：此时写回会把已删除的实例重新加回配置，
+	// 而它的引擎已经不在 Manager 里，变成一条谁也管不到的“幽灵实例”。
+	if _, ok := cfg.FindInstance(inst.ID); !ok {
+		s.log.Warnf("External", "忽略已删除实例的扫码登录写回：%s", inst.ID)
+		return
+	}
+	cfg = cfg.UpsertInstance(inst).Normalize()
 	if err := s.saveExternalConfig(cfg); err != nil {
 		s.log.Warnf("External", "扫码登录后保存配置失败（本次会话仍可用）：%v", err)
 	}
@@ -151,14 +159,14 @@ func (e externalSecretStore) Clear(ref string) error {
 // 复用页面同一份配置（defaultChatModel + chatProviders + 密钥表），
 // 不另设一套模型设置：用户在设置里换默认模型，外部接口自然跟着换。
 func (s *Server) buildExternalModelFunc() external.ModelFunc {
-	return func(ctx context.Context, systemPrompt string, history []external.HistoryEntry, userText string) (string, error) {
+	return func(ctx context.Context, prompt external.PromptContext, history []external.HistoryEntry, userText string) (string, error) {
 		provider, model, ok := s.defaultChatProvider()
 		if !ok {
 			return "", errNoChatModel
 		}
 		messages := make([]map[string]any, 0, len(history)+2)
-		if systemPrompt != "" {
-			messages = append(messages, map[string]any{"role": "system", "content": systemPrompt})
+		if sys := s.buildExternalSystemPrompt(prompt); sys != "" {
+			messages = append(messages, map[string]any{"role": "system", "content": sys})
 		}
 		for _, item := range history {
 			role := "user"
@@ -177,6 +185,101 @@ func (s *Server) buildExternalModelFunc() external.ModelFunc {
 			Messages:  messages,
 		})
 	}
+}
+
+// externalCard 是外部接口人设解析用到的人设卡字段。
+type externalCard struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Title           string `json:"title"`
+	WorldSetting    string `json:"worldSetting"`
+	CharacterPrompt string `json:"characterPrompt"`
+}
+
+// resolveExternalCard 从 store 的人设卡数据里取出生效的那张：
+// 指定 id 且存在就用它；空 id 或指定 id 已删（同页面 effectiveCardForConversation 的口径）回落到全局当前卡。
+func (s *Server) resolveExternalCard(cardID string) (externalCard, bool) {
+	values, err := s.store.Load()
+	if err != nil {
+		return externalCard{}, false
+	}
+	var cards []externalCard
+	if raw := strings.TrimSpace(values[store.CharacterListKey]); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &cards)
+	}
+	if len(cards) == 0 {
+		if raw := strings.TrimSpace(values[store.CharacterActiveKey]); raw != "" {
+			var legacy externalCard
+			if json.Unmarshal([]byte(raw), &legacy) == nil && strings.TrimSpace(legacy.Name) != "" {
+				cards = []externalCard{legacy}
+			}
+		}
+	}
+	if len(cards) == 0 {
+		return externalCard{}, false
+	}
+	if want := strings.TrimSpace(cardID); want != "" {
+		for _, card := range cards {
+			if strings.TrimSpace(card.ID) == want {
+				return card, true
+			}
+		}
+	}
+	current := strings.TrimSpace(values[store.CharacterCurrentKey])
+	for _, card := range cards {
+		if strings.TrimSpace(card.ID) == current {
+			return card, true
+		}
+	}
+	return cards[0], true
+}
+
+// buildExternalSystemPrompt 拼外部接口的一条 system 消息：人设卡（或回落的全局卡）+ 实例独立世界观/人设补充 + 平台场景说明。
+func (s *Server) buildExternalSystemPrompt(p external.PromptContext) string {
+	parts := make([]string, 0, 4)
+	if card, ok := s.resolveExternalCard(p.CardID); ok {
+		name := strings.TrimSpace(card.Name)
+		title := strings.TrimSpace(card.Title)
+		character := strings.TrimSpace(card.CharacterPrompt)
+		world := strings.TrimSpace(card.WorldSetting)
+		if name != "" || title != "" || character != "" {
+			var b strings.Builder
+			b.WriteString("# 角色卡\n")
+			if name != "" {
+				b.WriteString("角色名：" + name + "\n")
+			}
+			if title != "" {
+				b.WriteString("称号：" + title + "\n")
+			}
+			if character != "" {
+				b.WriteString(character)
+			}
+			if name != "" {
+				b.WriteString("\n\n你就是「" + name + "」本人：按这个角色的身份、性格与口吻说话，始终以角色本人回应。")
+			}
+			parts = append(parts, strings.TrimSpace(b.String()))
+		}
+		if world != "" {
+			parts = append(parts, "# 世界观设定\n"+world)
+		}
+	}
+	customWorld := strings.TrimSpace(p.WorldSetting)
+	customCharacter := strings.TrimSpace(p.CharacterPrompt)
+	if customWorld != "" || customCharacter != "" {
+		var b strings.Builder
+		b.WriteString("# 当前接口专属设定（仅这个外部接口有效）\n")
+		if customWorld != "" {
+			b.WriteString("【独立世界观】\n" + customWorld + "\n")
+		}
+		if customCharacter != "" {
+			b.WriteString("【独立人设补充】\n" + customCharacter)
+		}
+		parts = append(parts, strings.TrimSpace(b.String()))
+	}
+	if scene := strings.TrimSpace(p.Scene); scene != "" {
+		parts = append(parts, scene)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // errNoChatModel 表示还没配默认对话模型：外部接口能连上，但回不了话。
@@ -310,7 +413,7 @@ func (s *Server) handleExternalConfig(w http.ResponseWriter, r *http.Request) {
 			if !external.ValidWSURL(inst.WSURL) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{
 					"ok": false, "code": "EXTERNAL_BAD_URL",
-					"message": "「" + inst.Name + "」的 WebSocket 地址无效：需要以 ws:// 或 wss:// 开头",
+					"message": "「" + inst.Name + "」的监听地址无效：需要以 ws:// 开头（如 ws://127.0.0.1:3001）",
 				}, nil)
 				return
 			}

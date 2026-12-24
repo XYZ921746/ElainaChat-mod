@@ -379,10 +379,8 @@ html.rd #topbarPull { display: none; }
         filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .18));
     }
 
-    /* 设置 / 市场整页打开时隐藏挂坠：它是「卷起顶栏」的交互件，整页模式下顶栏后面
-       是设置内容，挂坠会浮在表单与方块条上挡住可点控件。 */
-    html.rd body.rd-page-overlay-open #topbarPull { display: none; }
-
+    /* 挂坠是顶栏自己的交互件；设置页在主区里时顶栏仍显示，挂坠要继续可用。
+       市场整页浮层（z-index 100001）会直接盖住顶栏，无需另设隐藏规则。 */
     html.rd #topbarPull:hover { transform: translateX(-50%) rotate(-2deg); }
     html.rd #topbarPull:active { transform: translateX(-50%) rotate(1.5deg) scale(.98); }
     html.rd #topbarPull:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 4px; border-radius: 50%; }

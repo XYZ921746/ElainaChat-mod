@@ -7,6 +7,7 @@
 package plugin
 
 import (
+	"elainachat/server/internal/fsx"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"elainachat/server/internal/fsx"
 )
 
 // installStagingStaleAge 决定「安装中途留下的临时目录」多久算陈旧。
@@ -69,17 +69,17 @@ type StaticDecl struct {
 }
 
 type manifestFile struct {
-	ID             string          `json:"id"`
-	Name           string          `json:"name"`
-	Version        string          `json:"version"`
-	Description    string          `json:"description"`
-	Entry          string          `json:"entry"`
-	Scripts        []string        `json:"scripts"`
-	Styles         []string        `json:"styles"`
-	DefaultEnabled bool            `json:"defaultEnabled"`
-	Hidden         bool            `json:"hidden"`
-	After          []string        `json:"after"`
-	Capabilities   []string        `json:"capabilities"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Version        string   `json:"version"`
+	Description    string   `json:"description"`
+	Entry          string   `json:"entry"`
+	Scripts        []string `json:"scripts"`
+	Styles         []string `json:"styles"`
+	DefaultEnabled bool     `json:"defaultEnabled"`
+	Hidden         bool     `json:"hidden"`
+	After          []string `json:"after"`
+	Capabilities   []string `json:"capabilities"`
 	// skills 是随附技能的相对路径数组（A1 已登记、安装器按它落盘）。
 	// 扫描器原先不解析它，导致 /mods/index.json 与 /api/plugins 都看不到
 	// 「这个插件带技能」—— 卡片上没法说明「卸载插件，技能一起走」。
@@ -211,6 +211,56 @@ func nonEmptyStrings(in []string) []string {
 	return out
 }
 
+// ManifestInfo 是仓库直装前要确认的最小身份字段。
+// 仓库地址来自用户输入，整包下载前必须先确认它确实是一个 ElainaChat 插件，
+// 否则会把任意仓库当成插件装进 mods/。
+type ManifestInfo struct {
+	ID          string
+	Name        string
+	Version     string
+	Description string
+	Entry       string
+}
+
+// ParseManifestInfo 解析并校验仓库根目录的 manifest.json。
+// 只校验安装决策需要的字段（身份、入口、服务端声明）；其余字段留给安装后的加载器。
+func ParseManifestInfo(raw []byte) (ManifestInfo, error) {
+	var mf manifestFile
+	if err := json.Unmarshal(raw, &mf); err != nil {
+		return ManifestInfo{}, errors.New("manifest.json 不是合法 JSON")
+	}
+	id := strings.TrimSpace(mf.ID)
+	if id == "" {
+		return ManifestInfo{}, errors.New("manifest.json 缺少 id")
+	}
+	if !ValidModID(id) {
+		return ManifestInfo{}, fmt.Errorf("manifest.json 的 id 不合法：%s", id)
+	}
+	entry := strings.TrimSpace(mf.Entry)
+	if entry == "" {
+		entry = "index.js"
+	}
+	if !isSafeRelDir(entry) {
+		return ManifestInfo{}, errors.New("manifest.json 的 entry 不能含路径成分或 ..")
+	}
+	if len(mf.Server) > 0 && string(mf.Server) != "null" {
+		if _, err := ReadDeclaration(Module{Server: mf.Server}); err != nil {
+			return ManifestInfo{}, fmt.Errorf("manifest.json 的 server 声明无效：%w", err)
+		}
+	}
+	name := strings.TrimSpace(mf.Name)
+	if name == "" {
+		name = id
+	}
+	return ManifestInfo{
+		ID:          id,
+		Name:        name,
+		Version:     strings.TrimSpace(mf.Version),
+		Description: mf.Description,
+		Entry:       entry,
+	}, nil
+}
+
 // IndexEntry 是 /mods/index.json 里的一条。字段与 server/mods.mjs 的 buildPluginList 一致：
 // 前端按这份清单加载插件，少一个字段就会有一项功能静默失效。
 func (m Module) IndexEntry() map[string]any {
@@ -285,6 +335,7 @@ var capabilityNames = map[string]bool{
 	"fs-write":       true,
 	"exec":           true,
 	"zip":            true,
+	"net-get":        true,
 }
 
 // HasRiskyCapability 报告这个插件在服务端声明了会越过「插件目录」这条边界的命令执行能力。

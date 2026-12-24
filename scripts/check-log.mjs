@@ -686,8 +686,67 @@ async function caseLogViewer(c) {
             '★ 顺序与 bat 面板一致（旧在上、新在下）',
             `首行 ${order.first}ms / 末行 ${order.last}ms（共 ${order.n} 行）`);
 
+        // 对话起止线（提问 / 回复保留）与区间排除：提问 → 回复之间的过程日志（[Relay] 行）开开关后被隐藏。
+        const chatUpstream = createServer((req, res) => {
+            const chunks = [];
+            req.on('data', (ch) => chunks.push(ch));
+            req.on('end', () => {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                res.end(JSON.stringify({ choices: [{ message: { content: 'pong回复' }, finish_reason: 'stop' }] }));
+            });
+        });
+        await new Promise((r) => chatUpstream.listen(0, '127.0.0.1', r));
+        try {
+            const upPort = chatUpstream.address().port;
+            const chatRes = await fetch(BASE + '/api/provider/chat', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    baseUrl: `http://127.0.0.1:${upPort}/v1`,
+                    apiFormat: 'openai-compatible',
+                    model: 'test-model',
+                    messages: [{ role: 'user', content: '会话过滤测试提问' }],
+                    stream: false,
+                }),
+            });
+            c.ok(chatRes.ok, '（前置）对话请求成功，产生 Chat 提问/回复与中间的 Relay 过程行');
+            await page.evaluate(() => { document.getElementById('logRefreshBtn')?.click(); });
+            await page.waitForTimeout(1200);
+            const beforeHide = await page.evaluate(() => {
+                const lines = [...document.getElementById('logPageBox').querySelectorAll('.log-line')]
+                    .map((d) => d.textContent || '');
+                return {
+                    hasAsk: lines.some((l) => l.includes('提问：会话过滤测试提问')),
+                    hasReply: lines.some((l) => l.includes('回复：pong回复')),
+                    hasRelay: lines.some((l) => l.includes('[Relay]')),
+                };
+            });
+            c.ok(beforeHide.hasAsk && beforeHide.hasReply && beforeHide.hasRelay,
+                '★ 查看器默认显示用户提问、AI 回复与中间的 Relay 过程日志', JSON.stringify(beforeHide));
+
+            await page.evaluate(() => { document.getElementById('logHideChat')?.click(); });
+            await page.waitForTimeout(1200);
+            const afterHide = await page.evaluate(() => {
+                const lines = [...document.getElementById('logPageBox').querySelectorAll('.log-line')]
+                    .map((d) => d.textContent || '');
+                return {
+                    hasAsk: lines.some((l) => l.includes('提问：会话过滤测试提问')),
+                    hasReply: lines.some((l) => l.includes('回复：pong回复')),
+                    hasRelay: lines.some((l) => l.includes('[Relay]')),
+                };
+            });
+            c.ok(afterHide.hasAsk && afterHide.hasReply,
+                '★ 开启「排除用户对话」保留提问与回复（作为开始/结束标记）', JSON.stringify(afterHide));
+            c.ok(!afterHide.hasRelay,
+                '★ 开启「排除用户对话」隐藏提问到回复之间的过程日志', JSON.stringify(afterHide));
+            await page.evaluate(() => { document.getElementById('logHideChat')?.click(); });
+            await page.waitForTimeout(800);
+        } finally {
+            await new Promise((r) => chatUpstream.close(r));
+        }
+
         // ③ 级别药丸过滤：关掉 INFO 后应只剩 WARN 及以上（DEBUG 默认已关）
-        const before = st.lineCount;
+        const before = await page.evaluate(() => document.getElementById('logPageBox').querySelectorAll('.log-line').length);
         await page.evaluate(() => {
             document.querySelector('#logLevelPills .log-pill[data-level="INFO"]')?.click();
         });

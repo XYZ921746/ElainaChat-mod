@@ -46,7 +46,6 @@ Go 版服务端，**电脑版与安卓版运行时本体**：启动脚本、Wind
 - `/api/agent/roots|ls|read|write|delete|exec`：四档权限（off / strict / auto / full）、路径别名、删除守卫、危险命令判定与超时/截断；
   数据目录 / 程序文件的保护边界按**真实路径**判定（Windows 目录联接用句柄级解析），经链接包装的受保护路径读写、删除与命令工作目录都会被拒绝
 - `/api/agent/activity`：前台窗口与进程（PowerShell + 缓存）
-- `/api/agent/browser` 与 `browser/status`：Chrome / Edge CDP（临时 profile、只绑回环、URL 白名单、空闲关闭）
 - `/api/mcp/tools|call|test|stop|status`：stdio + Streamable HTTP；请求取消只结束本次等待
   （stdio 子进程跟着客户端生命周期走，不随单个请求退出），`BeginShutdown` 会停掉全部客户端并
   结束远程会话 / 杀掉本地子进程

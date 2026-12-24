@@ -213,9 +213,6 @@ func normalizeSettingsMap(s map[string]any) {
 	if _, isBool := s["visionEnabled"].(bool); !isBool {
 		s["visionEnabled"] = hasVisionTarget
 	}
-	if !jsIsTrue(s["agentBrowserEnabled"]) {
-		s["agentBrowserEnabled"] = false
-	}
 	if !jsIsTrue(s["tavilySearchEnabled"]) {
 		s["tavilySearchEnabled"] = false
 	}

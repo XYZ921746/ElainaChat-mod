@@ -69,6 +69,50 @@ function parsePhoneOperation(text) {
     return null;
 }
 
+/** 电脑窗口操作动作名（标签通道；parsePcUiOperation 用 startsWith 顺序匹配；长的项必须在前） */
+const AGENT_PC_UI_OPS = [
+    '电脑窗口列表', '电脑窗口截图', '电脑控件树', '电脑选择窗口',
+    '电脑状态', '电脑等待', '电脑激活', '电脑打开',
+    '电脑点击', '电脑拖拽', '电脑滚动', '电脑输入', '电脑按键',
+    // 旧写法当作同一动作（兼容已有对话里模型记住的标签）
+    '电脑查看窗口', '电脑截图', '电脑滑动',
+];
+
+/** 把 [操作:电脑…] 的正文解析成 { action, args }；认不出返回 null。剥标签包装的规则与 parsePhoneOperation 相同。 */
+function parsePcUiOperation(text) {
+    let s = String(text || '').trim();
+    for (let i = 0; i < 3; i++) {
+        const m = s.match(/^\[+\s*操作\s*[:：]\s*([\s\S]*?)\]+$/);
+        if (!m) break;
+        s = m[1].trim();
+    }
+    for (const action of AGENT_PC_UI_OPS) {
+        if (s.startsWith(action)) return { action, args: s.slice(action.length).trim() };
+    }
+    return null;
+}
+
+/** 电脑窗口操作 → 过程区里给人看的一句话 */
+function describePcUiOperation(parsed) {
+    const a = parsed.args;
+    switch (parsed.action) {
+        case '电脑窗口列表': case '电脑查看窗口': return '列出当前可见窗口';
+        case '电脑控件树': return '读取窗口的控件树';
+        case '电脑窗口截图': case '电脑截图': return '截取窗口画面';
+        case '电脑选择窗口': return a ? ('选择窗口：' + a) : '选择窗口（没有给出 id）';
+        case '电脑状态': return '查询屏幕与前台窗口';
+        case '电脑等待': return a ? ('等待 ' + a + ' 毫秒') : '等待';
+        case '电脑激活': return '把窗口带到前台';
+        case '电脑打开': return a ? ('启动应用：' + a) : '启动应用（没有给出名称）';
+        case '电脑点击': return a ? ('点击：' + a) : '点击（没有给出坐标）';
+        case '电脑拖拽': case '电脑滑动': return a ? ('拖拽：' + a) : '拖拽（没有给出坐标）';
+        case '电脑滚动': return a ? ('滚动：' + a) : '滚动（没有给出参数）';
+        case '电脑输入': return a ? ('要输入的文字：' + a) : '输入（没有给出文字）';
+        case '电脑按键': return a ? ('按键：' + a) : '按键（没有给出键名）';
+        default: return '';
+    }
+}
+
 /** 手机操作 → 过程区里给人看的一句话 */
 function describePhoneOperation(parsed) {
     const a = parsed.args;
@@ -97,42 +141,16 @@ function describePhoneOperation(parsed) {
     }
 }
 
-// 把中文标签（[操作:浏览器…]）翻成工具通道的结构化参数。认不出返回 null，
-// 调用方据此给一句可照做的写法；不要猜默认动作 —— 猜成 open 会在用户只想看页面时弹出窗口。
-function parseBrowserTag(raw) {
+// 把中文标签（[操作:问用户…]）翻成 { question }。认不出返回 null，调用方据此给一句可照做的写法。
+function parseAskUserTag(raw) {
     const text = String(raw || '').trim();
     if (!text) return null;
-    const rest = text.replace(/^(浏览器|网页|打开网址)\s*[:：]?\s*/, '').trim();
-    // 只有「浏览器」三个字：等价于看页面（最保守、也最常用的一步）
-    if (!rest) return { action: 'snapshot' };
-    if (/^(看页面|快照|看看|当前页面|snapshot)$/i.test(rest)) return { action: 'snapshot' };
-    if (/^(关闭|关掉|收起|close)$/i.test(rest)) return { action: 'close' };
-    if (/^(回车|按回车|提交|enter|submit)$/i.test(rest)) return { action: 'press_enter' };
-    // 点击：编号可能是 3、[3]、第3个
-    const click = rest.match(/^(?:点击|点一下|点|click)\s*\[?\s*(\d+)\s*\]?$/i);
-    if (click) return { action: 'click', ref: click[1] };
-    // 输入：编号|文字（竖线是标签协议既有的分隔符，写文件的标签也是这个形状）
-    const type = rest.match(/^(?:输入|填写|打字|type)\s*\[?\s*(\d+)\s*\]?\s*[|｜]\s*([\s\S]*)$/i);
-    if (type) return { action: 'type', ref: type[1], text: type[2] };
-    // 其余一律当网址（模型最常写的就是「浏览器打开 https://…」）
-    const urlText = rest.replace(/^(打开|访问|去|goto|open)\s*/, '').trim();
-    if (/^https?:\/\//i.test(urlText)) return { action: 'goto', url: urlText };
-    // 不带协议的域名也收（模型经常写 example.com）。判据是"能否被 URL 解析出带点的主机名"：
-    // 中文域名（例.com）与带端口写法都能过，随便一句话解析不出主机名。
-    if (!/\s/.test(urlText) && urlText.includes('.')) {
-        try {
-            const u = new URL('https://' + urlText);
-            if (u.hostname.includes('.') && u.hostname.length > 3) return { action: 'goto', url: u.toString() };
-        } catch { /* 不是域名，落到 null */ }
-    }
-    return null;
+    const question = text.replace(/^(问用户|询问用户)\s*[:：]?\s*/, '').trim();
+    return question ? { question } : null;
 }
 
-/** 过程行里显示的参数摘要：只留真正要紧的那个值，别把整段正文塞进去 */
-function summarizeBrowserArgs(args) {
+/** 问用户标签在过程行里的参数摘要 */
+function summarizeAskUserArgs(args) {
     const a = args || {};
-    if (a.url) return String(a.url);
-    if (a.ref && a.text !== undefined) return '[' + a.ref + '] ← ' + String(a.text).slice(0, 80);
-    if (a.ref) return '[' + a.ref + ']';
-    return '';
+    return String(a.question || '').slice(0, 80);
 }

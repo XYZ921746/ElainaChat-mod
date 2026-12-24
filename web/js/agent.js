@@ -29,9 +29,21 @@ const AGENT_RISK = {
     // 电脑命令：危险的那部分由服务端再判一次并强制授权（见 server/internal/pccmd/pccmd.go）；标 sensitive
     // 让安全命令在 auto 档下不打扰用户、危险命令走同一条授权 UI。
     '电脑命令': 'sensitive',
-    // 浏览器开窗口、导航、点击都不改这台机器的状态，但会让 AI 以用户身份在网站上做事（下单、发帖、提交表单）；
-    // 标 sensitive 而不是 safe，是为了让 strict 档在"打开浏览器"这一步问一次。
-    '浏览器': 'sensitive'
+    // 电脑屏幕操作（Windows 窗口对象）：确认走「应用级授权」（操作某应用时确认并记住），
+    // 这些名字给 riskOf 兜底；真正弹窗用 requestApproval('操作应用 xxx', …) 的 forceAsk。
+    '电脑状态': 'safe',
+    '问用户': 'safe',
+    '电脑窗口列表': 'safe',
+    '电脑控件树': 'sensitive',
+    '电脑窗口截图': 'sensitive',
+    '电脑等待': 'safe',
+    '电脑激活': 'sensitive',
+    '电脑点击': 'sensitive',
+    '电脑拖拽': 'sensitive',
+    '电脑滚动': 'sensitive',
+    '电脑输入': 'sensitive',
+    '电脑按键': 'sensitive',
+    '电脑打开': 'sensitive'
 };
 
 // Agent 操作定义：两条触发通道（正文标签、原生 function calling）共用这一份 —— 各写一份会让新能力
@@ -48,6 +60,7 @@ const HINT_WRITE = ['写入', '保存', '新建', '创建', '生成', '写到', 
 const HINT_DELETE = ['删除', '删掉', '移除', '清掉', '清空'];
 const HINT_CMD = ['命令', 'cmd', 'powershell', '命令行', '执行一下', '跑一下'];
 const HINT_PHONE = ['手机', '点击', '滑动', '截图', '通知', '短信', '通讯录', '日历', '界面', '点开'];
+const HINT_PCUI = ['屏幕', '桌面', '窗口', '控件', '截图', '点击', '拖拽', '滚动', '键盘', '按键'];
 
 ElainaOps.define({
     name: 'file_ls', tool: 'list_files', ns: 'file',
@@ -95,65 +108,61 @@ ElainaOps.define({
     risk: 'sensitive', available: phoneOpsAvailable, hints: HINT_PHONE,
 });
 ElainaOps.define({
+    name: 'ask_user', tool: 'ask_user', ns: 'app',
+    desc: '拿不准选哪个、需要用户本人拍板（偏好 / 选择 / 是否继续）时，弹窗问用户；用户的回答会作为结果返回给你。',
+    schema: {
+        type: 'object',
+        properties: {
+            question: { type: 'string', description: '要问用户的问题（简短明确，一次只问一个）' },
+            options: { type: 'array', items: { type: 'string' }, description: '可选的候选项（最多 4 个）；给了就让用户点选，没给就让用户自由输入' },
+            defaultValue: { type: 'string', description: '自由输入时的默认值（可选）' },
+        },
+        required: ['question'],
+    },
+    risk: 'safe',
+    hints: ['问用户', '询问用户'],
+});
+ElainaOps.define({
     name: 'app_memory', tool: 'organize_memory', ns: 'app',
     desc: '整理当前对话的记忆：把这段经历压缩后汇入长期记忆。',
     schema: { type: 'object', properties: {} },
     risk: 'safe', hints: ['记忆', '整理一下', '记下来'],
 });
 ElainaOps.define({
-    name: 'browser', tool: 'browser_action', ns: 'pc',
-    desc: '用浏览器打开网页并操作它：看页面（标题/正文/可点的元素）、点按钮、往输入框打字、按回车。查资料、走一遍需要点开的网页流程时用它。',
+    name: 'pc_ui', tool: 'pc_ui_action', ns: 'pc',
+    desc: '操作 Windows 电脑上的应用窗口：列出窗口、选择窗口、读控件树、窗口截图、点击、拖拽、滚动、输入文字、按键、激活、打开应用、等待。输入默认走窗口消息投递（不改前台）。',
     schema: {
         type: 'object',
         properties: {
             action: {
                 type: 'string',
-                enum: ['open', 'goto', 'snapshot', 'click', 'type', 'press_enter', 'close'],
-                description: 'open=打开浏览器；goto=打开一个网址（args.url）；snapshot=看当前页面；click=点第 ref 项；type=往第 ref 项输入文字（args.text）；press_enter=按回车；close=关掉浏览器',
+                enum: ['status', 'windows', 'select', 'tree', 'screenshot', 'click', 'drag', 'scroll', 'type', 'key', 'activate', 'open', 'wait'],
+                description: 'status=屏幕与前台信息；windows=列出可见窗口（拿窗口 id）；select=选中窗口（配 window）；tree=读目标窗口的控件树（元素带 #编号与中心坐标）；screenshot=窗口截图；click=点击（x,y 或 element）；drag=拖拽（x,y→to_x,to_y）；scroll=滚动（x,y,direction,amount）；type=输入文字（text）；key=按键（key，如 Enter / Ctrl+C）；activate=把窗口带到前台；open=启动应用（target）；wait=等待（ms）',
             },
-            url: { type: 'string', description: 'goto 用的网址，必须是 http/https' },
-            ref: { type: 'string', description: 'click / type 用的编号（先 snapshot 看一眼页面，编号在方括号里）' },
+            window: { type: 'string', description: '窗口 id（从 windows 拿）；省略时用当前选中的窗口（select 选定的）' },
+            x: { type: 'number', description: '窗口坐标 x（以窗口截图左上角为原点）' },
+            y: { type: 'number', description: '窗口坐标 y' },
+            to_x: { type: 'number', description: '拖拽终点 x' },
+            to_y: { type: 'number', description: '拖拽终点 y' },
+            button: { type: 'string', enum: ['left', 'right', 'double', 'middle'], description: '鼠标按钮（默认 left）' },
+            direction: { type: 'string', enum: ['up', 'down'], description: '滚动方向' },
+            amount: { type: 'number', description: '滚动格数（默认 3）' },
             text: { type: 'string', description: 'type 要输入的文字' },
+            key: { type: 'string', description: '按键写法：Enter / Esc / Tab / Backspace / Delete / 方向键 / F1-F12 / Ctrl+C / Alt+F4 / Win+D' },
+            element: { type: 'string', description: '控件树里的元素引用（如 #3 或 3）；click 会点它的中心点' },
+            target: { type: 'string', description: 'open 要启动的应用名或路径（notepad / calc / C:\\路径\\程序.exe）' },
+            use_system_input: { type: 'boolean', description: 'true=走系统键鼠队列（目标窗口须在前台）；省略或 false=窗口消息投递（不改前台）' },
+            duration_ms: { type: 'number', description: '拖拽时长（毫秒，默认 300）' },
+            ms: { type: 'number', description: 'wait 的等待毫秒（默认 500）' },
+            max_elements: { type: 'number', description: 'tree 最多返回多少个元素（默认 120）' },
+            max_depth: { type: 'number', description: 'tree 最大深度（默认 12）' },
         },
         required: ['action'],
     },
-    // 浏览器只在本机可用：调试端口能读这台机器上所有登录态，局域网设备一律不给。
+    // 与浏览器同款的两层闸：电脑操作没被整体关掉，且用户主动打开了「允许依蕾娜操作电脑」（默认关）。
     risk: 'sensitive',
-    // 两个条件缺一不可：电脑操作没被整体关掉（agentAccess !== 'off'），且用户主动打开了「允许 AI 用浏览器」（默认关）。
-    available: () => !IS_NATIVE_APP && !agentAccessDisabled() && state.settings.agentBrowserEnabled === true,
-    hints: ['浏览器', '网页', '打开网站', '搜一下', '点开', '登录', '页面', '网址'],
-});
-ElainaOps.define({
-    name: 'bili_learn', tool: 'bili_learn', ns: 'pc',
-    desc: '网瘾鱼模式：去哔哩哔哩只读看首页推荐或按主题搜索视频，读取标题/简介/字幕或评论素材，返回可提炼的学习材料。不会发评论、点赞或私信。',
-    schema: {
-        type: 'object',
-        properties: {
-            source: { type: 'string', enum: ['home', 'search'], description: 'home=读首页推荐（默认，topic 可留空）；search=按 topic 搜索' },
-            topic: { type: 'string', description: 'search 时用的学习主题，例如「人工智能入门」；home 时可留空' },
-            limit: { type: 'number', description: '最多读几个视频，1-3，默认 2' },
-        },
-    },
-    risk: 'sensitive',
-    available: () => !IS_NATIVE_APP && !agentAccessDisabled() && state.settings.agentBrowserEnabled === true,
-    hints: ['网瘾鱼', 'B站', '哔哩', '学习', '视频', '学一下'],
-});
-ElainaOps.define({
-    name: 'learn_save', tool: 'learn_save', ns: 'app',
-    desc: '把从 B 站学到的知识写进「记忆 → 网瘾鱼」：一条标题、一段自己的话总结、原视频链接与标签。',
-    schema: {
-        type: 'object',
-        properties: {
-            title: { type: 'string', description: '学习条目标题' },
-            summary: { type: 'string', description: '用自己的话总结学到的内容，不要整段照抄视频' },
-            source: { type: 'string', description: '原视频链接（http/https）' },
-            tags: { type: 'array', items: { type: 'string' }, description: '2-5 个主题标签' },
-        },
-        required: ['title', 'summary'],
-    },
-    risk: 'safe',
-    available: () => !IS_NATIVE_APP && state.settings.agentBrowserEnabled === true,
-    hints: ['记下', '学习记录', '学到的', '网瘾鱼', '写进记忆'],
+    available: () => pcOpsAvailable() && state.settings.agentScreenEnabled === true,
+    hints: HINT_PCUI,
 });
 ElainaOps.define({
     name: 'web_search', tool: 'web_search', ns: 'pc',
@@ -184,7 +193,7 @@ ElainaOps.define({
 });
 ElainaOps.define({
     name: 'recall_search', tool: 'recall_search', ns: 'app',
-    desc: '回忆检索：按关键词或日期在**过去的对话原话、日记与 B 站学习记录**里找回原文（用户问「我们之前说过什么／原话是什么／你之前学了什么」时用它，不要凭记忆转述当原话）。',
+    desc: '回忆检索：按关键词或日期在**过去的对话原话与日记**里找回原文（用户问「我们之前说过什么／原话是什么」时用它，不要凭记忆转述当原话）。',
     schema: {
         type: 'object',
         properties: {
@@ -368,18 +377,6 @@ async function runRecallSearch(args) {
         lines.push('## 找到的原话');
         quotes.forEach((q) => lines.push(`- 「${q.title} · ${q.role}${q.time ? ' · ' + q.time : ''}」${q.excerpt}`));
     }
-    // 网瘾鱼学习记录：只有用户这句话确实提到相关话题 / B站 / 学过时，才按关键词命中带回。
-    if (query && typeof searchBiliLearnings === 'function') {
-        try {
-            const learned = searchBiliLearnings(query, 5);
-            if (learned.length) {
-                lines.push('## 网瘾鱼学习');
-                learned.forEach((item) => lines.push(
-                    '- ' + item.title + '：' + String(item.summary || '').replace(/\s+/g, ' ').slice(0, 220)
-                    + (item.source ? '（来源：' + item.source + '）' : '')));
-            }
-        } catch (e) { /* 学习记录不可用时不影响原话检索 */ }
-    }
     if (!lines.length) {
         return {
             ok: true,
@@ -399,10 +396,9 @@ ElainaOps.setExec('file_write', (args, ctx) => doAgentFile('write', args, ctx.ac
 ElainaOps.setExec('file_delete', (args, ctx) => doAgentFile('delete', args, ctx.access, ctx.traceItem));
 ElainaOps.setExec('pc_command', (args, ctx) => doAgentCommand(args.command, ctx.access, ctx.traceItem));
 ElainaOps.setExec('phone', (args, ctx) => enqueuePhoneOperation(args.raw, ctx.traceItem));
+ElainaOps.setExec('pc_ui', (args, ctx) => enqueuePcUiOperation((args && args.raw) ? { raw: args.raw } : (args || {}), ctx.traceItem));
 ElainaOps.setExec('app_memory', () => runManualMemorySummary());
 ElainaOps.setExec('recall_search', (args) => runRecallSearch(args || {}));
-ElainaOps.setExec('browser', (args, ctx) => runAgentBrowserOperation(args || {}, ctx.traceItem));
-ElainaOps.setExec('bili_learn', (args, ctx) => runAgentBiliLearn(args || {}, ctx.traceItem));
-ElainaOps.setExec('learn_save', (args, ctx) => runAgentLearnSave(args || {}, ctx.traceItem));
+ElainaOps.setExec('ask_user', (args, ctx) => runAgentAskUser(args || {}, ctx.traceItem));
 ElainaOps.setExec('web_search', (args, ctx) => runAgentWebSearch(args || {}, ctx.traceItem));
 

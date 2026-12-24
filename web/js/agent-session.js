@@ -1,4 +1,4 @@
-// 子代理会话：主对话派出的操作执行者（手机 / 文件 / 浏览器 / 命令 / 搜索）。
+// 子代理会话：主对话派出的操作执行者（手机 / 文件 / 命令 / 搜索 / 问用户）。
 // 分工：主对话（角色）负责记忆、派发简报、用角色口吻转述结果；子代理只带
 // "任务简报 + 相关记忆 + 最近对话 + 操作手册 + 执行观察"这套最小上下文逐步执行。
 // 角色对这段经历的记忆不丢：执行报告会作为隐藏观察写回主对话，autoMemory 会照常汇入长期记忆。
@@ -14,8 +14,8 @@ const AGENT_SESSION_ASK_LIMIT = 3;
 
 let agentSession = null;
 
-// 会话承载的执行型操作命名空间：phone（手机）、file（文件）、pc（命令 / 浏览器 / 搜索）。
-// app（整理记忆等角色动作）与 mcp 不进来 —— 那些不是"派出去做"的事，留在主对话。
+// 会话承载的执行型操作命名空间：phone（手机）、file（文件）、pc（命令 / 搜索）。
+// app（整理记忆、问用户等角色动作）与 mcp 不进来 —— 那些不是"派出去做"的事，留在主对话。
 const AGENT_SESSION_EXEC_NS = ['phone', 'file', 'pc'];
 
 function agentSessionActive() {
@@ -106,9 +106,9 @@ function agentSessionBriefing(goal) {
         if (manuals.length) lines.push('', manuals.join('\n\n'));
         lines.push('',
             '## PC 操作注意',
-            '文件 / 命令 / 浏览器 / 搜索返回的结果就是操作结果，直接依据它决定下一步；',
+            '文件 / 命令 / 搜索返回的结果就是操作结果，直接依据它决定下一步；',
             '失败时换参数重试（换个路径、换个写法），不要原样重发同一条；',
-            '触发用户确认弹窗（覆盖 / 删除 / 危险命令 / 打开浏览器）时耐心等结果，用户拒绝就换方式或如实收尾。');
+            '触发用户确认弹窗（覆盖 / 删除 / 危险命令）时耐心等结果，用户拒绝就换方式或如实收尾。');
     }
     // 主代理派发时交代的背景（角色回复里往往就有"上次玩到哪"这类上下文）
     const dispatchNote = String((typeof state !== 'undefined' && state._agentDispatchReply) || '').trim();
@@ -121,8 +121,10 @@ function agentSessionBriefing(goal) {
         '## 求助与边界',
         '拿不准、需要用户偏好 / 历史记忆 / 主观判断时，用 [操作:问主代理 你的问题] 向主对话求助，'
             + '答复会直接回到你的上下文，每个任务最多问 ' + AGENT_SESSION_ASK_LIMIT + ' 次，能自己判断的不要问；',
-        '涉及密码 / 支付确认这类**只有用户本人能提供**的信息，不要问主对话（它也不知道），'
-            + '直接用 [完成] 说明卡在哪里，由角色转告用户。');
+        '需要用户本人拍板（选哪个 / 是否继续 / 只有他知道的信息）时，用 ask_user 工具（或 [操作:问用户 你的问题]）'
+            + '弹窗问用户，一次只问一个问题；用户跳过或没回答就按最合理的默认继续，不要反复追问；',
+        '涉及密码 / 支付确认这类**只有用户本人能提供**的信息，优先用 ask_user 问用户；'
+            + '问不到就 [完成] 说明卡在哪里，由角色转告用户。');
     return lines.join('\n');
 }
 
@@ -439,6 +441,21 @@ function agentSessionTools() {
             },
         },
     });
+    tools.push({
+        type: 'function',
+        function: {
+            name: 'ask_user',
+            description: '拿不准选哪个、需要用户本人拍板（偏好 / 选择 / 是否继续）时，弹窗问用户；回答会作为结果返回给你。',
+            parameters: {
+                type: 'object',
+                properties: {
+                    question: { type: 'string', description: '要问用户的问题（简短明确，一次只问一个）' },
+                    options: { type: 'array', items: { type: 'string' }, description: '可选的候选项（最多 4 个）；给了就让用户点选，没给就让用户自由输入' },
+                },
+                required: ['question'],
+            },
+        },
+    });
     return tools;
 }
 
@@ -549,6 +566,12 @@ async function agentSessionStep(rt, staleRun) {
                 const q = String(toolArgs.question || '').trim();
                 // 空 question 也交给会话函数：它会把「缺参数」写成观察并调度下一步，静默跳过会让会话卡在 running。
                 void agentSessionAskMain(q);
+                routed = true;
+                continue;
+            }
+            if (toolName === 'ask_user') {
+                // 弹窗问用户：runAgentAskUser 自己经 agentSessionRouteResult 把回答写进会话并调度下一步。
+                void ElainaOps.invoke('ask_user', toolArgs, { access: currentAgentAccess() });
                 routed = true;
                 continue;
             }

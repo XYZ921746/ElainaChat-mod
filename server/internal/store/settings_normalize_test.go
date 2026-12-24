@@ -184,7 +184,6 @@ func TestNormalizeSettingsProviderListsAndSwitches(t *testing.T) {
 		"embeddingProviders":[null,{"id":"e1"}],
 		"visionProviderId":"prov_1",
 		"visionModel":" gpt-4o ",
-		"agentBrowserEnabled":1,
 		"agentPhoneEnabled":"yes"
 	}`)
 	if got["agentBackend"] != "" {
@@ -209,9 +208,6 @@ func TestNormalizeSettingsProviderListsAndSwitches(t *testing.T) {
 	}
 	if got["visionEnabled"] != true {
 		t.Fatalf("视觉目标齐备应派生开启：%v", got["visionEnabled"])
-	}
-	if got["agentBrowserEnabled"] != false {
-		t.Fatal("非布尔 true 应关")
 	}
 	if got["agentPhoneEnabled"] != true {
 		t.Fatal("非布尔应回默认 true")

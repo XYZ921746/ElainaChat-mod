@@ -2,7 +2,8 @@
 // 测的都是前端源码的静态结构，共享 readFrontend()；每段用例各自作用域跑、断言经 ctx.ok 记账。
 // 用法：node scripts/check-frontend.mjs
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { readFrontend } from './frontend-sources.mjs';
 import { runChecks, ROOT } from './check-harness.mjs';
@@ -358,7 +359,7 @@ async function caseErrorBoundary(c) {
     // 而前端已按 PLUGIN_NOT_ENABLED 生成了同一句文案 —— 后端那份是 D24 第五条禁止的重复。
     const NAV_COPY_EXCEPTIONS = {
         'httpapi/agent.go': 'agentDisabledMessage 会随工具结果回灌给模型读',
-        'httpapi/browser.go': '拒绝原因同时进模型上下文',
+        'httpapi/pcui.go': 'activity 端点的关闭说明随结果回给调用方 / 模型读',
         'httpapi/server.go': '登录响应由服务端自渲染的 login.go 直接显示',
     };
 
@@ -445,6 +446,28 @@ async function caseSecretInputs(c) {
         'secret-input 有 -webkit-text-security: disc 掩码');
 }
 
+// 8. 类型检查（JSDoc + tsc --noEmit）
+// 只对带 // @ts-check 的文件生效（checkJs 默认关），不产出任何文件。
+// tsc 按 AGENTS.md D23 放仓库外（%TOOLS%/10-typescript）：没有工具链时环境性跳过。
+async function caseTypeCheck(c) {
+    const toolsDir = process.env.ELAINA_TOOLS_DIR || path.join(ROOT, '..', 'ElainaChat-tools');
+    const tscBin = [
+        process.env.ELAINA_TSC || '',
+        path.join(toolsDir, '10-typescript', 'node_modules', 'typescript', 'bin', 'tsc'),
+    ].filter(Boolean).find((p) => existsSync(p));
+    if (!tscBin) {
+        c.ok(true, '（环境性跳过）未找到 typescript：安装到 %TOOLS%/10-typescript 或设 ELAINA_TSC 后跑 tsc --noEmit');
+        return;
+    }
+    c.ok(existsSync(path.join(ROOT, 'jsconfig.json')), 'jsconfig.json 存在');
+    const res = spawnSync(process.execPath, [tscBin, '-p', path.join(ROOT, 'jsconfig.json'), '--noEmit'], {
+        cwd: ROOT, encoding: 'utf8', timeout: 180000,
+    });
+    const out = String(res.stdout || '') + String(res.stderr || '');
+    c.ok(res.status === 0, '★ tsc --noEmit 通过（jsconfig 指向的 @ts-check 文件无类型错误）',
+        out.trim() ? out.trim().split('\n').slice(0, 12).join('\n') : (res.error ? String(res.error) : ''));
+}
+
 await runChecks({
     title: '前端结构（DOM 引用 / 内联脚本 / Store 键 / 消息渲染）',
     usage: 'node scripts/check-frontend.mjs',
@@ -458,6 +481,7 @@ await runChecks({
         { name: 'CSS 分层（基础层不得被覆盖层压掉）', fn: caseCssLayers },
         { name: '前后端错误边界（D24）', fn: caseErrorBoundary },
         { name: '密钥输入框掩码', fn: caseSecretInputs },
+        { name: '类型检查（JSDoc + tsc --noEmit）', fn: caseTypeCheck },
     ],
 });
 

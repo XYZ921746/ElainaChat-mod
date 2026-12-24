@@ -23,6 +23,19 @@ func (s *Server) applySecretRefs(refs map[string]string, replace bool) error {
 	if len(refs) == 0 {
 		return nil
 	}
+	if replace && s.serviceMode {
+		// 外部接口的凭据由服务端扫码流程写入，Keystore 的整份快照里可能还没有它。
+		// 全量替换不能把它当成“页面删除了”，否则扫码后一次页面刷新就会丢。
+		if _, ok := refs["setting:"+externalSecretsKey]; !ok {
+			existing := strings.TrimSpace(s.secrets.Get("setting:" + externalSecretsKey))
+			if existing == "" {
+				existing = strings.TrimSpace(s.store.SecretForRef("setting:" + externalSecretsKey))
+			}
+			if existing != "" {
+				refs["setting:"+externalSecretsKey] = existing
+			}
+		}
+	}
 	if replace {
 		s.secrets.Replace(refs)
 	} else {

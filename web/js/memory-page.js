@@ -13,7 +13,72 @@ function memoryTierRoleLabel(role) {
     return role === 'user' ? '用户' : '伊蕾娜';
 }
 
-let memoryView = 'tiers'; // 记忆页内页签：'tiers' = 分层记忆，'diary' = 日记分区
+let memoryView = 'tiers'; // 记忆页内页签：'tiers' = 分层记忆，'diary' = 日记分区，'ext:<id>' = 插件页签
+
+/* 插件页签：宿主只负责按钮、显隐与生命周期，内容由插件的 render(container) 画。
+   注册由 host-slots.js 的 memory.tabs 插槽调用；停用时整项拆掉。 */
+const externalMemoryViews = new Map();
+
+function externalMemoryViewOf(view) {
+    const key = String(view || '');
+    return key.startsWith('ext:') ? externalMemoryViews.get(key.slice(4)) || null : null;
+}
+
+function registerMemoryExternalView(spec) {
+    const id = String((spec && spec.id) || '').trim();
+    if (!id || typeof (spec && spec.render) !== 'function') return null;
+    if (externalMemoryViews.has(id)) return null;
+    const nav = document.getElementById('memoryViewTabs');
+    const bodyHost = elements.memoryBody && elements.memoryBody.parentElement;
+    if (!nav || !bodyHost) return null;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'memory-view-tab';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', 'false');
+    btn.textContent = String(spec.label || id);
+    const pane = document.createElement('div');
+    pane.className = 'memory-external-view hidden';
+    pane.setAttribute('data-memory-external', id);
+    bodyHost.appendChild(pane);
+
+    const key = 'ext:' + id;
+    btn.addEventListener('click', () => setMemoryView(key));
+    nav.appendChild(btn);
+
+    const entry = { id, key, btn, pane, spec };
+    externalMemoryViews.set(id, entry);
+    if (memoryView === key) setMemoryView(key);
+    return {
+        el: btn,
+        dispose() {
+            if (externalMemoryViews.get(id) === entry) externalMemoryViews.delete(id);
+            btn.remove();
+            pane.remove();
+            if (memoryView === key) setMemoryView('tiers');
+        },
+    };
+}
+
+function renderExternalMemoryView(entry) {
+    if (!entry) return;
+    elements.memoryPage.classList.add('is-external-view');
+    elements.memoryBody.classList.add('hidden');
+    elements.memoryEmpty.classList.add('hidden');
+    for (const other of externalMemoryViews.values()) {
+        other.pane.classList.toggle('hidden', other !== entry);
+    }
+    entry.pane.innerHTML = '';
+    try {
+        entry.spec.render(entry.pane);
+    } catch (e) {
+        console.error('[Memory] 外部视图渲染失败（已隔离）', e);
+    }
+    if (typeof syncConvFilterLabels === 'function') syncConvFilterLabels();
+}
+
+window.ElainaMemoryViews = { register: registerMemoryExternalView };
 
 /* 三层分区的展开层（key = 'hot' | 'warm' | 'cold'）：同一层在各对话组里一起展开/收起，
    默认为空即全收起 —— 层头本身就是摘要行，铺开卡片是主动选择。 */
@@ -32,14 +97,17 @@ function toggleMemoryTierExpand(layerKey) {
 }
 
 function renderMemoryPage() {
-    elements.memoryPage.classList.toggle('is-bili-view', memoryView === 'bili');
+    const external = externalMemoryViewOf(memoryView);
+    elements.memoryPage.classList.toggle('is-external-view', Boolean(external));
+    if (external) {
+        renderExternalMemoryView(external);
+        return;
+    }
+    elements.memoryBody.classList.remove('hidden');
+    for (const entry of externalMemoryViews.values()) entry.pane.classList.add('hidden');
     if (memoryView === 'diary') {
         ensureMemoryConvFilter();
         renderMemoryDiaryView();
-        return;
-    }
-    if (memoryView === 'bili') {
-        renderBiliLearningView();
         return;
     }
     ensureMemoryConvFilter();
@@ -214,97 +282,28 @@ function buildMemoryDiaryGroupHead(convId, title, count) {
     return head;
 }
 
-function renderBiliLearningView() {
-    const items = typeof loadBiliLearnings === 'function' ? loadBiliLearnings() : [];
-    elements.memoryCount.textContent = items.length + ' 条 B 站学习';
-    const emptyText = elements.memoryEmpty.querySelector('p');
-    if (emptyText) emptyText.textContent = '还没有从 B 站学到东西。对伊蕾娜说「去 B 站学一下……」就会出现在这里。';
-    elements.memoryEmpty.classList.toggle('hidden', items.length > 0);
-    elements.memoryEmpty.querySelector('div').textContent = '🐟';
-    elements.memoryBody.innerHTML = '';
-    if (!items.length) return;
-
-    const list = document.createElement('div');
-    list.className = 'bili-learn-list';
-    items.forEach((item) => {
-        const card = document.createElement('article');
-        card.className = 'bili-learn-card';
-
-        const head = document.createElement('div');
-        head.className = 'bili-learn-head';
-        const title = document.createElement('h3');
-        title.className = 'bili-learn-title';
-        title.textContent = item.title;
-        head.appendChild(title);
-        const stamp = Date.parse(item.updatedAt || item.createdAt);
-        if (Number.isFinite(stamp)) {
-            const time = document.createElement('time');
-            time.className = 'bili-learn-time';
-            time.textContent = new Date(stamp).toLocaleDateString('zh-CN');
-            head.appendChild(time);
-        }
-        card.appendChild(head);
-
-        const summary = document.createElement('p');
-        summary.className = 'bili-learn-summary';
-        summary.textContent = item.summary;
-        card.appendChild(summary);
-
-        if (item.tags.length) {
-            const tags = document.createElement('div');
-            tags.className = 'bili-learn-tags';
-            item.tags.forEach((tag) => {
-                const chip = document.createElement('span');
-                chip.className = 'bili-learn-tag';
-                chip.textContent = tag;
-                tags.appendChild(chip);
-            });
-            card.appendChild(tags);
-        }
-
-        const foot = document.createElement('div');
-        foot.className = 'bili-learn-foot';
-        if (item.source) {
-            const link = document.createElement('a');
-            link.className = 'bili-learn-source';
-            link.href = item.source;
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
-            link.textContent = '原视频';
-            foot.appendChild(link);
-        }
-        const del = document.createElement('button');
-        del.type = 'button';
-        del.className = 'bili-learn-delete';
-        del.textContent = '删除';
-        del.addEventListener('click', async () => {
-            if (typeof showCustomConfirm === 'function') {
-                const ok = await showCustomConfirm('删除这条学习记录？', '网瘾鱼');
-                if (!ok) return;
-            }
-            if (typeof removeBiliLearning === 'function') removeBiliLearning(item.id);
-            renderBiliLearningView();
-        });
-        foot.appendChild(del);
-        card.appendChild(foot);
-        list.appendChild(card);
-    });
-    elements.memoryBody.appendChild(list);
-}
-
-/** 页签切换：分层 / 日记 / 网瘾鱼共用同一条页签栏，后两者不依赖对话筛选。 */
+/** 页签切换：分层 / 日记 / 插件页签共用同一条页签栏；插件页签不依赖对话筛选。 */
 function setMemoryView(view) {
-    if (memoryView === view) return;
+    if (memoryView === view) {
+        const current = externalMemoryViewOf(view);
+        if (current) renderExternalMemoryView(current);
+        return;
+    }
     memoryView = view;
+    const external = externalMemoryViewOf(view);
     [
-        ['tiers', document.getElementById('memoryViewTiers')],
-        ['diary', document.getElementById('memoryViewDiary')],
-        ['bili', document.getElementById('memoryViewBili')]
+        ['tiers', elements.memoryViewTiers],
+        ['diary', elements.memoryViewDiary],
     ].forEach(([key, btn]) => {
         if (!btn) return;
-        btn.classList.toggle('is-active', view === key);
-        btn.setAttribute('aria-selected', String(view === key));
+        btn.classList.toggle('is-active', !external && view === key);
+        btn.setAttribute('aria-selected', String(!external && view === key));
     });
+    for (const entry of externalMemoryViews.values()) {
+        const active = entry === external;
+        entry.btn.classList.toggle('is-active', active);
+        entry.btn.setAttribute('aria-selected', String(active));
+    }
     renderMemoryPage();
 }
 

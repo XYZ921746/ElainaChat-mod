@@ -58,6 +58,13 @@ type QQEngine struct {
 	// msgSeq 给同一 msg_id 的多次回复递增序号；同 msg_id+msg_seq 不能重发。
 	msgSeq int64
 
+	// sessionID/seq 是重连后 Resume 恢复会话所需的凭据与最新事件序号。
+	// 网关会周期性下发 op7 要求迁移节点，不带着它们重连只能重新 Identify，
+	// 等于抛弃旧会话，迁移窗口内的事件也会漏掉。
+	sessMu    sync.Mutex
+	sessionID string
+	seq       int64
+
 	// 扫码创建机器人（q.qq.com 门户的 lite 接口）的进度。
 	loginMu   sync.Mutex
 	login     LoginState
@@ -96,12 +103,9 @@ func (e *QQEngine) setLogin(fn func(*LoginState)) {
 
 // Start 按配置启动网关连接。已在运行时先停旧的。
 func (e *QQEngine) Start(cfg Instance, shared Config) {
-	e.mu.Lock()
-	oldCancel := e.cancel
-	e.mu.Unlock()
-	if oldCancel != nil {
-		oldCancel()
-	}
+	// 重启必须走 Stop：只取消 ctx 不关闭 conn 时读循环不会退出，
+	// waitStopped 永远等不到 running=false，旧网关连接还会继续收事件。
+	e.Stop()
 	e.waitStopped(3 * time.Second)
 
 	e.mu.Lock()
@@ -168,11 +172,25 @@ func (e *QQEngine) Stop() {
 	if conn != nil {
 		_ = conn.Close()
 	}
+	e.clearSession()
 	e.status.set(func(s *Status) {
 		s.State = StateStopped
 		s.Detail = "已停止"
 		s.Since = nowMillis()
 	})
+}
+
+func (e *QQEngine) clearSession() {
+	e.sessMu.Lock()
+	e.sessionID = ""
+	e.seq = 0
+	e.sessMu.Unlock()
+}
+
+func (e *QQEngine) sessionSnapshot() (string, int64) {
+	e.sessMu.Lock()
+	defer e.sessMu.Unlock()
+	return e.sessionID, e.seq
 }
 
 func (e *QQEngine) waitStopped(timeout time.Duration) {
@@ -265,6 +283,11 @@ func (e *QQEngine) run(ctx context.Context, cfg Instance, shared Config) {
 			backoff = nextBackoff(backoff)
 			continue
 		}
+		// 建连期间可能已经被 Stop / 新配置替换：此时没有持有 conn，Stop 关不到它。
+		if ctx.Err() != nil {
+			_ = conn.Close()
+			return
+		}
 
 		e.mu.Lock()
 		e.conn = conn
@@ -280,8 +303,8 @@ func (e *QQEngine) run(ctx context.Context, cfg Instance, shared Config) {
 		})
 		e.log.info("已连接 QQ 网关")
 
-		// 心跳与识别都在 readLoop 内处理：Hello 到达后才发 Identify。
-		e.readLoop(ctx, conn, cfg, shared, token)
+		// 心跳与识别都在 readLoop 内处理：Hello 到达后才发 Identify 或 Resume。
+		reason := e.readLoop(ctx, conn, cfg, shared, token)
 
 		e.mu.Lock()
 		if e.conn == conn {
@@ -292,6 +315,22 @@ func (e *QQEngine) run(ctx context.Context, cfg Instance, shared Config) {
 
 		if ctx.Err() != nil {
 			return
+		}
+		if reason == qqReconnectRequested || reason == qqSessionInvalid {
+			// 网关要求迁移 / 会话失效属于协议内的重连指令：立即重连，不走断线退避，
+			// 也不计入故障重连次数。
+			backoff = reconnectBase
+			detail := "网关要求重连，正在重连"
+			if reason == qqSessionInvalid {
+				detail = "会话失效，正在重新识别"
+			}
+			e.status.set(func(s *Status) {
+				s.State = StateConnecting
+				s.Detail = detail
+				s.Since = nowMillis()
+				s.Reconnects = reconnects
+			})
+			continue
 		}
 		reconnects++
 		e.status.set(func(s *Status) {
@@ -308,6 +347,15 @@ func (e *QQEngine) run(ctx context.Context, cfg Instance, shared Config) {
 	}
 }
 
+// qqReconnectReason 说明 readLoop 为什么退出，外层据此决定立即重连还是走断线退避。
+type qqReconnectReason int
+
+const (
+	qqClosedConn qqReconnectReason = iota
+	qqReconnectRequested
+	qqSessionInvalid
+)
+
 // qqPayload 是网关的一帧：op 决定语义，d 是载荷，s 是序号，t 是事件名。
 type qqPayload struct {
 	Op int             `json:"op"`
@@ -316,16 +364,25 @@ type qqPayload struct {
 	T  string          `json:"t"`
 }
 
-// readLoop 处理网关帧：op10 Hello → 发 Identify 并起心跳；op0 分发事件；op7/op9 让外层重连。
-func (e *QQEngine) readLoop(ctx context.Context, conn *wsx.Conn, cfg Instance, shared Config, token string) {
+// readLoop 处理网关帧：op10 Hello → 发 Identify（有会话时发 Resume）并起心跳；
+// op0 分发事件并记录序号与会话；op7/op9 返回原因让外层重连。
+func (e *QQEngine) readLoop(ctx context.Context, conn *wsx.Conn, cfg Instance, shared Config, token string) qqReconnectReason {
+	// 启动标记不能兼作停止信号：心跳 goroutine 首次 tick 看到停止位为 true 就会直接退出。
+	var heartbeatStarted atomic.Bool
 	var heartbeatStop atomic.Bool
+	reason := qqClosedConn
 	conn.ReadLoop(func(raw []byte) {
 		var p qqPayload
 		if json.Unmarshal(raw, &p) != nil {
 			return
 		}
+		if p.S > 0 {
+			e.sessMu.Lock()
+			e.seq = p.S
+			e.sessMu.Unlock()
+		}
 		switch p.Op {
-		case 10: // Hello：拿到心跳间隔，发 Identify
+		case 10: // Hello：拿到心跳间隔，发 Identify 或 Resume
 			var hello struct {
 				HeartbeatInterval int64 `json:"heartbeat_interval"`
 			}
@@ -334,35 +391,63 @@ func (e *QQEngine) readLoop(ctx context.Context, conn *wsx.Conn, cfg Instance, s
 			if interval <= 0 {
 				interval = 45000
 			}
-			identify := map[string]any{
-				"op": 2,
-				"d": map[string]any{
-					"token":      "QQBot " + token,
-					"intents":    qqIntentGroupC2C,
-					"shard":      []int{0, 1},
-					"properties": map[string]any{},
-				},
+			var blob []byte
+			if sessionID, seq := e.sessionSnapshot(); sessionID != "" {
+				blob, _ = json.Marshal(map[string]any{
+					"op": 6,
+					"d": map[string]any{
+						"token":      "QQBot " + token,
+						"session_id": sessionID,
+						"seq":        seq,
+					},
+				})
+			} else {
+				blob, _ = json.Marshal(map[string]any{
+					"op": 2,
+					"d": map[string]any{
+						"token":      "QQBot " + token,
+						"intents":    qqIntentGroupC2C,
+						"shard":      []int{0, 1},
+						"properties": map[string]any{},
+					},
+				})
 			}
-			blob, _ := json.Marshal(identify)
 			if err := conn.Send(string(blob)); err != nil {
-				e.log.warn("QQ 发送 Identify 失败：%v", err)
+				e.log.warn("QQ 发送鉴权帧失败：%v", err)
 				return
 			}
 			// 心跳在独立 goroutine：readLoop 阻塞在读上，不能在这里 sleep。
-			if !heartbeatStop.Swap(true) {
+			if !heartbeatStarted.Swap(true) {
 				go e.heartbeat(ctx, conn, time.Duration(interval)*time.Millisecond, &heartbeatStop)
 			}
 		case 0: // 事件分发
+			if p.T == "READY" || p.T == "RESUMED" {
+				var ready struct {
+					SessionID string `json:"session_id"`
+				}
+				if json.Unmarshal(p.D, &ready) == nil && ready.SessionID != "" {
+					e.sessMu.Lock()
+					e.sessionID = ready.SessionID
+					e.sessMu.Unlock()
+				}
+			}
 			e.handleDispatch(ctx, cfg, shared, token, p)
-		case 7, 9: // 需要重连 / 会话失效：关掉连接让外层重连
+		case 7: // 网关计划内迁移：带着会话与序号重连，走 Resume
 			e.log.info("QQ 网关要求重连（op=%d）", p.Op)
+			reason = qqReconnectRequested
+			_ = conn.Close()
+		case 9: // 会话失效：丢弃旧会话，重连后重新 Identify
+			e.log.info("QQ 网关会话失效（op=%d），重新识别", p.Op)
+			e.clearSession()
+			reason = qqSessionInvalid
 			_ = conn.Close()
 		}
 	})
 	heartbeatStop.Store(true)
+	return reason
 }
 
-// heartbeat 定期发 op1 心跳，直到 ctx 取消或连接断开。
+// heartbeat 定期发 op1 心跳并带上最新事件序号，直到 ctx 取消或连接断开。
 func (e *QQEngine) heartbeat(ctx context.Context, conn *wsx.Conn, interval time.Duration, stop *atomic.Bool) {
 	if interval <= 0 {
 		interval = 45 * time.Second
@@ -377,7 +462,11 @@ func (e *QQEngine) heartbeat(ctx context.Context, conn *wsx.Conn, interval time.
 			if stop.Load() {
 				return
 			}
-			blob, _ := json.Marshal(map[string]any{"op": 1, "d": nil})
+			var lastSeq any
+			if _, seq := e.sessionSnapshot(); seq > 0 {
+				lastSeq = seq
+			}
+			blob, _ := json.Marshal(map[string]any{"op": 1, "d": lastSeq})
 			if err := conn.Send(string(blob)); err != nil {
 				return
 			}
@@ -441,12 +530,12 @@ func (e *QQEngine) handleMessage(ctx context.Context, cfg Instance, shared Confi
 		return
 	}
 
-	systemPrompt := buildSystemPrompt(shared, "QQ", isGroup, ev.Author.Username)
+	prompt := buildPromptContext(shared, cfg, "QQ", isGroup, ev.Author.Username)
 	history := e.history.snapshot(convKey)
 
 	replyCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	reply, err := e.model(replyCtx, systemPrompt, history, text)
+	reply, err := e.model(replyCtx, prompt, history, text)
 	if err != nil {
 		e.log.warn("生成回复失败（%s）：%v", convKey, err)
 		return

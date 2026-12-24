@@ -64,6 +64,18 @@ func (e *engineEntry) Stop() {
 	}
 }
 
+// CancelLogin 取消这条实例上仍在进行的扫码轮询。
+// 删除实例、切换平台或整体停机时必须调用：登录轮询还在跑时，扫码确认会写回
+// 已被删除的实例配置（见 httpapi 的 persistExternalInstance），把实例“复活”。
+func (e *engineEntry) CancelLogin() {
+	if e.wechat != nil {
+		e.wechat.cancelLogin()
+	}
+	if e.qq != nil {
+		e.qq.cancelLogin()
+	}
+}
+
 // New 建一个 Manager。model 为空时消息只记日志、不回复；secrets 为 nil 时微信/QQ 无法登录
 // （它们需要写凭据），OneBot 不受影响。
 func New(log Logger, model ModelFunc, secrets SecretStore) *Manager {
@@ -91,6 +103,7 @@ func (m *Manager) Apply(cfg Config) {
 	// 删掉配置里已不存在的实例。
 	for id, entry := range m.engines {
 		if _, ok := want[id]; !ok {
+			entry.CancelLogin()
 			entry.Stop()
 			delete(m.engines, id)
 			// 实例被删了：它的凭据也一并清掉（删接口意味着不再要这个机器人）。
@@ -102,6 +115,7 @@ func (m *Manager) Apply(cfg Config) {
 		entry := m.engines[id]
 		if entry == nil || entry.platform != inst.Platform {
 			if entry != nil {
+				entry.CancelLogin()
 				entry.Stop()
 			}
 			entry = m.newEntry(inst)
@@ -166,6 +180,7 @@ func (m *Manager) StopAll() {
 	}
 	m.mu.Unlock()
 	for _, e := range entries {
+		e.CancelLogin()
 		e.Stop()
 	}
 }
@@ -202,6 +217,7 @@ func (m *Manager) Stop(id string) {
 	entry := m.engines[id]
 	m.mu.Unlock()
 	if entry != nil {
+		entry.CancelLogin()
 		entry.Stop()
 	}
 }

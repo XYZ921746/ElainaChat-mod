@@ -332,7 +332,7 @@
             <div id="sidebarModSlot" class="px-3 flex-shrink-0"></div>
 
             <div id="sidebarFooter" class="px-4 py-3 border-t border-white/50 flex-shrink-0">
-                <div id="appVersionFooter" data-version="2.3.0" class="text-center text-[10px] text-dim select-none">v2.3.0 · 魔女之旅</div>
+                <div id="appVersionFooter" data-version="2.3.1" class="text-center text-[10px] text-dim select-none">v2.3.1 · 魔女之旅</div>
             </div>
         </aside>
 
@@ -563,10 +563,9 @@
                         <span>分层设置</span>
                     </button>
                 </div>
-                <div class="memory-view-tabs flex-shrink-0" role="tablist" aria-label="记忆视图">
+                <div id="memoryViewTabs" class="memory-view-tabs flex-shrink-0" role="tablist" aria-label="记忆视图">
                     <button id="memoryViewTiers" class="memory-view-tab is-active" type="button" role="tab" aria-selected="true">🧠 分层记忆</button>
                     <button id="memoryViewDiary" class="memory-view-tab" type="button" role="tab" aria-selected="false">📖 日记</button>
-                    <button id="memoryViewBili" class="memory-view-tab" type="button" role="tab" aria-selected="false">🐟 网瘾鱼</button>
                 </div>
                 <div class="flex-1 min-h-0 overflow-y-auto scroll-soft">
                     <div id="memoryEmpty" class="diary-empty hidden">
@@ -624,7 +623,7 @@
                         </button>
                         <button type="button" class="settings-tab-btn" data-settings-tab="tab-capability" data-title="能力">
                             <span class="settings-nav-ic" aria-hidden="true"></span>
-                            <span class="settings-nav-copy"><b>能力</b><i>AI 权限、手机操作与网瘾鱼</i></span>
+                            <span class="settings-nav-copy"><b>能力</b><i>AI 权限与手机操作</i></span>
                         </button>
                         <button type="button" class="settings-tab-btn" data-settings-tab="tab-timers" data-title="定时任务">
                             <span class="settings-nav-ic" aria-hidden="true"></span>
@@ -801,12 +800,16 @@
                 <div id="modelOverviewPane" class="model-view-pane">
                     <div id="modelOverviewCards"></div>
                     <section id="modelGenerationSection" class="rd-display-card settings-span-2">
-                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 生成参数</div>
-                        <p class="rd-field-hint mb-2">对默认对话模型生效；关闭 = 不发送该项。</p>
+                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 生成参数
+                            <span class="info-tip">
+                                <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="生成参数说明">!</button>
+                                <span class="info-tip-src hidden">对默认对话模型生效；关闭 = 不发送该项。开关关闭 = 用服务商默认值；开思考时部分服务商会忽略自定义采样参数。</span>
+                            </span>
+                        </div>
                     <div class="set-row set-row-top" id="settingThinkingEffortRow">
                         <div class="copy">
                             <b>思考强度</b>
-                            <span>更慢但更聪明；开思考时部分服务商忽略自定义采样参数</span>
+                            <span>更慢但更聪明</span>
                             <span id="thinkingModeHint" class="block mt-1"></span>
                         </div>
                         <select id="settingThinkingEffort" class="modal-input text-sm flex-none" style="max-width: 320px">
@@ -847,7 +850,6 @@
                                 <input id="settingOptTopP" type="range" min="0" max="1" step="0.05" value="1" class="custom-slider mt-2" aria-label="Top P" disabled>
                             </div>
                         </div>
-                        <p class="text-[11px] text-[var(--text-muted)] leading-relaxed mt-2">开关关闭 = 不发送，用服务商默认值；开思考时部分服务商会忽略这些参数。</p>
                     </div>
                     </section>
 
@@ -1311,7 +1313,7 @@
                 <header class="settings-page-head">
                     <p class="settings-page-eyebrow">Capabilities</p>
                     <h1>能力</h1>
-                    <p class="settings-page-sub">AI 权限档位、手机操作与网瘾鱼。</p>
+                    <p class="settings-page-sub">AI 权限档位与手机操作。</p>
                 </header>
 
 
@@ -1320,7 +1322,12 @@
                 <p class="rd-field-hint mb-2">这些档位同时管电脑与手机。</p>
 
 <section id="agentPermissionSection" class="settings-span-2">
-                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> AI 权限</div>
+                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> AI 权限
+                            <span class="info-tip">
+                                <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="AI 权限说明">!</button>
+                                <span class="info-tip-src hidden">三档都能访问<b>任意路径</b>（含 <code>data/store.json</code>，含 API Key 明文），读取任何档位下都不会询问；「自动通过」档只禁删除、不禁覆盖。</span>
+                            </span>
+                        </div>
 
                         <div class="access-list mb-3">
                             <label class="access-row">
@@ -1363,13 +1370,15 @@
                                 <li>· <b>局域网设备登录后同样能用这个模式</b>（与本机同等能力），访问密码是唯一防线。请只在你可控、且信任当前对话内容时开启。</li>
                             </ul>
                         </div>
-
-                        <p class="rd-field-hint mt-2">三档都能访问<b>任意路径</b>（含 <code>data/store.json</code>，含 API Key 明文），读取任何档位下都不会询问；「自动通过」档只禁删除、不禁覆盖。</p>
                     </section>
 
 <section id="agentPhoneSection" class="settings-span-2">
-                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 手机操作</div>
-                        <div class="rd-field-hint mb-2">需要安卓版 App；浏览器没有这个能力。</div>
+                        <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 手机操作
+                            <span class="info-tip">
+                                <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="手机操作说明">!</button>
+                                <span class="info-tip-src hidden">需要安卓版 App；浏览器没有这个能力。</span>
+                            </span>
+                        </div>
 
                         <div class="mb-3 set-note">
                             <div class="flex items-center gap-2">
@@ -1395,12 +1404,16 @@
                         </div>
 
                         <div class="mb-3 set-note">
-                            <div class="text-[11px] font-semibold text-soft mb-1">确认策略</div>
+                            <div class="text-[11px] font-semibold text-soft mb-1 flex items-center gap-2">确认策略
+                                <span class="info-tip">
+                                    <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="确认策略说明">!</button>
+                                    <span class="info-tip-src hidden">
+                                        <span class="block">⚠️ <b>后台运行</b>（Shizuku / Root / 模块）拿到的是 shell 或 root 级权限：AI 在独立副屏上操作，不会逐条询问你，破坏力与电脑的「完全访问」档同级。后台权限只用于启动应用、点击、读界面等内部动作，不向模型开放任意命令。无障碍方式只能点按界面，风险有限。</span>
+                                    </span>
+                                </span>
+                            </div>
                             <p class="text-[11px] text-dim leading-relaxed">
                                 手机操作<b>不逐步确认</b>，直接执行；发现异常点悬浮窗上的「停止」。
-                            </p>
-                            <p class="text-[11px] leading-relaxed mt-2 set-warn-text">
-                                ⚠️ <b>后台运行</b>（Shizuku / Root / 模块）拿到的是 shell 或 root 级权限：AI 在独立副屏上操作，不会逐条询问你，破坏力与电脑的「完全访问」档同级。后台权限只用于启动应用、点击、读界面等内部动作，不向模型开放任意命令。无障碍方式只能点按界面，风险有限。
                             </p>
                         </div>
 
@@ -1415,24 +1428,19 @@
                                     aria-label="查看各项权限的授权情况" aria-expanded="false" aria-controls="agentPermSheet"
                                     title="查看各项权限的授权情况">!</button>
                             </div>
-                            <p class="text-[11px] text-dim leading-relaxed mt-1">
-                                这些<b>隐私数据</b>会进入对话上下文；能不能读到，只由系统权限决定。
-                            </p>
                             <div class="agent-perm-actions mt-2">
                                 <button type="button" class="agent-perm-act is-primary" data-perm-act="requestAll">一键授权</button>
                                 <span class="text-[11px] text-dim leading-relaxed">不需要的话点系统弹窗里的「拒绝」即可。</span>
                             </div>
-                            <p class="text-[11px] text-dim leading-relaxed mt-2">
-                                <b>后台加锁</b>：允许自启动之后，还要在最近任务里把本应用<b>锁定 / 加锁</b>，
-                                否则划掉后台或系统清理时，定时任务不会到点醒来。
-                            </p>
                         </div>
 
                                                 <div class="mb-3 set-note">
-                            <div class="text-[11px] font-semibold text-soft mb-1">文件访问（Agent 工作区）</div>
-                            <p class="text-[11px] text-dim leading-relaxed mb-2">
-                                AI 可在应用内工作区读写文件，也可再授权一个自己的文件夹（比如「下载」）。
-                            </p>
+                            <div class="text-[11px] font-semibold text-soft mb-1 flex items-center gap-2">文件访问（Agent 工作区）
+                                <span class="info-tip">
+                                    <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="文件访问说明">!</button>
+                                    <span class="info-tip-src hidden">AI 可在应用内工作区读写文件，也可再授权一个自己的文件夹（比如「下载」）。</span>
+                                </span>
+                            </div>
                             <div id="agentFolderSummary" class="text-[11px] text-dim mb-2">还没有授权额外文件夹。</div>
                             <div class="flex flex-wrap items-center gap-2">
                                 <button id="agentFolderPickBtn" class="btn-secondary text-[11px]" type="button" style="padding:3px 10px">选择文件夹授权</button>
@@ -1444,11 +1452,12 @@
                             <div class="flex items-center gap-2 mb-1">
                                 <span id="overlayStatusDot" class="w-2 h-2 rounded-full bg-neutral flex-none"></span>
                                 <span class="text-xs font-semibold text-soft">操作悬浮窗</span>
+                                <span class="info-tip">
+                                    <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="操作悬浮窗说明">!</button>
+                                    <span class="info-tip-src hidden">开启后操作时屏幕上浮一个小条，<b>随时可停止、就地确认</b>，不用切回本应用。</span>
+                                </span>
                                 <span id="overlayStatusText" class="text-[11px] text-dim ml-auto">检测中…</span>
                             </div>
-                            <p class="text-[11px] text-dim mb-2 leading-relaxed">
-                                开启后操作时屏幕上浮一个小条，<b>随时可停止、就地确认</b>，不用切回本应用。
-                            </p>
                             <div class="flex flex-wrap items-center gap-2">
                                 <button id="overlayEnableBtn" class="btn-secondary text-xs" type="button">开启悬浮窗</button>
                                 <button id="overlayCheckBtn" class="btn-secondary text-xs" type="button">重新检测</button>
@@ -1456,66 +1465,38 @@
                         </div>
                     </section>
 
-                    <section id="agentBrowserSection" class="settings-span-2">
-                        <div class="modal-label flex items-center gap-2"><span class="text-accent">🐟</span> 网瘾鱼模式</div>
-                        <div class="rd-field-hint mb-2">让 AI 去 B 站搜索、看视频，把学到的知识写进「记忆 → 网瘾鱼」。只读，不发评论、不点赞、不私信。</div>
+                    <section id="agentPcUiSection" class="settings-span-2">
+                        <div class="modal-label flex items-center gap-2"><span class="text-accent">🖥️</span> 电脑屏幕操作
+                            <span class="info-tip">
+                                <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="电脑屏幕操作说明">!</button>
+                                <span class="info-tip-src hidden">让 AI 按窗口操作应用：列出窗口 → 选窗口 → 读控件树 / 截窗口画面 → 点击、拖拽、滚动、输入、按键（实验性功能，只在本机可用，目前仅支持 Windows）。</span>
+                            </span>
+                        </div>
 
                         <div class="flex items-center justify-between gap-3 mb-3">
-                            <div class="text-xs text-soft">允许 AI 上网学习</div>
-                            <label class="mod-switch" title="开启 / 关闭网瘾鱼模式">
-                                <input type="checkbox" id="settingAgentBrowserEnabled" aria-label="允许 AI 上网学习">
+                            <div class="text-xs text-soft">允许依蕾娜操作电脑</div>
+                            <label class="mod-switch" title="开启 / 关闭电脑屏幕操作">
+                                <input type="checkbox" id="settingAgentScreenEnabled" aria-label="允许依蕾娜操作电脑">
                                 <span class="track"></span><span class="knob"></span>
                             </label>
                         </div>
 
                         <div class="mb-3 set-note">
-                            <div class="text-[11px] font-semibold mb-1 text-soft">运行方式</div>
-                            <p class="text-[11px] text-dim leading-relaxed">直接请求 B 站公开页面与接口，不启动本机 Chrome，也不占用你正在用的浏览器。</p>
-                            <p id="settingBrowserStatus" class="hidden"></p>
-                            <button id="settingBrowserRefreshBtn" type="button" class="hidden"></button>
-                        </div>
-
-                        <div class="mb-3 set-note">
-                            <div class="flex items-center justify-between gap-3 mb-2">
-                                <div class="text-[11px] font-semibold text-soft">自主学习</div>
-                                <label class="mod-switch" title="开启 / 关闭自动学习">
-                                    <input type="checkbox" id="settingBiliAutoEnabled" aria-label="开启自动学习">
-                                    <span class="track"></span><span class="knob"></span>
-                                </label>
+                            <div class="text-[11px] font-semibold mb-1 text-soft flex items-center gap-2">已保存的应用授权
+                                <span class="info-tip">
+                                    <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="应用授权说明">!</button>
+                                    <span class="info-tip-src hidden">首次操作某个应用时会问你，允许后会记在这里。</span>
+                                </span>
                             </div>
-                            <label for="settingBiliAutoTopics" class="text-[11px] text-dim block mb-1">学习方向（留空 = 首页推荐）</label>
-                            <input id="settingBiliAutoTopics" type="text" class="modal-input text-xs w-full mb-2" placeholder="留空直接读首页推荐；填了按关键词搜" autocomplete="off">
-                            <div class="flex items-center gap-2 mb-2">
-                                <label for="settingBiliAutoEvery" class="text-[11px] text-dim flex-shrink-0">间隔</label>
-                                <select id="settingBiliAutoEvery" class="modal-input text-xs flex-1" aria-label="自动学习间隔">
-                                    <option value="3">每 3 小时</option>
-                                    <option value="6">每 6 小时</option>
-                                    <option value="12">每 12 小时</option>
-                                    <option value="24">每 24 小时</option>
-                                </select>
-                            </div>
-                            <p id="settingBiliAutoStatus" class="text-[11px] text-dim leading-relaxed">还没有自动学习记录</p>
-                            <div class="flex items-center gap-2 mt-2">
-                                <button id="biliAutoNowBtn" type="button" class="btn-secondary text-[11px]" style="padding:3px 10px">立即学一轮</button>
-                                <span class="text-[10.5px] text-dim">应用打开时自动运行；留空就读首页推荐，每次会消耗一次模型调用。</span>
-                            </div>
-                        </div>
-
-                        <div class="mb-3 set-note">
-                            <div class="text-[11px] font-semibold mb-1 text-soft">怎么用</div>
-                            <p class="text-[11px] text-dim leading-relaxed">
-                                在对话里说「去 B 站学一下 <b>人工智能入门</b>」；它会自己搜视频、读简介/字幕，
-                                再把提炼后的知识写进记忆。学习结果可以在
-                                <button id="openBiliMemoryBtn" type="button" class="bili-memory-link">记忆 → 网瘾鱼</button>
-                                查看。
-                            </p>
+                            <p id="agentScreenAllowedList" class="text-[11px] text-dim leading-relaxed">还没有保存的应用授权。</p>
+                            <button id="agentScreenAllowedClearBtn" class="btn-secondary text-[11px] mt-2" type="button">清除已允许的应用</button>
                         </div>
 
                         <div class="mb-3 set-note set-note-warn">
-                            <div class="text-[11px] font-semibold mb-1 set-warn-text">⚠️ 只读，仍以你的本机身份上网</div>
+                            <div class="text-[11px] font-semibold mb-1 set-warn-text">⚠️ 窗口截图能看到该窗口里的全部内容</div>
                             <p class="text-[11px] leading-relaxed set-warn-text">
-                                网瘾鱼只做搜索与阅读，不会发评论、点赞、投币、收藏或私信；需要登录才能看的字幕会跳过，
-                                改用公开简介与评论。它用的是独立临时浏览器配置，不碰你平时那个浏览器的登录状态。
+                                首次操作某个应用时会让你确认并记住；点击 / 输入 / 按键可投递给选中的窗口，也可直接使用系统鼠标和键盘。
+                                只对本机开放。
                             </p>
                         </div>
                 </section>
@@ -1566,7 +1547,15 @@
                         </section>
 
                         <section id="authSettingsSection" class="adv-group">
-                                <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 访问密码（启动解锁 / 局域网）</div>
+                                <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 访问密码（启动解锁 / 局域网）
+                                    <span class="info-tip">
+                                        <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="访问密码说明">!</button>
+                                        <span class="info-tip-src hidden">
+                                            <span class="block">⚠️ 这个密码是<b>整台电脑的钥匙</b>，请用 ≥8 位、同时含数字和其他字符（字母或符号）的密码；连错会逐次延长锁定。修改后密码会写入 <code>data/config.json</code>（明文，注意 data/ 备份安全），旧版的 <code>auth.json</code> 兼容读取、改密后删除。忘记密码：改 <code>data/config.json</code> 的 <code>password</code> 并重启；没有写就删除数据目录下的 <code>auth.json</code> 后重启，再回这里设置。</span>
+                                            <span class="block mt-1">清除密码后回到「未设置」状态：本机与局域网设备打开应用都不再需要登录，任何能连到这个端口的人都能使用全部功能（含导出全部聊天数据）。只在确定这台机器与网络环境可信时清除。</span>
+                                        </span>
+                                    </span>
+                                </div>
                                 <div id="authStatusBox" class="text-[11px] text-dim mb-2 leading-relaxed">检测中…</div>
                                 <div class="flex flex-wrap items-center gap-2">
                                     <input id="authNewPwd" type="password" class="modal-input text-sm flex-1 min-w-[150px] py-1.5" placeholder="新密码（≥8 位，数字+字母/符号）" autocomplete="new-password">
@@ -1577,16 +1566,18 @@
                                     <input id="authClearPwd" type="password" class="modal-input text-sm flex-1 min-w-[150px] py-1.5" placeholder="当前密码（清除前需要验证）" autocomplete="current-password">
                                     <button id="authClearBtn" class="btn-secondary text-xs" type="button" style="color:var(--rd-danger)">清除访问密码</button>
                                 </div>
-                                <div class="mt-2 set-note set-note-warn">
-                                    <p class="text-[11px] leading-relaxed set-warn-text">⚠️ 这个密码是<b>整台电脑的钥匙</b>，请用 ≥8 位、同时含数字和其他字符（字母或符号）的密码；连错会逐次延长锁定。修改后密码会写入 <code>data/config.json</code>（明文，注意 data/ 备份安全），旧版的 <code>auth.json</code> 兼容读取、改密后删除。忘记密码：改 <code>data/config.json</code> 的 <code>password</code> 并重启；没有写就删除数据目录下的 <code>auth.json</code> 后重启，再回这里设置。</p>
-                                    <p class="text-[11px] leading-relaxed set-warn-text mt-1">清除密码后回到「未设置」状态：本机与局域网设备打开应用都不再需要登录，任何能连到这个端口的人都能使用全部功能（含导出全部聊天数据）。只在确定这台机器与网络环境可信时清除。</p>
-                                </div>
                             </section>
 
                         <section id="externalSettingsSection" class="adv-group">
-                            <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 外部接口</div>
-                            <div class="rd-field-hint mb-2">
-                                把 QQ / 微信接进来，外部消息由 AI 自动回复。点末尾的「＋ 添加」弹出配置窗；多个平台可同时启用。全部是出站连接，不需要公网地址。
+                            <div class="modal-label flex items-center gap-2"><span class="text-accent">✦</span> 外部接口
+                                <span class="info-tip">
+                                    <button type="button" class="info-tip-btn" aria-expanded="false" aria-label="外部接口说明">!</button>
+                                    <span class="info-tip-src hidden">
+                                        <span class="block">把 QQ / 微信接进来，外部消息由 AI 自动回复。点末尾的「＋ 添加」弹出配置窗；多个平台可同时启用。全部是出站连接，不需要公网地址。</span>
+                                        <span class="block mt-1">外部消息复用「设置 → 模型」里的<b>默认对话模型</b>；换默认模型，这里跟着换。回复只发回对方，不写进本应用的对话记录。</span>
+                                        <span class="block mt-1">OneBot 由本项目监听地址，OneBot 实现用「WebSocket 客户端」连到该地址（反向 WebSocket）。微信 iLink 需要先扫码登录；QQ 官方机器人需要在开放平台配置好机器人并拿到 AppID / AppSecret。</span>
+                                    </span>
+                                </span>
                             </div>
 
                             <!-- 接口方块条：已添加的平台各一个方块，末尾是「＋ 添加」方块。
@@ -1653,15 +1644,13 @@
 
                                         <!-- OneBot v11 专属 -->
                                         <div id="externalPaneOneBot" class="ext-pane hidden">
-                                            <label class="ext-field-label">WebSocket 地址</label>
+                                            <label class="ext-field-label">监听地址（本项目监听，OneBot 实现用 WS 客户端连入）</label>
                                             <input id="externalWsUrl" type="text" class="modal-input text-sm w-full py-1.5"
                                                    placeholder="ws://127.0.0.1:3001" autocomplete="off" spellcheck="false">
-                                            <label class="ext-field-label">访问令牌（实现侧没设就留空）</label>
+                                            <p class="text-[11px] text-dim leading-relaxed mb-2">反向 WebSocket：在 NapCat / LLOneBot / go-cqhttp 里新增「WebSocket 客户端」指向这个地址；同机实现用 127.0.0.1，Docker / WSL 里的实现要把监听地址改成 0.0.0.0 并填宿主机 IP。</p>
+                                            <label class="ext-field-label">访问令牌（与 OneBot 实现侧填的一致，留空表示不校验）</label>
                                             <input id="externalToken_onebot11" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" type="text" class="modal-input text-sm w-full py-1.5 secret-input"
                                                    placeholder="未设置">
-                                            <label class="ext-field-label">机器人 QQ 号</label>
-                                            <input id="externalSelfId" type="text" class="modal-input text-sm w-full py-1.5"
-                                                   placeholder="留空则连上后自动读取" autocomplete="off" spellcheck="false">
                                         </div>
 
                                         <!-- 微信 iLink 专属 -->
@@ -1708,6 +1697,23 @@
                                                 <span>使用沙箱环境（调试用）</span>
                                             </label>
                                         </div>
+
+                                        <!-- 会话人设（三个平台共用，类似页面里的「会话人设」） -->
+                                        <div id="externalPersonaSection" class="ext-pane mt-2">
+                                            <label class="ext-field-label" for="externalCardSelect">会话人设（仅影响这个外部接口）</label>
+                                            <select id="externalCardSelect" class="modal-input text-sm w-full py-1.5" aria-label="外部接口人设"></select>
+                                            <div class="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2">
+                                                <div>
+                                                    <label for="externalWorldSetting" class="ext-field-label">独立世界观</label>
+                                                    <textarea id="externalWorldSetting" maxlength="400" class="modal-input text-sm w-full" placeholder="例如：这段对话发生在下着雪的钟表之城……"></textarea>
+                                                </div>
+                                                <div>
+                                                    <label for="externalCharacterPrompt" class="ext-field-label">独立人设补充</label>
+                                                    <textarea id="externalCharacterPrompt" maxlength="400" class="modal-input text-sm w-full" placeholder="例如：回复时更黏人一点，常用语气词「嘛」……"></textarea>
+                                                </div>
+                                            </div>
+                                            <p class="text-[11px] text-dim leading-relaxed mb-2">人设卡不选时跟随「人设与世界观」里的当前卡；独立世界观与人设补充只对这个外部接口生效，两项合计最多 400 字。</p>
+                                        </div>
                                     </div>
 
                                     <div class="ext-modal-foot">
@@ -1719,11 +1725,6 @@
                                         <button id="externalSaveBtn" class="ext-btn ext-btn-primary" type="button" hidden>保存并应用</button>
                                     </div>
                                 </div>
-                            </div>
-
-                            <div class="mt-2 set-note">
-                                <p class="text-[11px] leading-relaxed text-dim">外部消息复用「设置 → 模型」里的<b>默认对话模型</b>；换默认模型，这里跟着换。回复只发回对方，不写进本应用的对话记录。</p>
-                                <p class="text-[11px] leading-relaxed text-dim mt-1">OneBot 地址填本机或局域网上的实现即可，实现侧要先开启「正向 WebSocket 服务」。微信 iLink 需要先扫码登录；QQ 官方机器人需要在开放平台配置好机器人并拿到 AppID / AppSecret。</p>
                             </div>
                         </section>
                     </section>
@@ -1836,7 +1837,7 @@
                                     <option value="">全部模块</option>
                                 </select>
                                 <input id="logSearchInput" type="search" class="log-search" placeholder="搜索关键词…" aria-label="搜索日志正文">
-                                <label class="log-switch" title="隐藏对话正文（提问 / 回复摘要）—— 排查时想只看程序事件就打开它">
+                                <label class="log-switch" title="隐藏每次对话从「提问」到「回复」之间的过程日志（提问 / 回复本身保留）">
                                     <input id="logHideChat" type="checkbox">
                                     <span class="log-switch-track" aria-hidden="true"></span>
                                     <span class="log-switch-text">排除用户对话</span>
@@ -2300,7 +2301,6 @@
     <script defer src="/js/agent-tags.js"></script>
     <script defer src="/js/announcements.js"></script>
 <script defer src="/js/profile.js"></script>
-<script defer src="/js/bili-learning.js"></script>
 <script defer src="/js/memory.js"></script>
 <script defer src="/js/persistence.js"></script>
 <script defer src="/js/roleplay.js"></script>
@@ -2310,9 +2310,8 @@
     <script defer src="/js/agent-parse.js"></script>
 <script defer src="/js/agent-tasks.js"></script>
 <script defer src="/js/agent-result.js"></script>
-<script defer src="/js/agent-browser.js"></script>
-<script defer src="/js/agent-bili.js"></script>
 <script defer src="/js/agent-phone.js"></script>
+<script defer src="/js/agent-pc.js"></script>
 <script defer src="/js/agent-backend.js"></script>
 <script defer src="/js/agent-access.js"></script>
 <script defer src="/js/agent-nl.js"></script>
@@ -2386,6 +2385,7 @@
     <script defer src="/js/router.js"></script>
     <!-- unlock.js 必须排在 init.js 之前：init 在启动最前面就要 await 锁屏结果。 -->
     <script defer src="/js/unlock.js"></script>
+<script defer src="/js/info-tip.js"></script>
 <script defer src="/js/init.js"></script>
     <script defer src="/js/mobile-shell.js"></script>
 
@@ -2448,6 +2448,13 @@
                     <button type="button" class="agent-perm-act" data-perm-act="appSettings">打开应用信息</button>
                 </div>
 
+                <p class="text-[11px] text-dim leading-relaxed mt-3">
+                    这些<b>隐私数据</b>会进入对话上下文；能不能读到，只由系统权限决定。
+                </p>
+                <p class="text-[11px] text-dim leading-relaxed mt-1">
+                    <b>后台加锁</b>：允许自启动之后，还要在最近任务里把本应用<b>锁定 / 加锁</b>，
+                    否则划掉后台或系统清理时，定时任务不会到点醒来。
+                </p>
                 <p class="text-[11px] text-dim leading-relaxed mt-3">
                     绿点 = 已开启，红点 = 未开启，灰点 = 无法检测。<b>点「授权」会弹系统框</b>，不需要就点「拒绝」；
                     「去设置」会跳到对应系统页，需要你手动打开。
@@ -2523,6 +2530,14 @@
                     </select>
                 </div>
                 <div id="marketList" class="space-y-2"></div>
+                <div class="mt-4 border-t border-white/60 pt-3">
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <label for="marketRepo" class="text-[11px] text-dim flex-none">从 GitHub 仓库安装</label>
+                        <input id="marketRepo" autocomplete="off" type="text" class="modal-input text-xs flex-1 min-w-[170px]" placeholder="owner/repo 或仓库地址">
+                        <button type="button" id="marketRepoInstall" class="btn-secondary text-xs flex-none" style="padding:4px 10px" title="读取仓库根目录的 manifest.json 并安装">安装</button>
+                    </div>
+                    <p class="text-[10px] text-dim leading-relaxed mt-1.5">仓库根目录需有 manifest.json；代码未经商店审核，安装即信任它。</p>
+                </div>
                 <div class="flex items-center gap-2 mt-5">
                     <label for="marketUrl" class="text-[11px] text-dim flex-none">商店源</label>
                     <input id="marketUrl" autocomplete="off" type="text" class="modal-input text-xs flex-1 min-w-0" placeholder="https://xyz921746.github.io/web/store/index.json">

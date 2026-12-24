@@ -1,5 +1,5 @@
-// AI 联网搜索：服务商调用、失败分类、自动换家与结果格式化。与「浏览器」的分工：
-// 搜索是一问一答地取资料，只发一次 API（更快更省）；浏览器要开窗口交互。
+// AI 联网搜索：服务商调用、失败分类、自动换家与结果格式化。与「电脑屏幕操作」的分工：
+// 搜索是一问一答地取资料，只发一次 API（更快更省）；网页交互交给操作电脑屏幕。
 // 放在前端是因为 Key 是用户的（BYOK），/api/relay 只转发、不持有凭据，服务端不知道任何搜索服务商。
 
 /** 搜索结果里单条摘要的截断长度 —— 太长会把提示词撑爆，模型也读不完 */
@@ -198,7 +198,7 @@ async function webSearchQuery(query) {
     return first;
 }
 
-// 执行一次「联网搜索」操作（两条通道共用），约定同 runAgentBrowserOperation：
+// 执行一次「联网搜索」操作（两条通道共用）：
 // 工具通道由 runToolCalls 回灌 role:'tool'，标签通道自己插 + 续跑。
 async function runAgentWebSearch(args, traceItem) {
     const query = String((args && args.query) || '').trim();

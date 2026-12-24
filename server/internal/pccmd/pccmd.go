@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -32,6 +33,8 @@ type Result struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
 	TimedOut  bool   `json:"timedOut"`
+	Canceled  bool   `json:"canceled"`
+	Blocked   bool   `json:"blocked"`
 	Truncated bool   `json:"truncated"`
 	Shell     string `json:"shell"`
 }
@@ -109,6 +112,304 @@ func AvailableShells() []string {
 	return []string{"sh"}
 }
 
+// commitMessageRe 认 git commit 的内联消息参数（含 -am / -m"..."）；缺了它会拉起编辑器等输入。
+var commitMessageRe = mustRe(`(?i)(^|\s)(?:-[a-z]*m|--message(?:=|\s)|-F\b|--file(?:=|\s)|-C\b|--reuse-message(?:=|\s)|--no-edit\b)`)
+
+// DetectInteractive 找出会等待 stdin / 按键的命令。它们在没有终端的执行环境里只会挂到超时，
+// 还会留下占着管道的子进程，所以要在启动前拒绝，而不是交给超时兜底。
+func DetectInteractive(command string) string {
+	for _, segment := range splitCommandSegments(command) {
+		tokens := commandTokens(segment)
+		if len(tokens) == 0 {
+			continue
+		}
+		tokens = stripCommandPrefix(tokens)
+		if len(tokens) == 0 {
+			continue
+		}
+		head := programName(tokens[0])
+		args := tokens[1:]
+		if reason := interactiveHead(head, args); reason != "" {
+			return reason
+		}
+		if head == "git" && len(args) > 0 && strings.EqualFold(args[0], "commit") &&
+			!commitMessageRe.MatchString(" "+strings.Join(args, " ")+" ") {
+			return "git commit 缺少 -m/--message，会打开编辑器等待输入"
+		}
+		if head == "set" && len(args) > 0 && strings.HasPrefix(strings.ToLower(args[0]), "/p") {
+			return "set /p 会等待用户输入"
+		}
+	}
+	return ""
+}
+
+func splitCommandSegments(text string) []string {
+	var out []string
+	var buf strings.Builder
+	var quote rune
+	flush := func() {
+		out = append(out, buf.String())
+		buf.Reset()
+	}
+	for _, r := range text {
+		switch {
+		case quote != 0:
+			buf.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"':
+			quote = r
+			buf.WriteRune(r)
+		case r == '|' || r == ';' || r == '&' || r == '\n':
+			flush()
+		default:
+			buf.WriteRune(r)
+		}
+	}
+	flush()
+	return out
+}
+
+func commandTokens(segment string) []string {
+	var out []string
+	var buf strings.Builder
+	var quote rune
+	flush := func() {
+		if buf.Len() > 0 {
+			out = append(out, buf.String())
+			buf.Reset()
+		}
+	}
+	for _, r := range segment {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				buf.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case r == ' ' || r == '\t' || r == '\r':
+			flush()
+		default:
+			buf.WriteRune(r)
+		}
+	}
+	flush()
+	return out
+}
+
+// programName 取可执行名：去掉路径与 Windows 的 .exe/.com，避免 D:\tools\vim.exe 逃过判定。
+func programName(token string) string {
+	name := strings.ToLower(strings.TrimSpace(token))
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimSuffix(name, ".exe")
+	name = strings.TrimSuffix(name, ".com")
+	return name
+}
+
+var commandWrappers = map[string]bool{
+	"sudo": true, "doas": true, "env": true, "command": true,
+	"exec": true, "nohup": true, "nice": true, "time": true,
+}
+
+var wrapperValueOptions = map[string]map[string]bool{
+	"sudo": {"-u": true, "-g": true, "-p": true, "-c": true, "-C": true, "-h": true, "-r": true, "-t": true, "-U": true},
+	"nice": {"-n": true},
+	"env":  {"-u": true, "--unset": true},
+	"time": {"-f": true, "-o": true, "--format": true, "--output": true},
+}
+
+func stripCommandPrefix(tokens []string) []string {
+	i := 0
+	for i < len(tokens) {
+		if strings.Contains(tokens[i], "=") && !strings.HasPrefix(tokens[i], "-") &&
+			!strings.ContainsAny(tokens[i], "/\\") {
+			i++
+			continue
+		}
+		wrapper := programName(tokens[i])
+		if !commandWrappers[wrapper] {
+			break
+		}
+		i++
+		valueOptions := wrapperValueOptions[wrapper]
+		for i < len(tokens) && strings.HasPrefix(tokens[i], "-") {
+			option := strings.ToLower(tokens[i])
+			i++
+			if valueOptions[option] && i < len(tokens) {
+				i++
+			}
+		}
+	}
+	return tokens[i:]
+}
+
+func interactiveHead(head string, args []string) string {
+	if len(args) > 0 {
+		allInfo := true
+		for _, arg := range args {
+			if !isInfoFlag(arg) {
+				allInfo = false
+				break
+			}
+		}
+		if allInfo {
+			return ""
+		}
+	}
+	switch head {
+	case "vim", "vi", "nvim", "nano", "pico", "emacs", "ed", "joe", "micro", "kak":
+		return head + " 是交互式编辑器"
+	case "less", "more", "most", "pg":
+		return head + " 是交互式分页器"
+	case "top", "htop", "btop", "atop", "watch":
+		return head + " 会持续占用终端并等待交互"
+	case "man":
+		return "man 会打开分页器等待按键"
+	case "pause":
+		return "pause 会等待按键"
+	case "choice":
+		return "choice 会等待按键选择"
+	case "read", "read-host":
+		return head + " 会等待标准输入"
+	case "out-gridview":
+		return "Out-GridView 会打开交互窗口"
+	case "ssh":
+		if sshHasRemoteCommand(args) {
+			return ""
+		}
+		return "ssh 登录会话会等待密码或交互"
+	case "telnet", "ftp", "sftp":
+		return head + " 会话会等待交互"
+	case "mysql", "mariadb", "psql", "sqlite3", "redis-cli", "mongo", "mongosh":
+		if databaseNonInteractive(head, args) {
+			return ""
+		}
+		return head + " 默认进入交互终端"
+	case "python", "python3", "py", "node", "nodejs", "deno", "bun", "irb",
+		"php", "ruby", "perl", "lua", "julia", "rscript", "r":
+		if interpreterNonInteractive(args) {
+			return ""
+		}
+		return head + " 默认进入交互解释器"
+	case "cmd":
+		if hasAnyFold(args, "/c") {
+			return ""
+		}
+		return "cmd 默认进入交互 shell"
+	case "powershell", "pwsh":
+		if hasAnyFold(args, "-command", "-c", "-file", "-f", "-encodedcommand", "-e", "-ec") {
+			return ""
+		}
+		return head + " 默认进入交互 shell"
+	}
+	return ""
+}
+
+// sshHasRemoteCommand：host 之后还有非选项参数，说明是「登录后执行一条命令」。
+// 只有 host 的 ssh 会停在登录会话里等密码 / 指纹确认。
+func sshHasRemoteCommand(args []string) bool {
+	valueOptions := map[string]bool{
+		"-b": true, "-c": true, "-d": true, "-e": true, "-f": true, "-i": true,
+		"-j": true, "-l": true, "-m": true, "-o": true, "-p": true, "-s": true,
+		"-w": true, "-B": true, "-F": true, "-I": true, "-L": true, "-O": true,
+		"-Q": true, "-R": true, "-S": true, "-W": true,
+	}
+	hostSeen := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "-") {
+			if valueOptions[strings.ToLower(arg)] && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if !hostSeen {
+			hostSeen = true
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func databaseNonInteractive(head string, args []string) bool {
+	switch head {
+	case "mysql", "mariadb":
+		return hasAnyFold(args, "-e", "--execute", "--batch", "-B")
+	case "psql":
+		return hasAnyFold(args, "-c", "--command", "-f", "--file")
+	case "sqlite3":
+		return len(args) >= 2
+	case "redis-cli":
+		for _, arg := range args {
+			if !strings.HasPrefix(arg, "-") {
+				return true
+			}
+		}
+		return false
+	case "mongo", "mongosh":
+		return hasAnyFold(args, "--eval", "-e")
+	}
+	return false
+}
+
+func interpreterNonInteractive(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		if lower == "-i" || lower == "--interactive" {
+			return false
+		}
+	}
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		switch lower {
+		case "-c", "--command", "-e", "--eval", "-m", "--module", "-p", "--print", "-r", "--run":
+			return true
+		}
+		if isInfoFlag(arg) {
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return true
+		}
+	}
+	for _, arg := range args {
+		if !isInfoFlag(arg) {
+			return false
+		}
+	}
+	return true
+}
+
+func isInfoFlag(arg string) bool {
+	switch strings.ToLower(arg) {
+	case "-v", "--version", "-h", "--help", "-?":
+		return true
+	}
+	return false
+}
+
+func hasAnyFold(args []string, values ...string) bool {
+	for _, arg := range args {
+		lower := strings.ToLower(arg)
+		for _, value := range values {
+			if lower == strings.ToLower(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func BuildArgv(shell, command string) (string, []string) {
 	switch shell {
 	case "cmd":
@@ -126,6 +427,15 @@ func BuildArgv(shell, command string) (string, []string) {
 }
 
 func Run(command, shell, cwd string, timeout time.Duration) Result {
+	return RunContext(context.Background(), command, shell, cwd, timeout)
+}
+
+// RunContext 让调用方用请求上下文取消执行：取消会杀掉整棵进程树，而不是只杀 shell 本身。
+// 只杀父进程时，Windows 的 cmd / PowerShell 派生的子进程仍握着输出管道，界面会等到超时才停。
+func RunContext(parent context.Context, command, shell, cwd string, timeout time.Duration) Result {
+	if parent == nil {
+		parent = context.Background()
+	}
 	shells := AvailableShells()
 	selected := shells[0]
 	for _, candidate := range shells {
@@ -134,15 +444,26 @@ func Run(command, shell, cwd string, timeout time.Duration) Result {
 			break
 		}
 	}
+	if reason := DetectInteractive(command); reason != "" {
+		return Result{Shell: selected, Blocked: true, Stderr: "这条命令会等待交互输入，无法在后台执行：" + reason}
+	}
 	if timeout <= 0 {
 		timeout = Timeout
 	}
 	file, args := BuildArgv(selected, command)
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, file, args...)
 	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), "PAGER=cat", "GIT_PAGER=cat", "LESS=FRX")
+	tree := newProcessTree()
+	defer tree.close()
+	tree.prepare(cmd)
+	cmd.Cancel = func() error {
+		tree.kill(cmd)
+		return nil
+	}
 	// 命令派生的后台孙进程会握住输出管道，进程退出后 Run 仍会等 io 拷贝结束；
 	// WaitDelay 给这段等待一个上限，避免命令本身结束了却永不返回。
 	cmd.WaitDelay = 5 * time.Second
@@ -152,12 +473,27 @@ func Run(command, shell, cwd string, timeout time.Duration) Result {
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return Result{
+			Shell:  selected,
+			Stderr: strings.TrimSpace(err.Error()),
+		}
+	}
+	tree.attach(cmd.Process.Pid)
+	err := cmd.Wait()
 	result := Result{
 		Shell:     selected,
 		Stdout:    stdout.String(),
 		Stderr:    stderr.String(),
 		Truncated: stdout.truncated || stderr.truncated,
+	}
+	if parent.Err() == context.Canceled {
+		result.Canceled = true
+		result.Stderr = strings.TrimSpace(result.Stderr)
+		if result.Stderr == "" {
+			result.Stderr = "命令已取消。"
+		}
+		return result
 	}
 	if ctx.Err() == context.DeadlineExceeded {
 		result.TimedOut = true
@@ -184,8 +520,13 @@ func Run(command, shell, cwd string, timeout time.Duration) Result {
 }
 
 func FormatResult(result Result) string {
+	if result.Blocked {
+		return "⚠️ " + strings.TrimSpace(result.Stderr)
+	}
 	lines := []string{"shell：" + result.Shell}
-	if result.TimedOut {
+	if result.Canceled {
+		lines = append(lines, "⚠️ 命令已取消。")
+	} else if result.TimedOut {
 		lines = append(lines, "⚠️ 命令超时，已被强制结束。")
 	} else if result.Code == nil {
 		lines = append(lines, "退出码：（无，进程被信号结束）")
