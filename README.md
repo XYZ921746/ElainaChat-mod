@@ -305,13 +305,37 @@ ElainaChat-mod/
 
 ## 👥 贡献者
 
-<a href="https://github.com/XYZ921746/ElainaChat-mod/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=XYZ921746/ElainaChat-mod" alt="Contributors" />
-</a>
-
-- [不会取名（XYZ921746）](https://github.com/XYZ921746)
-- [水星刚正（shuixinggangzheng）](https://github.com/shuixinggangzheng)
-- [Luca_Rocky（KaimeranFeran）](https://github.com/KaimeranFeran) —— 前置项目 [ElainaChat-Open](https://github.com/KaimeranFeran/ElainaChat-Open) 作者
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <a href="https://github.com/XYZ921746">
+        <img src="web/icons/contributor-xyz921746.jpg" alt="不会取名" width="96" height="96" />
+      </a>
+      <br />
+      <a href="https://github.com/XYZ921746"><b>不会取名</b></a>
+      <br />
+      <sub>XYZ921746</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://github.com/shuixinggangzheng">
+        <img src="web/icons/contributor-shuixinggangzheng.png" alt="水星刚正" width="96" height="96" />
+      </a>
+      <br />
+      <a href="https://github.com/shuixinggangzheng"><b>水星刚正</b></a>
+      <br />
+      <sub>shuixinggangzheng</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <a href="https://github.com/KaimeranFeran">
+        <img src="web/icons/contributor-kaimeranferan.png" alt="Luca_Rocky" width="96" height="96" />
+      </a>
+      <br />
+      <a href="https://github.com/KaimeranFeran"><b>Luca_Rocky</b></a>
+      <br />
+      <sub>KaimeranFeran · <a href="https://github.com/KaimeranFeran/ElainaChat-Open">ElainaChat-Open</a> 作者</sub>
+    </td>
+  </tr>
+</table>
 
 ## 🌟 Star History
 
