@@ -309,6 +309,10 @@ ElainaChat-mod/
   <img src="https://contrib.rocks/image?repo=XYZ921746/ElainaChat-mod" alt="Contributors" />
 </a>
 
+- [不会取名（XYZ921746）](https://github.com/XYZ921746)
+- [水星刚正（shuixinggangzheng）](https://github.com/shuixinggangzheng)
+- [Luca_Rocky（KaimeranFeran）](https://github.com/KaimeranFeran) —— 前置项目 [ElainaChat-Open](https://github.com/KaimeranFeran/ElainaChat-Open) 作者
+
 ## 🌟 Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=XYZ921746/ElainaChat-mod&type=date&legend=top-left)](https://www.star-history.com/#XYZ921746/ElainaChat-mod&type=date&legend=top-left)
