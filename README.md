@@ -305,17 +305,9 @@ ElainaChat-mod/
 
 ## 👥 贡献者
 
-<p align="center">
-  <a href="https://github.com/XYZ921746" title="不会取名">
-    <img src="web/icons/contributor-xyz921746.jpg" alt="不会取名" width="64" height="64" />
-  </a>
-  <a href="https://github.com/shuixinggangzheng" title="水星刚正">
-    <img src="web/icons/contributor-shuixinggangzheng.png" alt="水星刚正" width="64" height="64" />
-  </a>
-  <a href="https://github.com/KaimeranFeran" title="Luca_Rocky（KaimeranFeran）">
-    <img src="web/icons/contributor-kaimeranferan.png" alt="Luca_Rocky" width="64" height="64" />
-  </a>
-</p>
+<a href="https://github.com/XYZ921746/ElainaChat-mod/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=XYZ921746/ElainaChat-mod" alt="Contributors" />
+</a>
 
 ## 🌟 Star History
 
