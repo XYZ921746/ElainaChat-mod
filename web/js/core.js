@@ -34,9 +34,89 @@ if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout !== 'functi
 // 原生（Capacitor APK）Live2D 模型存储适配：APK 的本机服务不提供模型目录接口，/api/live2d/ 下接口在本机用 Capacitor Filesystem 实现。
 const IS_NATIVE_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 
+// 桌面壳有两种宿主：Windows C# 壳注入 chrome.webview，跨平台 MyGo 壳注入 window.mygo。
+// 平台判断只留在这个适配段（D5），页面其余地方读 ElainaRuntime / ElainaHost.shellBridge。
+const IS_MYGO_SHELL = (function () {
+    try {
+        return !!(window.mygo && typeof window.mygo.call === 'function');
+    } catch (e) { return false; }
+})();
+const IS_WEBVIEW2_SHELL = (function () {
+    try {
+        return !!(window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function');
+    } catch (e) { return false; }
+})();
+const IS_DESKTOP_SHELL = IS_MYGO_SHELL || IS_WEBVIEW2_SHELL;
+
+// MyGo 的绑定方法每次调用各跑在一条 goroutine 上，发往 Shell.Post 的消息必须按顺序落地
+// （桌宠挪窗的 start/move/end 一旦乱序就丢位移），所以页面侧串成一条 Promise 链。
+let mygoShellPostQueue = Promise.resolve();
+
 // 运行环境事实（D5）：平台分支判断留在这里，对外只暴露与平台无关的语义。
 window.ElainaRuntime = {
     get isNativeShell() { return IS_NATIVE_APP; },
+    get isDesktopShell() { return IS_DESKTOP_SHELL; },
+
+    // 桌面壳窗口控制：页面只调这些语义方法，壳协议（window-* 消息）只在这里和 core.js 的壳桥出现。
+    // 非桌面壳返回 null；壳侧处理见 dist/Windows/shell/Form1.cs 与 dist/Desktop/shell/shell.go。
+    get desktopShell() {
+        if (!IS_DESKTOP_SHELL) return null;
+        const bridge = window.ElainaHost && window.ElainaHost.shellBridge;
+        if (!bridge) return null;
+        return {
+            /** MyGo 壳有原生拖拽区与边缘缩放，页面不再自绘拖拽和 5px 缩放热区。 */
+            nativeChrome: IS_MYGO_SHELL,
+            minimize() { return bridge.post({ type: 'window-minimize' }); },
+            toggleMaximize() { return bridge.post({ type: 'window-toggle-maximize' }); },
+            close() { return bridge.post({ type: 'window-close' }); },
+            startDrag() { return bridge.post({ type: 'window-drag' }); },
+            startResize(dir, x, y) {
+                return bridge.post({
+                    type: 'window-resize-start',
+                    dir: String(dir || ''),
+                    x: Math.round(Number(x) || 0),
+                    y: Math.round(Number(y) || 0),
+                });
+            },
+            resizeTo(x, y) {
+                return bridge.post({
+                    type: 'window-resize-move',
+                    x: Math.round(Number(x) || 0),
+                    y: Math.round(Number(y) || 0),
+                });
+            },
+            endResize() { return bridge.post({ type: 'window-resize-end' }); },
+            /** MyGo 壳在最大化时拖动标题栏：系统标题栏会还原并跟随鼠标，页面顶栏需要自己补这一步。 */
+            startRestoreDrag(x, y) {
+                return bridge.post({
+                    type: 'window-restore-drag-start',
+                    x: Math.round(Number(x) || 0),
+                    y: Math.round(Number(y) || 0),
+                });
+            },
+            moveRestoreDrag(x, y) {
+                return bridge.post({
+                    type: 'window-restore-drag-move',
+                    x: Math.round(Number(x) || 0),
+                    y: Math.round(Number(y) || 0),
+                });
+            },
+            endRestoreDrag() { return bridge.post({ type: 'window-restore-drag-end' }); },
+            setBackground(color) { return bridge.post({ type: 'window-theme-bg', color: String(color || '') }); },
+            /** 订阅窗口最大化状态；先主动查询一次当前状态，返回退订函数。 */
+            onState(cb) {
+                const fn = typeof cb === 'function' ? cb : function () {};
+                const off = typeof bridge.onMessage === 'function'
+                    ? bridge.onMessage(function (data) {
+                        if (!data || data.type !== 'window-state') return;
+                        try { fn({ maximized: data.maximized === true }); } catch (e) { /* 单个订阅者出错不外抛 */ }
+                    })
+                    : function () {};
+                bridge.post({ type: 'window-state-query' });
+                return off;
+            },
+        };
+    },
 };
 const IS_MOBILE_DEVICE = (function () {
     try {
@@ -394,6 +474,64 @@ window.ElainaHost = {
         } catch (e) { return null; }
     },
 
+    // 主动消息（桌宠 / 定时提醒）：触发提示词不进入聊天记录，直接按当前角色与最近对话上下文生成一条回复；
+    // 插件判断是否说出口后，再用 append 落成一条普通 AI 消息（剥标签、落盘、渲染与主链路一致）。
+    get proactiveMessage() {
+        try {
+            if (typeof callAI !== 'function') return null;
+            return {
+                async generate(text, opts) {
+                    const o = opts || {};
+                    const options = {};
+                    if (o.imageDataUrl) options.imageDataUrl = String(o.imageDataUrl);
+                    if (o.maxTokens) options.maxTokens = o.maxTokens;
+                    if (o.signal) options.signal = o.signal;
+                    if (o.conversationId) options.conversationId = String(o.conversationId);
+                    const reply = await callAI(String(text == null ? '' : text), options);
+                    return String(reply == null ? '' : reply);
+                },
+                append(text, opts) {
+                    const o = opts || {};
+                    const raw = String(text == null ? '' : text);
+                    const clean = (window.ElainaTags && typeof window.ElainaTags.strip === 'function')
+                        ? window.ElainaTags.strip(raw)
+                        : raw.trim();
+                    if (!clean) return false;
+                    let conv = (typeof getCurrentConversation === 'function') ? getCurrentConversation() : null;
+                    if (o.conversationId && typeof state !== 'undefined' && state && Array.isArray(state.conversations)) {
+                        conv = state.conversations.find((x) => x && x.id === String(o.conversationId)) || null;
+                    }
+                    if (!conv) return false;
+                    if (!Array.isArray(conv.messages)) conv.messages = [];
+                    const aiMessage = {
+                        id: (typeof generateId === 'function') ? generateId() : ('proactive-' + Date.now()),
+                        role: 'ai',
+                        text: clean,
+                        timestamp: new Date().toLocaleTimeString(),
+                    };
+                    conv.messages.push(aiMessage);
+                    conv.updatedAt = new Date().toISOString();
+                    try { if (typeof saveConversations === 'function') saveConversations(); } catch (e) { /* 忽略 */ }
+                    try {
+                        if (typeof renderFolderList === 'function') renderFolderList();
+                        if (typeof updateCurrentConversationTitle === 'function') updateCurrentConversationTitle();
+                    } catch (e) { /* 忽略 */ }
+                    try {
+                        if (window.ElainaTags && typeof window.ElainaTags.drive === 'function') window.ElainaTags.drive(raw);
+                    } catch (e) { /* 忽略 */ }
+                    try {
+                        if (typeof state !== 'undefined' && state && state.currentConversationId === conv.id
+                            && !state.notesMode && !state.diaryMode && !state.memoryPageMode && !state.achievementsMode
+                            && typeof renderMessage === 'function') {
+                            renderMessage(aiMessage);
+                        }
+                    } catch (e) { /* 忽略 */ }
+                    return true;
+                },
+            };
+        } catch (e) { return null; }
+    },
+
     // 主题模板注册表（插件主题走 host.theme）；null 表示当前宿主没有主题系统。
     get theme() {
         try { return window.ElainaTheme || null; } catch (e) { return null; }
@@ -408,10 +546,35 @@ window.ElainaHost = {
         try { return window.ElainaAgentToolBridge || null; } catch (e) { return null; }
     },
 
-    // 桌面壳桥（WebView2 宿主才有）：插件要开原生透明置顶窗只能经这里，自己摸 window.chrome.webview
-    // 会把壳协议散进每个插件，壳改一次消息格式全坏。null = 当前不在壳里（纯浏览器），调用方自行兜底。
+    // 桌面壳桥（桌面壳里才有）：插件要开原生透明置顶窗只能经这里，自己摸 window.chrome.webview /
+    // window.mygo 会把壳协议散进每个插件，壳改一次消息格式全坏。null = 当前不在壳里（纯浏览器），调用方自行兜底。
     get shellBridge() {
         try {
+            if (IS_MYGO_SHELL) {
+                const rt = window.mygo;
+                return {
+                    /** 发一条扁平 JSON 消息给壳（壳侧只认白名单类型，未知类型忽略） */
+                    post(payload) {
+                        try {
+                            const raw = JSON.stringify(payload);
+                            mygoShellPostQueue = mygoShellPostQueue
+                                .then(function () { return rt.call('Shell.Post', raw); })
+                                .catch(function () { /* 单条失败不阻断后续消息 */ });
+                            return true;
+                        } catch (e) { return false; }
+                    },
+                    /** 订阅壳发来的消息（mod-window-closed 等）；返回退订函数 */
+                    onMessage(cb) {
+                        if (typeof rt.on !== 'function') return () => {};
+                        try {
+                            const off = rt.on('elaina:shell', (data) => {
+                                try { cb(data); } catch (e) { /* 单个订阅者出错不断其它 */ }
+                            });
+                            return typeof off === 'function' ? off : () => {};
+                        } catch (e) { return () => {}; }
+                    },
+                };
+            }
             const wv = window.chrome && window.chrome.webview;
             if (!wv || typeof wv.postMessage !== 'function') return null;
             return {

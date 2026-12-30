@@ -48,76 +48,80 @@ html.rd .conv-filter-btn { display: none; }
         border-bottom: 0 !important;
         border-radius: 0 !important;
         box-shadow: none !important;
-        padding: 10px 14px !important;
+        padding: 8px 10px !important;
+        gap: 6px !important;
         min-height: var(--ms-bar);
         background: var(--rd-surface) !important;
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
     }
 
-    /* 顶栏不画分割线（聊天 / 回忆共用这条顶栏）。redesign 的 html.rd #mainContent > header
-       带 !important 且比 html.rd #chatHeader 多一个元素、权重更高，这里用两个 id 才压得住。 */
-    html.rd #mainContent > #chatHeader { border-bottom: 0 !important; }
+    html.rd #mainContent > #chatHeader { border-bottom: 1px solid var(--rd-border) !important; }
 
-    /* 副标题（角色 · 模型）在窄屏保留：会话页需要它，和原型一致。 */
+    /* 宽屏金句胶囊在窄屏隐藏后，它的 flex-1 父容器仍是空的伸缩项，会把标题压成省略号。 */
+    html.rd #chatHeader > .flex-1 { display: none !important; }
+    html.rd #chatHeader .rd-header-copy { flex: 1 1 auto; min-width: 0; }
 
-    /* 宿主自己的顶栏按钮收进「更多」；插件插槽容器由 mobile-shell.js 整体搬进
-       「更多」的插件分组，插件注册的按钮也一起进去，插件代码不需要任何改动。 */
+    /* 顶栏图标统一去描边轻按钮，触控热区 36px；最右一格固定留给「更多」。 */
     html.rd #headerMemoryBtn,
     html.rd #headerAnnounceBtn,
     html.rd #headerThemeBtn,
-    html.rd #rdModelPill,
     html.rd #headerSettingsBtn { display: none !important; }
 
-    html.rd #mobileMoreBtn {
-        display: grid;
-        flex: none;
-        width: 34px;
-        height: 34px;
-        padding: 0;
-        place-items: center;
-        border: 1px solid var(--rd-border);
-        border-radius: var(--ms-radius-sm);
-        background: var(--rd-surface-2);
-        color: var(--rd-text-2);
-    }
-
-    html.rd #mobileMoreBtn svg { width: 18px; height: 18px; }
-
-    /* 公告铃铛：宿主自己那颗在窄屏收进「更多」，公告要留在显眼处。 */
-    html.rd #mobileAnnounceBtn {
-        display: grid;
+    html.rd #mobileMoreBtn,
+    html.rd #mobileAnnounceBtn,
+    html.rd #mobileBackBtn.is-visible,
+    html.rd #chatHeader .mh-act {
         position: relative;
-        flex: none;
-        width: 34px;
-        height: 34px;
-        padding: 0;
-        place-items: center;
-        border: 1px solid var(--rd-border);
-        border-radius: var(--ms-radius-sm);
-        background: var(--rd-surface-2);
-        color: var(--rd-text-2);
-        touch-action: manipulation;
-    }
-
-    html.rd #mobileAnnounceBtn svg { width: 18px; height: 18px; }
-
-    /* 进会话时汉堡让位给「返回列表」：窄屏的列表在首页，而不是常驻侧栏。 */
-    html.rd #mobileBackBtn.is-visible {
         display: grid;
         flex: none;
-        width: 34px;
-        height: 34px;
+        width: 36px;
+        height: 36px;
         padding: 0;
         place-items: center;
-        border: 1px solid var(--rd-border);
-        border-radius: var(--ms-radius-sm);
-        background: var(--rd-surface-2);
+        border: 0 !important;
+        border-radius: 10px;
+        background: transparent !important;
         color: var(--rd-text-2);
         touch-action: manipulation;
     }
 
-    html.rd #mobileBackBtn svg { width: 18px; height: 18px; }
+    html.rd #mobileMoreBtn:active,
+    html.rd #mobileAnnounceBtn:active,
+    html.rd #mobileBackBtn.is-visible:active,
+    html.rd #chatHeader .mh-act:active { background: var(--rd-hover) !important; color: var(--rd-text); }
+
+    html.rd #mobileMoreBtn svg,
+    html.rd #mobileAnnounceBtn svg,
+    html.rd #mobileBackBtn svg,
+    html.rd #chatHeader .mh-act svg { width: 20px; height: 20px; }
+
+    /* 会话页右上模型按钮与相邻轻图标同宽，点击开关会话设定；模型名由副标题显示，给标题让出宽度。 */
+    html.rd #chatHeader #rdModelPill {
+        display: inline-flex !important;
+        flex: none;
+        width: 36px;
+        min-width: 36px;
+        max-width: 36px;
+        height: 36px;
+        padding: 0;
+        border: 0 !important;
+        border-radius: 10px;
+        background: transparent !important;
+        box-shadow: none;
+        color: var(--rd-text-2);
+        align-items: center;
+        justify-content: center;
+    }
+
+    html.rd #chatHeader #rdModelPill .rd-model-dot,
+    html.rd #chatHeader #rdModelPill .rd-model-label,
+    html.rd #chatHeader #rdModelPill > svg { display: none !important; }
+    html.rd #chatHeader #rdModelPill .mm-pill-ic { display: grid; place-items: center; }
+    html.rd #chatHeader #rdModelPill .mm-pill-ic svg { width: 20px; height: 20px; }
+    html.rd #chatHeader #rdModelPill.is-open { background: var(--rd-accent-soft) !important; color: var(--rd-accent); }
+    html.rd #chatHeader #rdModelPill:active { background: var(--rd-hover) !important; }
+    html.rd #chatHeader:not(.is-conv) #rdModelPill { display: none !important; }
 
     /* 首页顶栏（对齐原型）：头像 + 问候 + 搜索 / 新建；插件与「更多」留给会话页。 */
     html.rd #mobileHomeAvatar {
@@ -151,22 +155,8 @@ html.rd .conv-filter-btn { display: none; }
         clip-path: circle(50% at 50% 50%);
     }
 
-    html.rd #mobileHomeActions { display: none; flex: none; align-items: center; gap: 4px; }
+    html.rd #mobileHomeActions { display: none; flex: none; align-items: center; gap: 2px; }
 
-    html.rd .mh-act {
-        display: grid;
-        place-items: center;
-        width: 34px;
-        height: 34px;
-        padding: 0;
-        border: 1px solid var(--rd-border);
-        border-radius: var(--ms-radius-sm);
-        background: var(--rd-surface-2);
-        color: var(--rd-text-2);
-        touch-action: manipulation;
-    }
-
-    html.rd .mh-act svg { width: 18px; height: 18px; }
     html.rd #mobileHomeGreeting { display: none; }
     html.rd .mh-hello { font-size: 16px; font-weight: 700; color: var(--rd-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     html.rd .mh-sub { margin-top: 2px; font-size: 11px; color: var(--rd-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -179,7 +169,7 @@ html.rd .conv-filter-btn { display: none; }
     html.rd #chatHeader.is-home #headerModSlot,
     html.rd #chatHeader.is-home #mobileMoreBtn { display: none !important; }
 
-    /* 回忆页（日记 / 记忆 / 语笺 / 成就）：顶栏只留「回忆 + 副标题」，
+    /* 回忆页（日记 / 记忆 / 语笺 / 成就）：顶栏只留「回忆 + 副标题」与右上公告，
        分类由下面的分段条承担，返回靠底栏。 */
     html.rd #chatHeader.is-pages #mobileMoreBtn { display: none !important; }
     html.rd #chatHeader.is-pages #currentConversationTitle,
@@ -559,24 +549,36 @@ html.rd .conv-filter-btn { display: none; }
     }
 
     #mobileNav button {
+        position: relative;
         flex: 1;
         min-width: 0;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 2px;
+        gap: 3px;
         border: 0;
         border-radius: var(--ms-radius-sm);
         background: transparent;
         color: var(--rd-text-3);
         font-family: inherit;
-        font-size: 9.5px;
+        font-size: 11px;
         touch-action: manipulation;
     }
 
-    #mobileNav button svg { width: 20px; height: 20px; }
-    #mobileNav button.active { color: var(--rd-accent); background: var(--rd-accent-soft); }
+    #mobileNav button svg { width: 21px; height: 21px; }
+    #mobileNav button.active { color: var(--rd-accent); background: transparent; font-weight: 600; }
+    #mobileNav button.active::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 50%;
+        width: 20px;
+        height: 3px;
+        transform: translateX(-50%);
+        border-radius: 0 0 4px 4px;
+        background: var(--rd-accent);
+    }
     /* 按下立刻变色：不等切页完成，手感上"点了就有反应"。 */
     #mobileNav button:active { color: var(--rd-accent); background: var(--rd-accent-soft); }
 
@@ -783,7 +785,8 @@ html.rd .conv-filter-btn { display: none; }
         text-overflow: ellipsis;
     }
 
-    html.rd .conv-filter-btn.is-filtered {
+    html.rd .conv-filter-btn.is-filtered,
+    html.rd .memory-toolbar .conv-filter-btn.is-filtered {
         border-color: var(--rd-accent-border);
         background: var(--rd-accent-soft);
         color: var(--rd-accent);
@@ -1171,13 +1174,14 @@ html.rd .conv-filter-btn { display: none; }
     body.mm-in-conv #mainContent { padding-bottom: 0 !important; }
 
     html.rd #inputBar {
-        padding: 10px 12px calc(12px + env(safe-area-inset-bottom)) !important;
+        padding: 8px 12px calc(10px + env(safe-area-inset-bottom)) !important;
         background: var(--rd-surface) !important;
         border-top: 1px solid var(--rd-border) !important;
     }
 
     html.rd .conversation-composer,
     html.rd .initial-composer-shell {
+        min-height: 0 !important;
         gap: 8px !important;
         padding: 0 !important;
         margin: 0 !important;
@@ -1190,12 +1194,11 @@ html.rd .conv-filter-btn { display: none; }
         -webkit-backdrop-filter: none !important;
     }
 
-    /* 原型里「＋」是一颗描边圆角方块，输入框自己带边框，麦克风是纯图标。 */
     html.rd #inputBar .composer-more-btn {
         width: 38px !important;
         height: 38px !important;
         padding: 0 !important;
-        border: 1px solid var(--rd-border) !important;
+        border: 0 !important;
         border-radius: 12px !important;
         background: var(--rd-surface-2) !important;
         color: var(--rd-text-2) !important;
@@ -1204,24 +1207,22 @@ html.rd .conv-filter-btn { display: none; }
 
     html.rd #inputBar #textInput,
     html.rd #initialState #initialTextInput {
+        min-height: 40px;
         border: 1px solid var(--rd-border) !important;
-        border-radius: 14px !important;
-        background: var(--rd-bg) !important;
-        padding: 11px 14px !important;
-        font-size: 13.5px !important;
+        border-radius: var(--rd-shape-input, 13px) !important;
+        background: var(--rd-surface-2) !important;
+        padding: 9px 12px !important;
+        font-size: 14px !important;
         outline: none !important;
     }
 
-    /* 首页那条输入框在窄屏只是一个"入口"：点一下就进对话，所以「＋」和麦克风都用不到 ——
-       前者里的「整理当前记忆 / 当前会话设定」都要求已经有一段会话，后者在还没决定聊什么之前也没有语境。
-       只留输入框本身；会话页的输入栏不受影响（那里三件都留着）。 */
+    /* 首页那条输入框在窄屏是一个"入口"：点一下滑入底部输入框开始草稿，
+       未建会话时只留输入框本身；会话页的输入栏保留「＋」与麦克风。 */
     html.rd #initialState .composer-tools,
     html.rd #initialState .composer-image-preview,
     html.rd #initialState .mic-btn,
     html.rd #initialState #initialSendBtn { display: none !important; }
 
-    /* 触屏点一下就围上一圈金色光环既不是"在输入中"的有用信息、又非常抢眼；
-       窄屏只留光标，边框与阴影都保持未聚焦时的样子。 */
     html.rd .initial-composer-shell:focus-within,
     html.rd .conversation-composer:focus-within {
         border-color: var(--rd-border) !important;
@@ -1237,51 +1238,70 @@ html.rd .conv-filter-btn { display: none; }
         box-shadow: none !important;
     }
 
-    html.rd #conversationHistory { padding: 16px 0 6px !important; }
+    html.rd #conversationHistory { padding: 14px 0 8px !important; }
 
-    /* AI 消息是「圆头像 + 气泡」，气泡里不写名字与秒级时间；
-       朗读 / 收藏那排挂在气泡下方，而不是压在气泡标题行里。 */
-    html.rd .message-item { padding: 0 !important; }
+    /* 消息流沿用桌面「气泡内名字 + 时间 + 收藏、左右对称头像」的结构：
+       行宽占满可用宽度，气泡圆角交给全局 --rd-shape-bubble（设置里的圆润 / 紧凑）。 */
+    html.rd .message-item { padding: 0 !important; margin: 0 !important; }
     html.rd .message-item-ai {
         display: flex;
+        flex-direction: row;
         align-items: flex-start;
-        gap: 9px;
-        padding: 0 14px 22px !important;
+        gap: 10px;
+        padding: 0 14px 14px !important;
     }
     html.rd .message-item-user {
         display: flex;
-        justify-content: flex-end;
-        padding: 0 14px 24px !important;
+        flex-direction: row-reverse;
+        align-items: flex-start;
+        justify-content: flex-start;
+        gap: 10px;
+        padding: 0 14px 14px !important;
     }
-    html.rd .message-item > .flex { flex: 1; min-width: 0; margin-bottom: 0 !important; }
-    html.rd .message-item-user > .flex { flex: 0 1 auto; max-width: 86%; }
-    html.rd .message-item > .flex > .flex-1 { min-width: 0; }
 
-    /* AI 头像在桌面 rd 里是绝对定位、悬在 46px 左留白上；窄屏消息行 padding 归零、行本身是 flex，
-       伪元素必须是文档流里的第一个 flex 子项才占得到位。
-       ≤620px 那条把伪元素 display:none 的规则（靠 mobile-shell 的装饰节点出头像）用 !important 顶回来。 */
-    html.rd #conversationHistory .message-item-ai::before {
+    html.rd #conversationHistory .message-item-ai::before,
+    html.rd #conversationHistory .message-item-user::before {
         position: static;
         display: grid !important;
         flex: none;
-        flex-basis: 30px;
-        width: 30px;
-        height: 30px;
+        width: 32px;
+        height: 32px;
+        flex-basis: 32px;
         margin-top: 2px;
+        border-radius: 10px;
     }
+
+    html.rd .message-item-ai > .flex {
+        flex: 1 1 auto;
+        width: auto !important;
+        min-width: 0;
+        margin-bottom: 0 !important;
+        gap: 0 !important;
+    }
+    html.rd .message-item-ai > .flex > .flex-1 { flex: 1 1 auto; min-width: 0; max-width: 100% !important; }
+
+    html.rd .message-item-user > .flex {
+        flex: 0 1 auto;
+        width: auto !important;
+        min-width: 0;
+        max-width: calc(100% - 42px) !important;
+        flex-direction: row;
+        justify-content: flex-end;
+        margin-bottom: 0 !important;
+        gap: 0 !important;
+    }
+    html.rd .message-item-user > .flex > .flex-1 { flex: 0 1 auto; min-width: 0; max-width: 100% !important; }
 
     html.rd .bubble-ai,
     html.rd .bubble-user {
         position: relative;
-        padding: 10px 14px !important;
-        box-shadow: 0 2px 8px rgba(60, 45, 20, .05) !important;
+        padding: 9px 12px !important;
+        box-shadow: var(--rd-shadow-1) !important;
     }
 
-    /* 原型的气泡带一个"指向说话人"的 5px 圆角，其余 16px。 */
-    html.rd .bubble-ai { border-radius: 5px 16px 16px 16px !important; }
-    html.rd .bubble-user { border-radius: 16px 5px 16px 16px !important; }
+    html.rd .bubble-ai p,
+    html.rd .bubble-user p { font-size: 14px !important; line-height: 1.65 !important; }
 
-    /* 会话页顶栏补回角色 · 模型那行（原型里名字下面写着"灰之魔女 · DeepSeek"）。 */
     html.rd #chatHeader.is-conv #rdHeaderSub {
         display: block !important;
         margin-top: 2px;
@@ -1294,40 +1314,51 @@ html.rd .conv-filter-btn { display: none; }
 
     html.rd .bubble-ai > .flex.items-center.gap-2,
     html.rd .bubble-user > .flex.items-center.gap-2 {
-        position: absolute;
-        left: 1px;
-        right: 1px;
-        bottom: -27px;
-        margin: 0 !important;
-        gap: 12px !important;
+        position: static;
+        margin: 0 0 6px !important;
+        gap: 6px !important;
         justify-content: flex-start;
+        flex-wrap: wrap;
     }
 
-    html.rd .bubble-user > .flex.items-center.gap-2 { justify-content: flex-end; }
+    html.rd .bubble-ai > .flex.items-center.gap-2 > .ai-speaker-name {
+        display: inline !important;
+        font-size: 11.5px !important;
+        font-weight: 600;
+        color: var(--rd-text-2);
+    }
 
-    /* 名字与时间在气泡里是重复信息（顶栏已经写了是谁），让位给正文。 */
-    html.rd .bubble-ai > .flex.items-center.gap-2 > .ai-speaker-name,
-    html.rd .bubble-ai > .flex.items-center.gap-2 > .text-xs.text-dim,
-    html.rd .bubble-user > .flex.items-center.gap-2 > span:first-child,
-    html.rd .bubble-user > .flex.items-center.gap-2 > span:nth-child(2) { display: none !important; }
+    html.rd .bubble-user > .flex.items-center.gap-2 > span:first-child {
+        display: inline !important;
+        font-size: 11.5px !important;
+        font-weight: 600;
+        color: var(--rd-user-text) !important;
+    }
+
+    html.rd .bubble-ai > .flex.items-center.gap-2 > .message-time,
+    html.rd .bubble-user > .flex.items-center.gap-2 > span.message-time {
+        display: inline !important;
+        font-size: 10px !important;
+    }
 
     html.rd .bubble-ai .message-action-btn,
     html.rd .bubble-user .message-action-btn {
-        padding: 0 !important;
+        padding: 1px 2px !important;
         background: transparent !important;
         color: var(--rd-text-3) !important;
-        font-size: 11.5px !important;
+        font-size: 10.5px !important;
         font-weight: 500 !important;
     }
 
+    html.rd .bubble-user .message-action-btn { color: var(--rd-user-text) !important; opacity: .8; }
+    html.rd .bubble-user .message-action-btn.text-warn { color: var(--rd-warn) !important; opacity: 1; }
     html.rd .bubble-ai .message-action-btn svg,
-    html.rd .bubble-user .message-action-btn svg { width: 14px; height: 14px; }
-    html.rd .bubble-ai .message-action-btn.ml-auto { margin-left: 0 !important; }
+    html.rd .bubble-user .message-action-btn svg { width: 13px; height: 13px; }
+    html.rd .bubble-ai .message-action-btn.ml-auto,
+    html.rd .bubble-user .message-action-btn.ml-auto { margin-left: auto !important; }
 
-    /* 语音条与气泡同宽内缩，别把圆角撑出直角。 */
-    html.rd .ai-voice-card { margin-top: 10px; }
+    html.rd .ai-voice-card { margin-top: 8px; }
 
-    /* 输入栏：麦克风是图标、发送是主色圆钮（原型里发送键只在有字时出现）。 */
     html.rd .mic-btn,
     html.rd .composer-more-btn {
         width: 38px !important;
@@ -1347,13 +1378,139 @@ html.rd .conv-filter-btn { display: none; }
         justify-content: center;
         padding: 0 !important;
         border: 0 !important;
-        border-radius: 14px !important;
+        border-radius: 12px !important;
         background: var(--rd-accent) !important;
         color: var(--rd-accent-contrast) !important;
     }
 
     html.rd .conversation-send-btn svg,
     html.rd #initialSendBtn svg { width: 18px; height: 18px; }
+
+    /* 回忆外层是实心胶囊分段；记忆页内层视图用底线 tab，与外层胶囊拉开视觉层级。 */
+    html.rd #memoryPage .memory-view-tabs {
+        align-self: stretch;
+        margin: 0 14px 4px;
+        padding: 0 4px !important;
+        gap: 18px !important;
+        border: 0 !important;
+        border-bottom: 1px solid var(--rd-border) !important;
+        border-radius: 0 !important;
+        background: transparent !important;
+    }
+    html.rd #memoryPage .memory-view-tab {
+        padding: 8px 2px 9px !important;
+        border-radius: 0 !important;
+        font-size: 12.5px !important;
+    }
+    html.rd #memoryPage .memory-view-tab.is-active {
+        color: var(--rd-accent) !important;
+        background: transparent !important;
+    }
+    html.rd #memoryPage .memory-view-tabs .mm-seg-thumb {
+        height: 3px !important;
+        top: auto !important;
+        bottom: -1px !important;
+        border-radius: 3px !important;
+    }
+
+    /* 会话设定卡在窄屏不垂挂绳、不随指针拖拽旋转，固定在顶栏与输入栏之间独立滚动。 */
+    html.rd #conversationPromptCard {
+        top: calc(var(--ms-bar) + 6px);
+        left: 10px;
+        right: 10px;
+        width: auto;
+        max-height: calc(100dvh - var(--ms-bar) - 92px - 24px - env(safe-area-inset-bottom, 0px));
+        z-index: 100002;
+    }
+    html.rd #conversationPromptCard .conversation-prompt-hang,
+    html.rd #conversationPromptCard.has-hang .conversation-prompt-hang,
+    html.rd #conversationPromptCard .conversation-prompt-hole,
+    html.rd #conversationPromptCard.has-hang .conversation-prompt-hole { display: none !important; }
+    html.rd #conversationPromptCard .conversation-prompt-drag { transform: none !important; }
+    html.rd #conversationPromptCard .conversation-prompt-shell { border-radius: 18px; }
+    html.rd #conversationPromptCard .conversation-prompt-head {
+        cursor: default;
+        touch-action: pan-y;
+        padding: 12px 14px 10px;
+    }
+    html.rd #conversationPromptCard .conversation-prompt-body { padding: 12px 14px 16px; }
+    html.rd #conversationPromptCard .conversation-prompt-lead { display: none; }
+    html.rd #conversationPromptCard .conversation-prompt-body > div,
+    html.rd #conversationPromptCard .conversation-prompt-body > .mt-4 { margin-top: 10px !important; }
+    html.rd #conversationPromptCard .conversation-prompt-body > div:first-child { margin-top: 0 !important; }
+    html.rd #conversationPromptCard .conversation-prompt-body label { margin-bottom: 3px !important; }
+    html.rd #conversationPromptCard .guide-field-hint { margin: 3px 0 0 !important; font-size: 10px !important; line-height: 1.4 !important; }
+    html.rd #conversationPromptCard #conversationWorldInput,
+    html.rd #conversationPromptCard #conversationCharacterInput { height: 60px !important; min-height: 60px !important; }
+
+    /* 分区深链把节点搬进 #settingsSubpage 后脱离 #tab-advanced 祖先，卡片样式需在二级页容器下同样生效。 */
+    html.rd #settingsSubpage .ext-strip {
+        display: flex;
+        gap: 8px;
+        margin: 4px 0 10px;
+        padding: 2px 2px 8px;
+        list-style: none;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+    }
+    html.rd #settingsSubpage .ext-tile-item { flex: 0 0 auto; }
+    html.rd #settingsSubpage .ext-tile {
+        width: 92px;
+        min-height: 118px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        padding: 12px 8px 10px;
+        border: 1px solid var(--rd-border);
+        border-radius: 14px;
+        background: var(--rd-surface);
+        color: inherit;
+        font-family: inherit;
+        text-align: center;
+        cursor: pointer;
+    }
+    html.rd #settingsSubpage .ext-tile.is-active { border-color: var(--rd-accent); background: var(--rd-accent-soft); }
+    html.rd #settingsSubpage .ext-tile-icon {
+        flex: none;
+        width: 40px;
+        height: 40px;
+        padding: 5px;
+        border: 1px solid var(--rd-border);
+        border-radius: 11px;
+        background: #fff;
+        object-fit: contain;
+    }
+    html.rd #settingsSubpage .ext-tile-icon.is-avatar { padding: 0; border-radius: 50%; object-fit: cover; }
+    html.rd #settingsSubpage .ext-tile-name {
+        max-width: 100%;
+        font-size: 11.5px;
+        line-height: 1.3;
+        font-weight: 600;
+        color: var(--rd-text);
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        min-height: 2.6em;
+    }
+    html.rd #settingsSubpage .ext-tile-badge {
+        margin-top: auto;
+        font-size: 10px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--rd-border);
+        color: var(--rd-text-3);
+        background: var(--rd-surface-2);
+    }
+    html.rd #settingsSubpage .ext-tile-badge-on { color: var(--rd-accent); border-color: var(--rd-accent-border); }
+    html.rd #settingsSubpage .ext-tile-badge-err { color: var(--rd-danger); border-color: var(--rd-danger-border); background: var(--rd-danger-soft); }
+    html.rd #settingsSubpage .ext-tile-add { justify-content: center; gap: 4px; border-style: dashed; color: var(--rd-text-3); }
+    html.rd #settingsSubpage .ext-tile-plus { font-size: 24px; line-height: 1; }
+    html.rd #settingsSubpage .ext-tile-add .ext-tile-name { color: inherit; font-weight: 500; }
 }
 
 /* 9 · 「我的」整页 */
@@ -1378,9 +1535,12 @@ html.rd .conv-filter-btn { display: none; }
         flex: 1;
         min-height: 0;
         overflow-y: auto;
-        /* 页头没了，顶部安全区改由滚动区自己撑出来 */
-        padding: calc(14px + env(safe-area-inset-top, 0px)) 14px calc(20px + env(safe-area-inset-bottom));
+        padding: calc(10px + env(safe-area-inset-top, 0px)) 14px calc(20px + env(safe-area-inset-bottom));
     }
+
+    #mobileMine .mm-page-head { padding: 4px 4px 12px; }
+    #mobileMine .mm-ph-title { font-size: 20px; font-weight: 700; line-height: 1.2; color: var(--rd-text); }
+    #mobileMine .mm-ph-sub { margin-top: 3px; font-size: 11px; color: var(--rd-text-3); }
 
     #mobileMine .mm-profile {
         display: flex;

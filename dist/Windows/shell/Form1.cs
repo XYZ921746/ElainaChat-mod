@@ -115,6 +115,7 @@ public class Form1 : Form
         _shell = shell;
         Text = _shell?.AppName ?? "MiniBrowser";
         Font = new Font("Segoe UI", 9F);
+        if (_shell is not null) FormBorderStyle = FormBorderStyle.None;
         ClientSize = new Size(1152, 720);
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(520, 360);
@@ -123,11 +124,10 @@ public class Form1 : Form
 
         if (_shell is not null)
         {
-            // 应用壳模式：用系统原生标题栏 —— 圆角、阴影、系统三键、悬停最大化出分屏、
-            // 拖到屏幕边缘吸附都由 Windows 提供；自绘标题栏与边缘热区那套已移除。
-            // 应用图标由 Icon 提供，原生标题栏左侧显示 app.ico。
-            BackColor = PageBack;
-            _shellPanel = new Panel { Dock = DockStyle.Fill, BackColor = PageBack };
+            // 应用壳模式：窗口无系统边框，标题栏与三键由页面顶栏的控件承担（见 WndProc 的
+            // WM_NCCALCSIZE 与 OnShellWebMessage 的 window-* 消息）。
+            BackColor = _pageBack;
+            _shellPanel = new Panel { Dock = DockStyle.Fill, BackColor = _pageBack };
             Controls.Add(_shellPanel);
             try
             {
@@ -206,6 +206,12 @@ public class Form1 : Form
         ModWindows.CloseAll();
         _shell?.Shutdown();
         base.OnFormClosed(e);
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (_shell is not null) NotifyWindowState(false);
     }
 
     protected override async void OnLoad(EventArgs e)
@@ -295,7 +301,7 @@ public class Form1 : Form
         if (_shell is not null)
         {
             // resize 时未渲染的边缘区域显示此颜色（默认透明会在深色背景上呈黑边）
-            wv.DefaultBackgroundColor = PageBack;
+            wv.DefaultBackgroundColor = _pageBack;
         }
         TabPage? page = null;
 
@@ -454,6 +460,35 @@ public class Form1 : Form
             case "mod-window-focus-main":
                 ShowFromTray();
                 break;
+            case "window-minimize":
+                WindowState = FormWindowState.Minimized;
+                break;
+            case "window-toggle-maximize":
+                WindowState = WindowState == FormWindowState.Maximized
+                    ? FormWindowState.Normal
+                    : FormWindowState.Maximized;
+                break;
+            case "window-close":
+                Close();
+                break;
+            case "window-drag":
+                BeginNativeWindowDrag();
+                break;
+            case "window-resize-start":
+                BeginResize(ShellMsg.Str(json, "dir") ?? "", ShellMsg.Int(json, "x", 0), ShellMsg.Int(json, "y", 0));
+                break;
+            case "window-resize-move":
+                ContinueResize(ShellMsg.Int(json, "x", 0), ShellMsg.Int(json, "y", 0));
+                break;
+            case "window-resize-end":
+                _resizing = false;
+                break;
+            case "window-state-query":
+                NotifyWindowState(true);
+                break;
+            case "window-theme-bg":
+                ApplyThemeBackground(ShellMsg.Str(json, "color"));
+                break;
         }
     }
 
@@ -580,14 +615,88 @@ public class Form1 : Form
 
     #region 应用壳模式的窗口外观
 
-    // 放大窗口时新暴露区域短暂露出壳底色，用接近页面的米色避免黑影观感
-    private static readonly Color PageBack = Color.FromArgb(245, 240, 232);
+    // 无边框窗口在缩放/最大化瞬间新暴露的区域会露出壳底色；页面会发当前主题底色过来（ApplyThemeBackground），
+    // 这个默认值只在页面加载前短暂使用，用接近页面的米色避免黑影观感。
+    private Color _pageBack = Color.FromArgb(245, 240, 232);
+
+    private const int WS_MINIMIZEBOX = 0x00020000;
+    private const int WS_MAXIMIZEBOX = 0x00010000;
+    private const int WS_SYSMENU = 0x00080000;
+    private const int CS_DROPSHADOW = 0x00020000;
+    private const int WM_NCLBUTTONDOWN = 0x00A1;
+    private const int WM_NCCALCSIZE = 0x0083;
+    private const int WM_GETMINMAXINFO = 0x0024;
+    private const int HTCAPTION = 2;
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MINMAXINFO
+    {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public RECT rcMonitor;
+        public RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hWnd, int attr, ref int value, int size);
 
-    /// <summary>把系统标题栏切成深色，和页面配色一致（Win10 1809 用 19，20 起为通用值）。
-    /// 失败不影响功能：浅色标题栏只是观感不同。</summary>
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            if (_shell is not null)
+            {
+                // 无边框窗口仍保留系统菜单与最小化/最大化能力（任务栏右键、系统命令可用），
+                // 标题栏与三键由页面绘制，非客户区在 WM_NCCALCSIZE 里归零。
+                cp.Style |= WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
+                cp.ClassStyle |= CS_DROPSHADOW;
+            }
+            return cp;
+        }
+    }
+
+    /// <summary>让系统绘制的窗口边缘与右键菜单跟随深色模式（Win10 1809 用 19，20 起为通用值）。
+    /// 失败不影响功能：浅色边缘只是观感不同。</summary>
     private void ApplyDarkTitleBar()
     {
         try
@@ -597,6 +706,154 @@ public class Form1 : Form
                 DwmSetWindowAttribute(Handle, 19, ref on, sizeof(int));
         }
         catch { }
+    }
+
+    /// <summary>无边框窗口最大化时由系统按工作区算边界：不盖住任务栏，也不因窗口边框越出屏幕。</summary>
+    private static void ApplyMaximizedToWorkArea(IntPtr hWnd, IntPtr lParam)
+    {
+        try
+        {
+            var monitor = MonitorFromWindow(hWnd, MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero) return;
+            var info = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+            if (!GetMonitorInfo(monitor, ref info)) return;
+            var mmi = (MINMAXINFO)Marshal.PtrToStructure(lParam, typeof(MINMAXINFO))!;
+            mmi.ptMaxPosition.X = info.rcWork.Left - info.rcMonitor.Left;
+            mmi.ptMaxPosition.Y = info.rcWork.Top - info.rcMonitor.Top;
+            mmi.ptMaxSize.X = info.rcWork.Right - info.rcWork.Left;
+            mmi.ptMaxSize.Y = info.rcWork.Bottom - info.rcWork.Top;
+            Marshal.StructureToPtr(mmi, lParam, false);
+        }
+        catch { }
+    }
+
+    /// <summary>页面顶栏的拖拽区按下并移动时经 window-drag 转到这里：无边框窗口没有系统标题栏可抓，
+    /// 交回系统执行原生移动循环。最大化时先放回鼠标所在比例位置的普通窗口（系统不会替无标题栏窗口还原）。</summary>
+    private void BeginNativeWindowDrag()
+    {
+        try
+        {
+            if (WindowState == FormWindowState.Maximized)
+            {
+                var cursor = Cursor.Position;
+                var wa = Screen.FromPoint(cursor).WorkingArea;
+                var restore = RestoreBounds;
+                var w = Math.Max(MinimumSize.Width, restore.Width > 0 ? restore.Width : ClientSize.Width);
+                var h = Math.Max(MinimumSize.Height, restore.Height > 0 ? restore.Height : ClientSize.Height);
+                var ratio = wa.Width > 0 ? (cursor.X - wa.Left) / (double)wa.Width : 0.5;
+                ratio = Math.Max(0.05, Math.Min(0.95, ratio));
+                var x = cursor.X - (int)Math.Round(w * ratio);
+                var y = cursor.Y - 16;
+                x = Math.Max(wa.Left, Math.Min(wa.Right - w, x));
+                y = Math.Max(wa.Top, Math.Min(wa.Bottom - 40, y));
+                WindowState = FormWindowState.Normal;
+                Bounds = new Rectangle(x, y, w, h);
+            }
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+        }
+        catch { }
+    }
+
+    /// <summary>页面边缘的 5px 热区按下时经 window-resize-start 转到这里；方向只认八向，其它输入忽略。
+    /// 不借助 WS_THICKFRAME 的原生缩放循环：那个样式会让无边框窗口每次最小化/还原都变大一圈。</summary>
+    private bool _resizing;
+    private string _resizeDir = "";
+    private Rectangle _resizeStartBounds;
+    private int _resizeStartX;
+    private int _resizeStartY;
+
+    private void BeginResize(string dir, int x, int y)
+    {
+        if (WindowState == FormWindowState.Maximized) return;
+        if (dir != "n" && dir != "s" && dir != "w" && dir != "e"
+            && dir != "nw" && dir != "ne" && dir != "sw" && dir != "se") return;
+        _resizing = true;
+        _resizeDir = dir;
+        _resizeStartBounds = Bounds;
+        _resizeStartX = x;
+        _resizeStartY = y;
+    }
+
+    private void ContinueResize(int x, int y)
+    {
+        if (!_resizing) return;
+        // 页面给的是 CSS 像素（DIP）；按当前显示器缩放换算成物理像素后才是窗口 Bounds 的单位。
+        var scale = DeviceDpi / 96.0;
+        var dx = (int)Math.Round((x - _resizeStartX) * scale);
+        var dy = (int)Math.Round((y - _resizeStartY) * scale);
+        var b = _resizeStartBounds;
+        var left = b.Left;
+        var top = b.Top;
+        var right = b.Right;
+        var bottom = b.Bottom;
+        if (_resizeDir.IndexOf('w') >= 0) left = Math.Min(right - MinimumSize.Width, b.Left + dx);
+        if (_resizeDir.IndexOf('e') >= 0) right = Math.Max(left + MinimumSize.Width, b.Right + dx);
+        if (_resizeDir.IndexOf('n') >= 0) top = Math.Min(bottom - MinimumSize.Height, b.Top + dy);
+        if (_resizeDir.IndexOf('s') >= 0) bottom = Math.Max(top + MinimumSize.Height, b.Bottom + dy);
+        Bounds = new Rectangle(left, top, right - left, bottom - top);
+    }
+
+    private bool _lastMaximized;
+
+    /// <summary>把当前最大化状态发给页面（刷新后的页面会主动查询）；值没变时不重复发。
+    /// 最小化不算退出最大化：从任务栏还原后窗口仍会是最大化，图标要沿用原来的状态。</summary>
+    private void NotifyWindowState(bool force)
+    {
+        if (WindowState == FormWindowState.Minimized && !force) return;
+        var maximized = WindowState == FormWindowState.Maximized;
+        if (!force && maximized == _lastMaximized) return;
+        _lastMaximized = maximized;
+        try
+        {
+            CurrentCore?.PostWebMessageAsJson(
+                "{\"type\":\"window-state\",\"maximized\":" + (maximized ? "true" : "false") + "}");
+        }
+        catch { }
+    }
+
+    /// <summary>页面把当前主题背景色写过来，让缩放/最大化时露出的窗口底色与页面一致；只认 #RRGGBB 与 rgb()。</summary>
+    private void ApplyThemeBackground(string? raw)
+    {
+        if (!TryParseColor(raw, out var color)) return;
+        _pageBack = color;
+        BackColor = color;
+        if (_shellPanel is not null) _shellPanel.BackColor = color;
+        if (_shellWeb is not null)
+        {
+            try { _shellWeb.DefaultBackgroundColor = color; } catch { }
+        }
+    }
+
+    private static bool TryParseColor(string? raw, out Color color)
+    {
+        color = Color.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var s = raw.Trim();
+        if (s.StartsWith("#", StringComparison.Ordinal) && s.Length == 7)
+        {
+            if (int.TryParse(s.Substring(1, 2), System.Globalization.NumberStyles.HexNumber, null, out var hr)
+                && int.TryParse(s.Substring(3, 2), System.Globalization.NumberStyles.HexNumber, null, out var hg)
+                && int.TryParse(s.Substring(5, 2), System.Globalization.NumberStyles.HexNumber, null, out var hb))
+            {
+                color = Color.FromArgb(hr, hg, hb);
+                return true;
+            }
+            return false;
+        }
+        if (s.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase) && s.EndsWith(")", StringComparison.Ordinal))
+        {
+            var parts = s.Substring(4, s.Length - 5).Split(',');
+            if (parts.Length == 3
+                && int.TryParse(parts[0].Trim(), out var r) && r >= 0 && r <= 255
+                && int.TryParse(parts[1].Trim(), out var g) && g >= 0 && g <= 255
+                && int.TryParse(parts[2].Trim(), out var b) && b >= 0 && b <= 255)
+            {
+                color = Color.FromArgb(r, g, b);
+                return true;
+            }
+        }
+        return false;
     }
 
     #endregion
@@ -665,6 +922,20 @@ public class Form1 : Form
             // 另一个进程被双击启动：唤出本实例的窗口
             ShowFromTray();
             return;
+        }
+        if (_shell is not null)
+        {
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
+            {
+                // 客户区铺满整窗：系统标题栏与边框不再占位，按钮由页面绘制；
+                // 最大化时的边界由 WM_GETMINMAXINFO 按工作区约束。
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_GETMINMAXINFO)
+            {
+                ApplyMaximizedToWorkArea(m.HWnd, m.LParam);
+            }
         }
         base.WndProc(ref m);
     }

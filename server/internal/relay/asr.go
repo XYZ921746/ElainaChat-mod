@@ -1,21 +1,27 @@
 package relay
 
-// 语音转文字代理：阿里百炼与小米 MiMo 的请求体形状不同，且阿里按模型家族分两种
-// 互不兼容的体（qwen3 与 qwen-audio/fun-asr），都收在服务端。
+// 语音转文字代理：阿里百炼、小米 MiMo 与 OpenAI 兼容 /audio/transcriptions 的请求形状不同，
+// 且阿里按模型家族分两种互不兼容的体（qwen3 与 qwen-audio/fun-asr），都收在服务端。
 // 「音频里没有人声」在阿里 3.x 上回 HTTP 400 + NO_WORDS：这不是失败，归成空文本，
 // 否则「测试」按钮的 0.5 秒静音会把有效 Key 误报成错误。
 
 import (
+	"bytes"
+	"encoding/base64"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"strings"
 )
 
 const (
-	aliyunASRDefaultURL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
-	aliyunASRDefaultMod = "qwen3-asr-flash"
-	mimoASRDefaultBase  = "https://api.xiaomimimo.com"
-	mimoASRDefaultModel = "mimo-v2.5-asr"
-	asrSampleRate       = "16000"
+	aliyunASRDefaultURL   = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+	aliyunASRDefaultMod   = "qwen3-asr-flash"
+	mimoASRDefaultBase    = "https://api.xiaomimimo.com"
+	mimoASRDefaultModel   = "mimo-v2.5-asr"
+	openaiASRDefaultBase  = "https://api.openai.com/v1"
+	openaiASRDefaultModel = "whisper-1"
+	asrSampleRate         = "16000"
 )
 
 type asrRequest struct {
@@ -52,6 +58,8 @@ func (h *Handler) HandleProviderASR(w http.ResponseWriter, r *http.Request) {
 		h.handleAliyunASR(w, r, req)
 	case "mimo":
 		h.handleMimoASR(w, r, req)
+	case "openai-asr":
+		h.handleOpenAIASR(w, r, req)
 	default:
 		writeProviderFailure(w, http.StatusBadRequest, 0, codeUnsupportedFormat, "未知的语音转文字协议")
 	}
@@ -169,11 +177,73 @@ func (h *Handler) handleMimoASR(w http.ResponseWriter, r *http.Request, req asrR
 	})
 }
 
-// asrText 提取识别文本：choices[0].message.content（数组时取各段 text 拼接）或 output.text。
+func (h *Handler) handleOpenAIASR(w http.ResponseWriter, r *http.Request, req asrRequest) {
+	base := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if strings.HasSuffix(strings.ToLower(base), "/audio/transcriptions") {
+		base = strings.TrimRight(base[:len(base)-len("/audio/transcriptions")], "/")
+	}
+	if base == "" {
+		base = openaiASRDefaultBase
+	}
+	if !versionSuffixRe.MatchString(base) {
+		base += "/v1"
+	}
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = openaiASRDefaultModel
+	}
+	audio, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.Audio))
+	if err != nil || len(audio) == 0 {
+		writeProviderFailure(w, http.StatusBadRequest, 0, codeMissingInput, "录音音频格式无效")
+		return
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	_ = writer.WriteField("model", model)
+	_ = writer.WriteField("response_format", "json")
+	header := textproto.MIMEHeader{}
+	header.Set("Content-Disposition", `form-data; name="file"; filename="audio.wav"`)
+	header.Set("Content-Type", "audio/wav")
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		writeProviderFailure(w, http.StatusBadRequest, 0, codeBadRequest, "语音请求构造失败")
+		return
+	}
+	_, _ = part.Write(audio)
+	if err := writer.Close(); err != nil {
+		writeProviderFailure(w, http.StatusBadRequest, 0, codeBadRequest, "语音请求构造失败")
+		return
+	}
+	headers := map[string]string{
+		"Authorization": "Bearer " + req.Key,
+		"Content-Type":  writer.FormDataContentType(),
+	}
+	resp, written := h.fetchProvider(w, r, http.MethodPost, base+"/audio/transcriptions", headers, body.Bytes(), asrProxyTimeout, "ASR")
+	if written {
+		return
+	}
+	payload, parsed := decodeJSONObject(resp.Body)
+	if !isSuccessStatus(resp.Status) {
+		if parsed && isASRNoWords(payload, resp.Body) {
+			writeProviderJSON(w, http.StatusOK, map[string]any{"ok": true, "status": resp.Status, "text": ""})
+			return
+		}
+		writeUpstreamFailure(w, resp.Status, payload, resp.Body, "语音识别失败")
+		return
+	}
+	writeProviderJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "status": resp.Status, "text": asrText(payload),
+	})
+}
+
+// asrText 提取识别文本：choices[0].message.content（数组时取各段 text 拼接）、output.text 或顶层 text。
 func asrText(payload map[string]any) string {
 	var content any
 	if choices, ok := nestedValue(payload, "choices").([]any); ok && len(choices) > 0 {
 		content = nestedValue(choices[0], "message", "content")
+	}
+	if content == nil {
+		content = payload["text"]
 	}
 	if content == nil {
 		content = nestedValue(payload, "output", "text")

@@ -507,7 +507,9 @@ async function caseModelList(c) {
         check('★ 探测只走 GET 模型列表（getJsonFromDevice）', /getJsonFromDevice\(/.test(bodyCode), true);
         check('★ 用 /models 端点判定，不靠对话响应', /\/models/.test(body), true);
         check('★★ 空模型列表不算命中（有些网关对任何路径都回 200 + 空 data）',
-            /parseModelList\(result\.payload\)[\s\S]{0,120}if \(models\.length\)/.test(body), true);
+            /parseModelList\(result\.payload\)[\s\S]{0,160}if \(parsed\.models\.length\)/.test(body), true);
+        check('探测命中把模型显示名一并交给候选清单',
+            /modelNames:\s*parsed\.modelNames/.test(body), true);
         check('401 不抢判（先鉴权后路由的网关对任何路径都回 401）',
             /result\.status === 401[\s\S]{0,200}if \(!evidence\) evidence =/.test(body), true);
         // 历史数据：地址形态与所存协议明显矛盾时纠正（否则改了代码，老条目照样 404）。
@@ -624,10 +626,13 @@ async function caseModelList(c) {
         vm.runInContext('proxyQueue = ' + JSON.stringify(list) + ';', modelSandbox);
     };
 
-    setProxyResults([{ ok: true, status: 200, payload: { models: ['b-model', 'a-model'] } }]);
-    check('返回服务端解析好的模型列表',
+    setProxyResults([{ ok: true, status: 200, payload: {
+        models: ['b-model', 'a-model'],
+        modelNames: { 'b-model': 'B 显示名', 'a-model': 'a-model', 'x': 3 }
+    } }]);
+    check('返回服务端解析好的模型列表与显示名映射',
         await fetchModelList('https://api.deepseek.com/v1', 'sk-test', 'openai-compatible', { providerId: 'prov_1' }),
-        ['b-model', 'a-model']);
+        { models: ['b-model', 'a-model'], modelNames: { 'b-model': 'B 显示名' } });
     check('请求走 /api/provider/models', lastProxyCall().kind, 'models');
     check('端点由前端按规则算好再发', lastProxyCall().body.endpoint, 'https://api.deepseek.com/v1/models');
     check('保存过的提供商只带 keyRef', lastProxyCall().body.keyRef, 'provider:prov_1');
@@ -669,6 +674,30 @@ async function caseModelList(c) {
     try { await fetchModelList('https://api.deepseek.com', 'k', 'openai-compatible'); } catch (e) { emptyErr = e; }
     has('空列表明确报错（不静默当成功）', emptyErr && emptyErr.message, 'data 为空');
 
+    console.log('\n— 模型显示名（上游 display_name）—');
+    check('parseModelList 同时产出 id 列表与 display_name 映射',
+        parseModelList({ data: [
+            { id: 'group/deepseek', display_name: '111' },
+            { id: 'group/k3.2-flash', display_name: '222' },
+            { id: 'same', display_name: 'same' },
+            'plain'
+        ] }),
+        { models: ['group/deepseek', 'group/k3.2-flash', 'plain', 'same'], modelNames: { 'group/deepseek': '111', 'group/k3.2-flash': '222' } });
+    {
+        const lblSandbox = makeVmSandbox({});
+        vm.runInContext(
+            extractFnFrom(coreSrc, 'modelDisplayName') + '\n'
+                + extractFnFrom(readProviders(), 'chatModelLabel')
+                + '\nglobalThis.chatModelLabel = chatModelLabel;',
+            lblSandbox, { filename: 'core-chat.js#model-display-name' });
+        check('模型标签优先显示 display_name，请求标识仍取 id',
+            lblSandbox.chatModelLabel({ name: '网关', modelNames: { 'group/deepseek': '111' } }, 'group/deepseek'),
+            '网关 · 111');
+        check('没有 display_name 的模型仍显示 id',
+            lblSandbox.chatModelLabel({ name: '网关', modelNames: {} }, 'plain'),
+            '网关 · plain');
+    }
+
     void postCalls;
 }
 
@@ -685,6 +714,7 @@ async function checkModelFallbackSearchDOM(c, provSrc) {
         const source = [
             extractFnFrom(readFileSync(path.join(ROOT, 'web', 'js', 'ui.js'), 'utf8'), 'escapeHtml'),
             extractFnFrom(readFileSync(path.join(ROOT, 'web', 'js', 'core-chat.js'), 'utf8'), 'chatProviderById'),
+            extractFnFrom(readFileSync(path.join(ROOT, 'web', 'js', 'core-chat.js'), 'utf8'), 'modelDisplayName'),
             ...['chatModelKey', 'parseChatModelKey', 'chatModelLabel', 'chatModelPairOptions'].map((name) => extractFnFrom(readProviders(), name)),
             'let modelFallbackSearchQuery = \'\';',
             ...['modelProviderList', 'fallbackCandidatePairs', 'renderModelFallbackPanel', 'filterModelFallbackCandidates', 'bindModelFallbackPanel', 'addModelFallback', 'closeModelFallbackPanel'].map((name) => extractFnFrom(provSrc, name)),

@@ -63,10 +63,10 @@ func (h *Handler) HandleProviderModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		payload, parsed := decodeJSONObject(resp.Body)
-		models := parseModelList(payload)
+		models, modelNames := parseModelList(payload)
 		if len(models) > 0 {
 			writeProviderJSON(w, http.StatusOK, map[string]any{
-				"ok": true, "status": resp.Status, "models": models,
+				"ok": true, "status": resp.Status, "models": models, "modelNames": modelNames,
 			})
 			return
 		}
@@ -157,9 +157,12 @@ func anthropicModelsURLWithLimit(endpoint string) string {
 	return base + separator + "limit=1000" + fragment
 }
 
-func parseModelList(payload map[string]any) []string {
+// display_name 只是上游给的展示名，调用方请求模型时必须仍用 id；
+// 与 id 相同或空白的 display_name 不重复放进映射，省得页面分辨「真别名」还是回显。
+func parseModelList(payload map[string]any) ([]string, map[string]string) {
 	raw, _ := payload["data"].([]any)
 	models := make([]string, 0, len(raw))
+	names := make(map[string]string)
 	for _, item := range raw {
 		switch value := item.(type) {
 		case string:
@@ -169,11 +172,16 @@ func parseModelList(payload map[string]any) []string {
 		case map[string]any:
 			if id, ok := value["id"].(string); ok && strings.TrimSpace(id) != "" {
 				models = append(models, id)
+				if display, ok := value["display_name"].(string); ok {
+					if name := strings.TrimSpace(display); name != "" && name != id {
+						names[id] = name
+					}
+				}
 			}
 		}
 	}
 	sort.Strings(models)
-	return models
+	return models, names
 }
 
 // 模型列表失败的原因码：服务端只判定「是哪一种失败」并给出证据（URL、原文开头、

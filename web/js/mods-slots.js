@@ -7,6 +7,7 @@
         const guardMod = deps.guardMod;
         const guardModAsync = deps.guardModAsync;
         const resolveModAsset = deps.resolveModAsset;
+        const contributionSet = deps.contributionSet;
     /** 宿主挖好的插槽：插槽名 → 挂载实现 { mount(spec), note? } */
     const slotImpls = new Map();
 
@@ -40,7 +41,7 @@
             return table.get(key).handle;
         }
 
-        const entry = { modId, name, key, spec, mounted: null, active: false };
+        const entry = { modId, name, key, spec, mounted: null, active: false, disposed: false };
 
         function mountNow() {
             if (entry.mounted) return;
@@ -64,21 +65,27 @@
             entry.mounted = null;
         }
 
+        let c = null;
         const handle = {
             get el() { return entry.mounted ? entry.mounted.el : null; },
             /** 每项级插槽：宿主把 spec 渲染进某个容器时，靠它判断这项要不要参与 */
             get active() { return entry.active; },
             dispose() {
+                entry.disposed = true;
+                entry.active = false;
                 unmountNow();
                 const t = slotEntries.get(name);
                 if (t) t.delete(key);
+                // 贡献表里一并摘掉：否则下次 activateContributions 会把已经 dispose 的项重新挂载出来
+                if (typeof contributionSet === 'function' && c) contributionSet(modId).delete(c);
             },
         };
         entry.handle = handle;
         table.set(key, entry);
 
-        const c = {
+        c = {
             activate() {
+                if (entry.disposed) return;
                 entry.active = true;
                 // 每项级插槽没有"一次性的挂载"可做 —— 内容由宿主在渲染每一项时拉取
                 if (impl.item === true) { if (typeof impl.refresh === 'function') safely(() => impl.refresh(modId)); return; }

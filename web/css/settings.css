@@ -2293,7 +2293,7 @@ html.rd #settingsOverlay .model-add-kind-avatar {
 html.rd #settingsOverlay .model-add-kind-card b { font-size: 12.5px; font-weight: 600; }
 html.rd #settingsOverlay .model-add-kind-card > span:last-child { color: var(--rd-text-3); font-size: 11px; line-height: 1.5; }
 
-html.rd #settingsOverlay .model-add-preset-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+html.rd #settingsOverlay .model-add-preset-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 html.rd #settingsOverlay .model-add-preset {
     display: flex;
     align-items: flex-start;
@@ -3484,4 +3484,242 @@ html.rd #infoTipPopover code {
     background: var(--rd-accent-soft);
     color: var(--rd-accent);
     font-size: .94em;
+}
+
+/* 「我的模型」页：分类入口做成清晰的服务商目录，列表与详情收在同一块面板里，
+   让「先选哪类、再选哪家、最后改连接」的层级一眼可见。 */
+html.rd #settingsOverlay #settingsContent #tab-model.active-panel { max-width: 1180px; }
+html.rd #settingsOverlay #settingsContent #modelFilterNav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0 0 14px;
+}
+html.rd #settingsOverlay #settingsContent #modelFilterNav .model-filter-btn {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 58px;
+    padding: 9px 12px;
+    border: 1px solid var(--rd-border);
+    border-radius: 14px;
+    background: var(--rd-surface);
+    color: var(--rd-text-2);
+    text-align: left;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .03);
+}
+html.rd #settingsOverlay #settingsContent #modelFilterNav .model-filter-btn:hover {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-hover);
+    color: var(--rd-text);
+}
+html.rd #settingsOverlay #settingsContent #modelFilterNav .model-filter-btn.is-active {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+    color: var(--rd-accent);
+    box-shadow: 0 2px 8px var(--rd-accent-soft);
+}
+html.rd #settingsOverlay #settingsContent .model-filter-icon {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: 10px;
+    background: var(--rd-surface-2);
+    color: var(--rd-text-2);
+    font-size: 12px;
+    font-weight: 700;
+}
+html.rd #settingsOverlay #settingsContent .model-filter-btn.is-active .model-filter-icon {
+    background: var(--rd-surface);
+    color: var(--rd-accent);
+}
+html.rd #settingsOverlay #settingsContent .model-filter-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+html.rd #settingsOverlay #settingsContent .model-filter-name {
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+html.rd #settingsOverlay #settingsContent .model-filter-count {
+    color: var(--rd-text-3);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+}
+html.rd #settingsOverlay #settingsContent .model-filter-btn.is-active .model-filter-count {
+    color: var(--rd-accent);
+    opacity: .72;
+}
+
+html.rd #settingsOverlay #settingsContent #modelPageBody {
+    display: flex;
+    align-items: stretch;
+    height: auto;
+    min-height: 540px;
+    border: 1px solid var(--rd-border);
+    border-radius: 20px;
+    background: var(--rd-surface);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .03), 0 16px 36px rgba(0, 0, 0, .04);
+    overflow: hidden;
+}
+html.rd #settingsOverlay #settingsContent #modelPaneList {
+    width: 312px;
+    padding: 18px 14px;
+    border-right: 1px solid var(--rd-border);
+    background: var(--rd-surface-2);
+}
+html.rd #settingsOverlay #settingsContent #modelPaneDetail {
+    padding: 24px 28px 28px;
+    background: var(--rd-surface);
+}
+html.rd #settingsOverlay #settingsContent .model-pane-head {
+    min-height: 30px;
+    margin: 0 0 10px;
+    padding: 0 8px;
+}
+html.rd #settingsOverlay #settingsContent .model-pane-title {
+    color: var(--rd-text-3);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: .12em;
+    text-transform: uppercase;
+}
+html.rd #settingsOverlay #settingsContent .model-add-btn {
+    min-height: 28px;
+    padding: 0 11px;
+    border: 1px solid var(--rd-border);
+    border-radius: 999px;
+    background: var(--rd-surface);
+    color: var(--rd-text-2);
+    font-size: 11px;
+}
+html.rd #settingsOverlay #settingsContent .model-add-btn:hover {
+    border-color: var(--rd-accent-border);
+    background: var(--rd-accent-soft);
+    color: var(--rd-accent);
+}
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-row {
+    min-height: 62px !important;
+    margin-bottom: 6px;
+    padding: 10px 12px !important;
+    padding-right: 38px !important;
+    border: 1px solid transparent !important;
+    border-radius: 12px !important;
+    background: transparent !important;
+}
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-row:hover {
+    border-color: var(--rd-border) !important;
+    background: var(--rd-surface) !important;
+}
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-row.is-active {
+    border-color: var(--rd-accent-border) !important;
+    background: var(--rd-surface) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .05);
+}
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--rd-surface) !important;
+    font-size: 12.5px;
+}
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-row.is-active .prov-icon {
+    background: var(--rd-accent-soft) !important;
+}
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-name { font-size: 13px; }
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-desc { font-size: 10.5px; }
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-chev { display: none !important; }
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-del { right: 8px; }
+
+html.rd #settingsOverlay #settingsContent #tab-model #modelPaneDetail > section,
+html.rd #settingsOverlay #settingsContent #tab-model #modelPaneDetail > .prov-detail {
+    max-width: 760px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+html.rd #settingsOverlay #settingsContent #modelPaneDetail .prov-detail-head { margin: 0 0 18px; }
+html.rd #settingsOverlay #settingsContent #modelPaneDetail .prov-detail-title {
+    color: var(--rd-text);
+    font-size: 15px;
+    font-weight: 600;
+}
+html.rd #settingsOverlay #settingsContent .prov-detail-danger {
+    margin-top: 18px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--rd-border);
+}
+html.rd #settingsOverlay #settingsContent .prov-detail-danger .btn-secondary { color: var(--rd-danger) !important; }
+/* 对话提供商详情与其余详情一样直接嵌在右栏，不再额外套一层卡片。 */
+html.rd #settingsOverlay #settingsContent #tab-model #modelPaneDetail .chat-provider-card {
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+/* 非对话详情也用统一的提供商头部，页内那行旧标题只在手机顶栏取值时保留文本。 */
+html.rd #settingsOverlay #settingsContent #ttsProviderDetail .prov-detail-head,
+html.rd #settingsOverlay #settingsContent #asrProviderDetail .prov-detail-head,
+html.rd #settingsOverlay #settingsContent #embeddingProviderDetail .prov-detail-head,
+html.rd #settingsOverlay #settingsContent #rerankProviderDetail .prov-detail-head {
+    display: none !important;
+}
+html.rd #settingsOverlay #settingsContent .model-detail-empty { min-height: 420px; }
+html.rd #settingsOverlay #settingsContent .model-page-body .prov-empty {
+    padding: 18px 12px;
+    border: 1px dashed var(--rd-border);
+    border-radius: 12px;
+    text-align: center;
+}
+
+@media (max-width: 980px) {
+    html.rd #settingsOverlay #settingsContent #modelFilterNav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    html.rd #settingsOverlay #settingsContent #modelPageBody {
+        display: block !important;
+        min-height: 0;
+        border-radius: 18px;
+    }
+    html.rd #settingsOverlay #settingsContent #modelPaneList {
+        width: 100% !important;
+        padding: 10px 0 14px !important;
+        border-right: 0;
+        border-bottom: 1px solid var(--rd-border);
+        background: var(--rd-surface);
+    }
+    html.rd #settingsOverlay #settingsContent #modelPaneDetail { padding: 18px 16px 22px; }
+    html.rd #settingsOverlay #settingsContent .model-page-body .prov-row {
+        margin: 0 !important;
+        border-width: 0 0 1px !important;
+        border-radius: 0 !important;
+    }
+    html.rd #settingsOverlay #settingsContent .model-page-body .prov-chev {
+        display: inline-flex !important;
+        margin-right: 0;
+    }
+}
+@media (max-width: 980px) {
+    /* 手机上分类列表页没有栏头「＋新增」，把全局「添加模型」留作唯一入口。 */
+    html.rd #settingsOverlay #settingsContent #tab-model[data-model-view="providers"] .model-page-head {
+        display: flex !important;
+        align-items: center;
+        justify-content: flex-end;
+        padding: 0 2px 10px !important;
+        margin: 0 0 8px !important;
+    }
+    html.rd #settingsOverlay #settingsContent #tab-model[data-model-view="providers"] .model-page-head-copy { display: none !important; }
+    html.rd #settingsOverlay #settingsContent #tab-model[data-model-view="providers"] .model-add-primary {
+        width: auto !important;
+        margin-top: 0 !important;
+    }
+}
+@media (max-width: 560px) {
+    html.rd #settingsOverlay #settingsContent #modelFilterNav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    html.rd #settingsOverlay #settingsContent .model-filter-btn { min-height: 52px; padding: 8px 10px; }
+    html.rd #settingsOverlay #settingsContent .model-filter-name { font-size: 11.5px; }
 }

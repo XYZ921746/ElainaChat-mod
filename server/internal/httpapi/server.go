@@ -627,6 +627,9 @@ func (s *Server) handle(w *logWriter, r *http.Request) {
 	case pathname == "/api/plugins/open-folder" && r.Method == http.MethodPost:
 		s.handlePluginOpenFolder(w, r)
 		return
+	case pathname == "/api/plugins/reload" && r.Method == http.MethodPost:
+		s.handlePluginReload(w, r)
+		return
 	case pathname == "/api/skills" && r.Method == http.MethodGet:
 		s.handleSkillsList(w, r)
 		return

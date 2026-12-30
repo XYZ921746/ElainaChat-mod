@@ -21,6 +21,8 @@
 
 程序本体只内置**文字聊天 + Agent 能力**，角色的呈现方式与界面细节交给**可装可卸的扩展包（mod）**：宿主不认识任何具体插件，插件只通过一份收窄的 host API 与固定的宿主插槽接入。
 
+> 文档分工：本文面向用户与部署（功能、安装、目录概览）；跨边界契约、模块职责与构建操作见 [开发文档](开发文档.md)；开发规则（D 系列）与验证闸门见 [`AGENTS.md`](AGENTS.md)。
+
 ## 目录
 
 - [✨ 特色功能](#-特色功能)
@@ -66,7 +68,7 @@
 - **推理型网关兼容**：续跑输出预算独立放宽、思考参数自适应、空输出自动放宽重试。
 - **联网搜索与问用户**：内置 Tavily 与自定义搜索源；AI 拿不准时可用 `ask_user` 弹窗问用户（候选选项或自由输入）。
 - **MCP 客户端**：填一个地址（Streamable HTTP）或启动命令（stdio）接入 MCP 服务器，工具自动进 AI 能力清单；只做客户端，不暴露本机能力。
-- **语音**：云端 ASR（阿里百炼 / 小米 MiMo）与多服务商 TTS（MiMo / MiniMax 克隆音色 / Qwen-TTS / OpenAI 兼容）。
+- **语音**：云端 ASR（阿里百炼 / 小米 MiMo / OpenAI 兼容 Whisper）与多服务商 TTS（MiMo / MiniMax 克隆音色 / Qwen-TTS / OpenAI / Groq / 硅基流动）。
 - **定时任务**：对 AI 说「每天提醒我…」即建任务，到点以角色身份主动发消息；安卓需允许自启动并锁定后台。
 - **成就**：事件成就与进度成就，解锁后持久保留。
 
@@ -134,6 +136,7 @@ ElainaChat Mod/
 
 - 数据在 `app\data\`，随目录移动；关窗口 = 最小化到托盘，托盘右键「退出」才是真正退出。
 - 系统要求：.NET Framework 4.8 与 WebView2 运行时（Win10 1903 以后一般自带）。不建议更老的系统跑桌面版，网页版与安卓版没有这些要求。
+- 另有跨平台桌面壳（Go + MyGo，Windows / macOS / Linux），源码与编译说明见 [`dist/Desktop/README.md`](dist/Desktop/README.md)。
 
 ### 📱 安卓版
 
@@ -173,7 +176,7 @@ cd ..
 
 ## 🧩 扩展包
 
-扩展包（Mod）决定角色呈现与界面细节。仓库**不含任何插件源码**：插件经「设置 → 扩展 › 插件 → ✦ 插件市场」安装，或「上传安装」一个 zip，电脑版也可以把 zip 丢进 `mods/`；也可以在插件市场底部直接填 GitHub 仓库地址（`owner/repo`），由服务端读取仓库根目录的 `manifest.json` 并下载安装。
+扩展包（Mod）决定角色呈现与界面细节。仓库**不含任何插件源码**：插件经「设置 → 插件 → ✦ 插件市场」安装，或「上传安装」一个 zip，电脑版也可以把 zip 丢进 `mods/`；也可以在插件市场底部直接填 GitHub 仓库地址（`owner/repo`），由服务端读取仓库根目录的 `manifest.json` 并下载安装。
 
 - **仓库直装**：只接受 `github.com` 的公开仓库，仓库根目录必须有 `manifest.json`（`id` 与 `entry` 在其中）；这类插件不在商店索引里，属于未审核来源，安装前的确认框会说明。
 - **自动收录**：给插件仓库打 `elainachat-mod` topic 并在根目录放 `manifest.json`，`web` 仓库的定时扫描会把它写进 `store/community.json`，自动收进「第三方·未审核」分区；人工确认后才进普通列表。
@@ -183,7 +186,7 @@ cd ..
 - **前置依赖**：打开插件时其前置自动一起打开；前置缺失时拒绝启动并在卡片写明缺什么。有插件正在依赖时，被依赖的插件不能直接关闭或卸载。
 - **失败隔离**：坏插件自动停用并写盘，下次启动不再重试；原因只显示在那张插件卡片上。
 - **能力要声明**：重能力必须在 `manifest.capabilities` 逐组声明，没声明的成员根本不存在；碰磁盘或网络的服务端半边还要在 `manifest.server.capabilities` 声明。
-- **高危能力**：声明 `manifest.server.capabilities: ["exec"]`（执行本机命令）的插件**必须你在「设置 → 扩展 › 插件」里手动打开开关并确认**才能跑——manifest 里的 `defaultEnabled:true` 对 exec 无效。其余服务端能力（目录内读写、路由、静态等）都局限于插件自己声明的地址与目录，无需弹窗。
+- **高危能力**：声明 `manifest.server.capabilities: ["exec"]`（执行本机命令）的插件**必须你在「设置 → 插件」里手动打开开关并确认**才能跑——manifest 里的 `defaultEnabled:true` 对 exec 无效。其余服务端能力（目录内读写、路由、静态等）都局限于插件自己声明的地址与目录，无需弹窗。
 - **写插件**：完整指南在 [`skills/mod-authoring-guide/`](skills/mod-authoring-guide/SKILL.md)；契约与插槽清单见 [开发文档](开发文档.md)。
 
 ## 🎓 技能
@@ -216,7 +219,7 @@ ElainaChat-mod/
 ```
 
 - **`data/` 分两层**：`main/` 是软件级记录（设置、密钥、人设卡、记忆），`conversations/` 一个对话一个 JSON；`logs/`、证书与 `config.json` 是服务运行件。详见 [开发文档](开发文档.md)。
-- **壳与适配工程**：安卓原生工程在 [`dist/Android/`](dist/Android/README.md)，Windows 壳源码在 [`dist/Windows/`](dist/Windows/README.md)，本地打包的参考流程见两份 README。
+- **壳与适配工程**：安卓原生工程在 [`dist/Android/`](dist/Android/README.md)，Windows 壳源码在 [`dist/Windows/`](dist/Windows/README.md)，跨平台桌面壳（Go + MyGo）在 [`dist/Desktop/`](dist/Desktop/README.md)；本地打包的参考流程见各目录 README。
 
 ## 🏗 技术栈
 
@@ -226,7 +229,7 @@ ElainaChat-mod/
 | **服务端** | Go（静态编译单文件） | 标准库起家、无 Web 框架依赖，一个二进制即整个后端 |
 | **插件服务端半边** | goja（Go 内嵌 JS 引擎） | 插件的服务端代码跑在 Go 进程内，不需要额外起 Node |
 | **记忆索引** | SQLite + FTS5（ncruces/go-sqlite3） | 纯 Go、无 CGO 的 SQLite，日记与召回的全文检索底座 |
-| **桌面壳** | C# + WebView2 | 托盘常驻，自动拉起服务端并打开界面 |
+| **桌面壳** | C# + WebView2（Windows）；Go + MyGo（跨平台） | 托盘常驻，自动拉起服务端并打开界面；跨平台壳面向 Windows / macOS / Linux |
 | **安卓壳** | Capacitor + WebView | 同一份 `web/` 打进 WebView，Go 服务端以 `.so` 在 `:node` 进程里跑 |
 
 ## 💻 开发

@@ -384,6 +384,20 @@ function bindPrereqToggle(toggle) {
     });
 }
 
+/** 插件开关变化后让服务端半边按最新开关重建：插件页的后端接口（如桌宠截屏）不能只等重启。 */
+async function reloadServerPluginRoutes() {
+    try {
+        if (window.Store && typeof window.Store._flush === 'function') {
+            await window.Store._flush();
+        }
+        const headers = (typeof window.__nodeAuthHeaders === 'function') ? window.__nodeAuthHeaders() : undefined;
+        const res = await fetch('/api/plugins/reload', { method: 'POST', headers });
+        return Boolean(res && res.ok);
+    } catch (e) {
+        return false;
+    }
+}
+
 /** 结果以条目状态为准：setEnabled 对「启用后加载失败」也返回 true，只看返回值会把「没起来」报成「已启用」。 */
 function bindModToggle(box, hint) {
     box.querySelectorAll('.mod-toggle').forEach((el) => {
@@ -450,6 +464,8 @@ function bindModToggle(box, hint) {
                     ok = await window.ElainaMods.setEnabled(id, el.checked);
                 }
             }
+            // 服务端半边和前端开关一起重建：否则插件卡片显示已启用，接口却要等整个应用重启。
+            await reloadServerPluginRoutes();
             const st = window.ElainaMods.list().find((p) => p.id === id);
             const failed = ok === false
                 || (el.checked && (!st || !st.enabled || st.state === 'error' || st.state === 'blocked'));
@@ -589,8 +605,9 @@ function bindModCardButtons(box, hint) {
                     if (window.ElainaMods && typeof window.ElainaMods.forget === 'function') {
                         window.ElainaMods.forget(id);
                     }
+                    await reloadServerPluginRoutes();
                     if (hint) {
-                        hint.textContent = '已删除 ' + name + '（刷新页面后彻底生效）';
+                        hint.textContent = '已删除 ' + name + '（服务端路由已同步）';
                         hint.className = 'text-[11px] text-ok';
                     }
                     void refreshModsList();
@@ -656,9 +673,15 @@ function bindModGroupActions(box, normalMods, groupOf, ungroupedId, readGroups, 
 }
 
 /** 两条数据源缺一不可：服务端 /api/plugins 是「装了哪些 mod」的权威来源（会扫描 mods/ 并解压新 zip），ElainaMods.list() 是「跑起来没有」。 */
+let modsLoadedSubscribed = false;
 async function refreshModsList() {
     const box = document.getElementById('modsList');
     if (!box) return;
+    // 插件在页面启动后异步加载：加载完成时重绘一次卡片，否则设置页先渲染时还没登记设置窗的插件不会出现齿轮入口。
+    if (!modsLoadedSubscribed && window.ElainaMods && typeof window.ElainaMods.on === 'function') {
+        modsLoadedSubscribed = true;
+        window.ElainaMods.on('mods-loaded', () => { void refreshModsList(); });
+    }
     const hint = document.getElementById('modsHint');
     applyModsPlatformHint();
     // 技能不是插件，走独立数据源，绝不合并进下面的 fromServer，这里只顺带刷一下。

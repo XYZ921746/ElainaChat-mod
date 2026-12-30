@@ -428,8 +428,8 @@ async function caseSceneBackgrounds(c) {
             const galDir = path.join(MODS, galDirName);
             const galAll = readdirSync(galDir).filter((f) => f.endsWith('.js'))
                 .map((f) => readFileSync(path.join(galDir, f), 'utf8')).join('\n');
-            c.ok(/ElainaSceneBackgrounds/.test(galAll),
-                '★ live2d 舞台用全局接口取背景（运行期探测，资源包不在就降级）');
+            c.ok(/host\.require\(['"]scene-backgrounds['"]\)/.test(galAll),
+                '★ 舞台通过 host.require(\'scene-backgrounds\') 取背景接口（运行期探测，资源包不在就降级）');
         }
         const galBg = path.join(MODS, modDirById('galgame') || 'galgame', 'img', 'bg');
         const stillThere = existsSync(galBg) ? readdirSync(galBg).filter((f) => /\.(jpe?g|png)$/i.test(f)) : [];
@@ -1559,6 +1559,9 @@ async function caseBirthday(c) {
         c.ok(/markAppReady\(/.test(modsJs), '★★ markAppReady()（init 末尾广播 app-ready）');
         c.ok(/appReadyFired/.test(modsJs) && /event === 'app-ready' && (appReadyFired|isAppReady\(\))/.test(modsJs),
             '★★ app-ready 对晚注册的插件会补调（否则慢加载的插件永远等不到启动信号）');
+        c.ok(/markAppReady\(detail\)/.test(modsJs) && /emit\('app-ready', payload\)/.test(modsJs)
+            && /getAppReadyDetail/.test(modsJs),
+            '★★ app-ready 透传 detail（announcementPending）给首次与晚注册的订阅者');
 
         c.ok(/function registerTemplate/.test(themeJs), '★ theme.js 有 registerTemplate()');
         c.ok(/function unregisterTemplate/.test(themeJs), '★ theme.js 有 unregisterTemplate()');

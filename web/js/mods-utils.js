@@ -260,6 +260,8 @@
         speech: () => Boolean(host().speech),
         /** 有语音输入能力（ASR 是否已配 Key 另说） */
         dictation: () => Boolean(host().dictation),
+        /** 有主动消息生成与落盘能力（桌宠 / 定时提醒） */
+        proactiveMessage: () => Boolean(host().proactiveMessage),
         /** 有本机服务端（openFolder 之类的能力才可能成功） */
         localServer: () => {
             try {

@@ -23,7 +23,7 @@ function parseChatModelKey(key) {
 }
 
 function chatModelLabel(provider, model) {
-    return ((provider && (provider.name || '').trim()) || '未命名') + ' · ' + String(model || '未选模型');
+    return ((provider && (provider.name || '').trim()) || '未命名') + ' · ' + modelDisplayName(provider, model || '未选模型');
 }
 
 /** 一级两个下拉的选项清单：每个提供商 × 其勾选的模型。同一对只出现一次（数据里重复勾选过也不重复列出）。 */
@@ -160,6 +160,10 @@ function renderChatProviderModels(block, p) {
     const candidates = Array.isArray(p.models) ? p.models : [];
     // 已配置但不在候选清单里的模型也要保留（迁移来的老勾选没有候选清单）。
     const models = Array.from(new Set([...candidates, ...selected]));
+    const displayTitle = (m) => {
+        const label = modelDisplayName(p, m);
+        return label === m ? m : label + ' (' + m + ')';
+    };
     configuredBox.innerHTML = selected.length ? selected.map((m) => {
         const entry = modelSettingsEntry(p, m);
         const custom = Boolean(entry && (
@@ -168,7 +172,7 @@ function renderChatProviderModels(block, p) {
             || Object.prototype.hasOwnProperty.call(entry, 'visionModelPair')
         ));
         return '<div class="cpc-configured-row" data-model="' + escapeHtml(m) + '">'
-            + '<span class="cpc-configured-name" title="' + escapeHtml(m) + '">' + escapeHtml(m) + '</span>'
+            + '<span class="cpc-configured-name" title="' + escapeHtml(displayTitle(m)) + '">' + escapeHtml(modelDisplayName(p, m)) + '</span>'
             + '<div class="cpc-configured-actions">'
             + '<button type="button" class="btn-secondary text-xs cpc-model-params" data-cpc-model="' + escapeHtml(m) + '" title="单独设置该模型的生成参数与图片转述参数">参数'
             + (custom ? '<span class="cpc-param-dot" aria-hidden="true"></span>' : '') + '</button>'
@@ -179,8 +183,8 @@ function renderChatProviderModels(block, p) {
 
     const available = models.filter((m) => selected.indexOf(m) === -1);
     // 可选段只负责「加入」：候选清单属于服务商返回的清单，不在这里逐条删除。
-    availableBox.innerHTML = available.length ? available.map((m) => '<div class="cpc-available-row" data-model-name="' + escapeHtml(String(m).toLowerCase()) + '">'
-        + '<span class="cpc-available-name" title="' + escapeHtml(m) + '">' + escapeHtml(m) + '</span>'
+    availableBox.innerHTML = available.length ? available.map((m) => '<div class="cpc-available-row" data-model-name="' + escapeHtml(String(m + ' ' + modelDisplayName(p, m)).toLowerCase()) + '">'
+        + '<span class="cpc-available-name" title="' + escapeHtml(displayTitle(m)) + '">' + escapeHtml(modelDisplayName(p, m)) + '</span>'
         + '<button type="button" class="cpc-enable-model" data-cpc-model="' + escapeHtml(m) + '" title="加入已配置模型" aria-label="加入已配置模型">＋</button>'
         + '</div>').join('')
         : '<p class="cpc-models-empty">' + (candidates.length ? '所有模型都已加入。' : '还没有候选模型：点「获取模型」拉取，或手动输入添加。') + '</p>';
@@ -206,8 +210,9 @@ function renderChatProviderList() {
         document.getElementById('chatProviderList'),
         providers.map((p) => {
             const format = CHAT_API_FORMATS[p.apiFormat] || CHAT_API_FORMATS['openai-compatible'];
-            const firstModel = (Array.isArray(p.selectedModels) && p.selectedModels[0])
-                || (Array.isArray(p.models) && p.models[0]) || '未选模型';
+            const rawFirstModel = (Array.isArray(p.selectedModels) && p.selectedModels[0])
+                || (Array.isArray(p.models) && p.models[0]) || '';
+            const firstModel = rawFirstModel ? modelDisplayName(p, rawFirstModel) : '未选模型';
             const isDefault = (state.settings.defaultChatModel || {}).providerId === p.id;
             return {
                 id: p.id,
@@ -274,6 +279,19 @@ function provIconHtml(id, name) {
     return '<span class="prov-icon ' + PROV_TONES[h % PROV_TONES.length] + '">' + escapeHtml(ch) + '</span>';
 }
 
+/** 提供商详情顶部：五类共用同一套「图标 + 名称 + 类别/协议/模型徽标」结构。 */
+function modelProviderHeadHtml(provider, opts = {}) {
+    const name = String(provider && provider.name || '').trim() || '未命名';
+    const chips = [opts.kindLabel, opts.protocolLabel, opts.model].map((text) => String(text || '').trim()).filter(Boolean);
+    return '<div class="model-provider-head">'
+        + provIconHtml(provider && provider.id, name)
+        + '<div class="model-provider-head-copy">'
+        + '<div class="model-provider-name">' + escapeHtml(name) + '</div>'
+        + '<div class="model-provider-chips">'
+        + chips.map((text, index) => '<span class="model-provider-chip' + (index === 0 ? ' is-accent' : '') + '">' + escapeHtml(text) + '</span>').join('')
+        + '</div></div></div>';
+}
+
 function buildProvRow(opts) {
     const row = document.createElement('button');
     row.type = 'button';
@@ -323,7 +341,7 @@ function fillProvList(box, items, onPick, newLabel, onNew) {
 }
 
 // 文字转语音 / 语音转文字 / 嵌入 / 重排序：动态提供商「列表 → 详情」
-// 与对话模型同一套契约：每类一个提供商数组 + 默认指向；预设协议只在「＋新增」时作为模板出现，
+// 与对话模型同一套契约：每类一个提供商数组 + 默认指向；预设协议只在「添加模型」时作为模板出现，
 // 列表本身只显示已添加的实例。Key 统一走 getProviderSecret / setProviderSecret（chatProviderKeys 通道）。
 
 let ttsProviderDetailOpen = false;
@@ -356,11 +374,23 @@ function findRerankProviderById(id) {
 }
 
 function ttsPresetFor(provider) {
-    return TTS_PROTOCOL_PRESETS.find((x) => x.id === (provider ? provider.apiFormat : '')) || null;
+    const presetId = provider ? String(provider.presetId || '') : '';
+    if (presetId) {
+        const exact = TTS_PROTOCOL_PRESETS.find((x) => x.id === presetId);
+        if (exact) return exact;
+    }
+    const apiFormat = provider ? String(provider.apiFormat || '') : '';
+    return TTS_PROTOCOL_PRESETS.find((x) => (x.protocol || x.id) === apiFormat) || null;
 }
 
 function asrPresetFor(provider) {
-    return ASR_PROTOCOL_PRESETS.find((x) => x.id === (provider ? provider.apiFormat : '')) || null;
+    const presetId = provider ? String(provider.presetId || '') : '';
+    if (presetId) {
+        const exact = ASR_PROTOCOL_PRESETS.find((x) => x.id === presetId);
+        if (exact) return exact;
+    }
+    const apiFormat = provider ? String(provider.apiFormat || '') : '';
+    return ASR_PROTOCOL_PRESETS.find((x) => (x.protocol || x.id) === apiFormat) || null;
 }
 
 function newProviderId(prefix) {
@@ -381,9 +411,6 @@ function renderProviderListPage(listBoxId, providers, defaultId, opts) {
     }));
     fillProvList(listBox, items, opts.onPick);
 }
-
-/** 栏头「＋ 新增」按钮统一为打开新建弹窗，无本地态要同步；保留函数作显式入口。 */
-function syncModelAddButtons() {}
 
 // ---- 对话提供商详情：写回、打开、返回 ----
 function findChatProviderById(id) {
@@ -436,14 +463,17 @@ function addChatProvider(formatId, initial = {}) {
     const knownModels = Array.isArray(initial.models)
         ? Array.from(new Set(initial.models.map((m) => String(m || '').trim()).filter(Boolean)))
         : [];
-    s.chatProviders.push({
+    const provider = {
         id,
         name: String(initial.name || '').trim() || ('新供应商 ' + (s.chatProviders.length + 1)),
         apiFormat: formatId,
         baseUrl: String(initial.baseUrl || '').trim() || preset.defaultBaseUrl,
         models: knownModels,
         selectedModels: model ? [model] : []
-    });
+    };
+    const modelNames = normalizeModelNames(initial.modelNames);
+    if (Object.keys(modelNames).length) provider.modelNames = modelNames;
+    s.chatProviders.push(provider);
     if (String(initial.apiKey || '').trim()) setProviderSecret(id, initial.apiKey);
     if (!s.chatProviderKeys || typeof s.chatProviderKeys !== 'object') s.chatProviderKeys = {};
     chatProviderEditingId = id;
@@ -579,6 +609,20 @@ function applyChatProviderEditorToState() {
 function bindChatProviderSettingsUI() {
     if (typeof bindModelFallbackPanel === 'function') bindModelFallbackPanel();
     if (typeof bindModelParamsPanel === 'function') bindModelParamsPanel();
+    // 各详情头的名称随输入即时更新，和对话提供商的卡片头保持一致。
+    [
+        ['ttsProviderHead', 'settingTtsProviderName'],
+        ['asrProviderHead', 'settingAsrProviderName'],
+        ['embeddingProviderHead', 'settingEmbeddingProviderName'],
+        ['rerankProviderHead', 'settingRerankProviderName']
+    ].forEach(([headId, inputId]) => {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+        input.addEventListener('input', () => {
+            const nameEl = document.querySelector('#' + headId + ' .model-provider-name');
+            if (nameEl) nameEl.textContent = input.value.trim() || '未命名';
+        });
+    });
     // 对话：右栏卡片上的操作（获取模型 / 手动加模型 / 测试 / 删除）。
     const card = document.getElementById('chatProviderCard');
     if (card) {
@@ -594,7 +638,7 @@ function bindChatProviderSettingsUI() {
                 btn.textContent = '⏳ 获取中…';
                 try {
                     const keyInput = block.querySelector('.cpc-key');
-                    const models = await fetchModelList(
+                    const { models, modelNames } = await fetchModelList(
                         block.querySelector('.cpc-baseurl').value,
                         // 已保存的 Key 不回填：空框靠 providerId 走 keyRef，只有刚输入的草稿才 inline。
                         String(keyInput && keyInput.value || ''),
@@ -604,8 +648,12 @@ function bindChatProviderSettingsUI() {
                     if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
                     applyChatProviderEditorToState();
                     const prov = s.chatProviders.find((p) => p.id === id);
-                    if (prov) prov.models = Array.from(new Set([...(prov.models || []), ...models]));
+                    if (prov) {
+                        prov.models = Array.from(new Set([...(prov.models || []), ...models]));
+                        prov.modelNames = { ...normalizeModelNames(prov.modelNames), ...modelNames };
+                    }
                     renderChatProviderSettings();
+                    void saveSettings({ silent: true });
                 } catch (err) {
                     showCustomAlert(modelFetchFailureText(err), '获取模型');
                 } finally {
@@ -680,7 +728,7 @@ function bindChatProviderSettingsUI() {
         if (btn) setModelFilter(btn.getAttribute('data-model-filter'));
     });
     document.getElementById('modelAddModelBtn')?.addEventListener('click', () => {
-        // 顶部「添加模型」从类型选择开始；分类里的「＋ 新增」才带着类型直接进服务商。
+        // 唯一入口：先从类型开始，避免用户忘了自己当前在哪个分类。
         openModelAddPage();
     });
     document.getElementById('modelOverviewCards')?.addEventListener('click', (ev) => {
@@ -765,23 +813,20 @@ function bindChatProviderSettingsUI() {
 
     document.getElementById('chatCardBack')?.addEventListener('click', () => backToChatProviderList());
 
-    // 栏头「＋ 新增」：五类统一进入独立的三步添加页。
-    document.getElementById('modelPaneList')?.addEventListener('click', (ev) => {
-        const btn = ev.target.closest('.model-add-btn');
-        if (!btn) return;
-        openModelAddPage(btn.getAttribute('data-model-add') || '');
-    });
-
     // 文字转语音 / 语音转文字 / 嵌入 / 重排序：详情的返回与操作按钮。
     document.getElementById('ttsProviderBack')?.addEventListener('click', () => backToTtsProviderList());
     document.getElementById('asrProviderBack')?.addEventListener('click', () => backToAsrProviderList());
     document.getElementById('embeddingProviderBack')?.addEventListener('click', () => backToSimpleProviderList('embedding'));
     document.getElementById('rerankProviderBack')?.addEventListener('click', () => backToSimpleProviderList('rerank'));
     document.getElementById('ttsProviderTest')?.addEventListener('click', () => { void testTtsProviderDraft(); });
+    document.getElementById('ttsProviderDelete')?.addEventListener('click', () => { if (ttsProviderEditingId) void deleteTtsProvider(ttsProviderEditingId); });
     document.getElementById('asrProviderTest')?.addEventListener('click', () => { void testAsrProviderDraft(); });
+    document.getElementById('asrProviderDelete')?.addEventListener('click', () => { if (asrProviderEditingId) void deleteAsrProvider(asrProviderEditingId); });
     document.getElementById('embeddingProviderTest')?.addEventListener('click', () => { void testEmbeddingProviderDraft(); });
+    document.getElementById('embeddingProviderDelete')?.addEventListener('click', () => { if (embeddingProviderEditingId) void deleteSimpleProvider('embedding', embeddingProviderEditingId); });
     document.getElementById('embeddingFetchModelsBtn')?.addEventListener('click', () => { void fetchSimpleProviderModels('embedding'); });
     document.getElementById('rerankProviderTest')?.addEventListener('click', () => { void testRerankProviderDraft(); });
+    document.getElementById('rerankProviderDelete')?.addEventListener('click', () => { if (rerankProviderEditingId) void deleteSimpleProvider('rerank', rerankProviderEditingId); });
     document.getElementById('rerankFetchModelsBtn')?.addEventListener('click', () => { void fetchSimpleProviderModels('rerank'); });
 
     // 视口宽度变化时重跑双栏显隐同步（窄屏由 CSS 堆叠，这里维持分类导航与节点显隐一致）。

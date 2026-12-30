@@ -215,9 +215,10 @@ function renderConversationModelSelect() {
 // 顶栏胶囊上的模型名：会话绑定了模型显示会话的，否则显示全局默认 —— 胶囊叫「模型与会话人设」，应反映当前会话真实生效的那个。
 function refreshHeaderModelPill() {
     if (!elements.rdModelLabel) return;
+    const activeLabel = (typeof activeModelDisplayName === 'function') ? activeModelDisplayName() : '';
     const convModel = (typeof effectiveConversationModel === 'function') ? String(effectiveConversationModel() || '') : '';
     const defaultModel = (typeof activeChatSettings === 'function') ? String(activeChatSettings().model || '') : '';
-    elements.rdModelLabel.textContent = convModel || defaultModel || 'BYOK 模型';
+    elements.rdModelLabel.textContent = activeLabel || convModel || defaultModel || 'BYOK 模型';
     // 模型名长度会改变胶囊宽度，挂绳的落点要跟着重算。
     if (typeof syncConversationPromptConnector === 'function') {
         if (window.requestAnimationFrame) window.requestAnimationFrame(syncConversationPromptConnector);
@@ -457,6 +458,7 @@ function initConversationPromptDrag() {
 
     head.addEventListener('pointerdown', function (e) {
         if (!state.conversationPromptMode || !card.classList.contains('has-hang')) return;
+        if (typeof isMobile === 'function' && isMobile()) return;
         if (e.button != null && e.button !== 0) return;
         if (e.target && e.target.closest && e.target.closest('button, a, input, textarea, select, label')) return;
         e.preventDefault();
@@ -673,9 +675,8 @@ function saveConversationPrompt() {
     showCustomAlert('当前会话设定已保存，只会影响这个对话。', '保存成功');
 }
 
-function getRecentHistoryMessages(text) {
-    const conv = state.conversations.find(c => c.id === state.currentConversationId);
-    if (!conv || conv.messages.length === 0) return [];
+function getRecentHistoryMessages(text, conv = getCurrentConversation()) {
+    if (!conv || !Array.isArray(conv.messages) || conv.messages.length === 0) return [];
     const history = [];
     let historyEnd = conv.messages.length;
     const lastMessage = conv.messages[historyEnd - 1];
@@ -792,7 +793,8 @@ function buildRoleplayUserContent(text, imageDataUrl) {
 }
 
 function buildLayeredRoleplayMessages(text, options = {}) {
-    const card = effectiveCardForConversation();
+    const conv = options.conversation || getCurrentConversation();
+    const card = effectiveCardForConversation(conv);
     const characterName = String(card.name || '伊蕾娜').trim() || '伊蕾娜';
     const imageDataUrl = isSafeComposerImageDataUrl(options.imageDataUrl) ? options.imageDataUrl : '';
     const messages = [promptTier(1, PROMPT_TIER_RULES), ...buildCharacterSystemMessages(card, { tiered: true })];
@@ -801,7 +803,7 @@ function buildLayeredRoleplayMessages(text, options = {}) {
     if (options.thirdPerson && coreIndex >= 0) {
         messages[coreIndex] = promptTier(1, THIRD_PERSON_GM_PROMPT);
     }
-    const conversationPrompt = getConversationPromptText();
+    const conversationPrompt = getConversationPromptText(conv);
     if (conversationPrompt) messages.push(promptTier(2, conversationPrompt));
     messages.push(...buildRoleplayMemoryMessages(characterName, text));
     if (imageDataUrl) messages.push(buildRoleplayImageMessage(characterName));
@@ -890,14 +892,15 @@ function buildLayeredRoleplayMessages(text, options = {}) {
     // mod 注入 system 提示词是 mod 影响模型行为的唯一入口：mod 不直接改这里的拼接逻辑，而是经 host.setPromptHint 注册、宿主在此统一取出，两边只耦合一张注册表。典型用途：galgame 注入 <scene> 场景切换指令；没启用 mod 时取到空数组，提示词与未装插件时一致。
     messages.push(...buildRoleplayModHintMessages());
     // 生日补充提示词同样走 collectPromptHints() 通道，停用插件即自动摘掉。
-    messages.push(...getRecentHistoryMessages(text));
+    messages.push(...getRecentHistoryMessages(text, conv));
     messages.push({ role: 'user', content: buildRoleplayUserContent(text, imageDataUrl) });
     return messages;
 }
 
 function buildLegacyRoleplayMessages(text, options = {}) {
     // 与分层路径同源：本对话绑定了卡就按绑定卡拼。
-    const card = effectiveCardForConversation();
+    const conv = options.conversation || getCurrentConversation();
+    const card = effectiveCardForConversation(conv);
     const characterName = String(card.name || '伊蕾娜').trim() || '伊蕾娜';
     const imageDataUrl = isSafeComposerImageDataUrl(options.imageDataUrl) ? options.imageDataUrl : '';
     const legacyCharacterPrompt = `# 世界观设定\n${String(card.worldSetting || '').trim()}\n\n# 角色卡\n角色名：${String(card.name || '').trim()}\n称号：${String(card.title || '').trim()}\n${String(card.characterPrompt || '').trim()}`;
@@ -908,7 +911,7 @@ function buildLegacyRoleplayMessages(text, options = {}) {
     // 回滚路径同样要认 options.thirdPerson：legacy 没有独立核心协议（世界观与角色卡合并在一段、无法替换），所以把 GM 提示词前置，位置语义与分层路径的核心协议一致。
     if (options.thirdPerson) addPart(1, THIRD_PERSON_GM_PROMPT);
     addPart(2, legacyCharacterPrompt);
-    const conversationPrompt = getConversationPromptText();
+    const conversationPrompt = getConversationPromptText(conv);
     if (conversationPrompt) addPart(2, conversationPrompt);
     if (options.includeVoiceJp) {
         addPart(1, `# 内部配音字段（不要展示给用户）
@@ -961,7 +964,7 @@ function buildLegacyRoleplayMessages(text, options = {}) {
     // 插件提示词走 collectPromptHints()，而 legacy 回滚路径不调它：生日补充与 galgame 的 <scene> 提示词一样收不到，属于回滚路径固有的收窄。
     addPart(1, ROLEPLAY_TURN_ANCHOR);
     const messages = [{ role: 'system', content: systemParts.join('\n\n') }];
-    messages.push(...getRecentHistoryMessages(text));
+    messages.push(...getRecentHistoryMessages(text, conv));
     const userText = String(text || '').trim();
     const userContent = imageDataUrl ? [
         { type: 'text', text: userText || '请观察这张图片，并以伊蕾娜的身份自然回应。' },

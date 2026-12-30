@@ -39,23 +39,37 @@ const LEGACY_BASE_URL_REWRITE = Object.freeze({
 const MINIMAX_TTS_HTTP = 'https://api.minimaxi.com/v1/t2a_v2';
 const DASHSCOPE_SYNC_URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
 
-// 各类能力的「＋新增」协议预设：点新增时从这些模板建条目，列表本身只显示已添加的实例。
+// 各类能力的「＋新增」预设：点新增时从这些模板建条目，列表本身只显示已添加的实例。
+// protocol 是实际请求协议，id 是预设/服务商标识，同一协议下可以并列多个服务商；
 // baseUrl 统一含版本段（…/v1），请求端点在它后面拼；editableBaseUrl=false 的协议端点固定（取上面的常量）。
 const TTS_PROTOCOL_PRESETS = Object.freeze([
-    { id: 'mimo', name: 'MiMo TTS（小米）', baseUrl: 'https://api.xiaomimimo.com', model: 'mimo-v2.5-tts', voice: 'mimo_default', editableBaseUrl: true, hint: 'OpenAI 兼容聊天端点承载语音生成，认证头是 api-key；凭据与 MiMo 语音输入各自独立。' },
-    { id: 'minimax', name: 'MiniMax（克隆音色）', baseUrl: '', model: 'speech-2.8-hd', voice: '', editableBaseUrl: false, hint: '端点固定为 MiniMax 官方 t2a_v2，只需填 Key、模型与克隆音色 ID。' },
-    { id: 'dashscope', name: '阿里千问 Qwen-TTS', baseUrl: '', model: 'qwen3-tts-flash', voice: 'Cherry', editableBaseUrl: false, hint: '端点固定为 DashScope 多模态生成接口。' },
-    { id: 'openai-tts', name: 'OpenAI 兼容 TTS', baseUrl: 'https://api.openai.com/v1', model: 'tts-1', voice: 'alloy', editableBaseUrl: true, hint: '任何提供 /audio/speech 的服务都选这个。' }
+    { id: 'mimo', protocol: 'mimo', name: 'MiMo TTS（小米）', baseUrl: 'https://api.xiaomimimo.com', model: 'mimo-v2.5-tts', voice: 'mimo_default', editableBaseUrl: true, hint: 'OpenAI 兼容聊天端点承载语音生成，认证头是 api-key；凭据与 MiMo 语音输入各自独立。' },
+    { id: 'minimax', protocol: 'minimax', name: 'MiniMax（克隆音色）', baseUrl: '', model: 'speech-2.8-hd', voice: '', editableBaseUrl: false, hint: '端点固定为 MiniMax 官方 t2a_v2，只需填 Key、模型与克隆音色 ID。' },
+    { id: 'dashscope', protocol: 'dashscope', name: '阿里千问 Qwen-TTS', baseUrl: '', model: 'qwen3-tts-flash', voice: 'Cherry', editableBaseUrl: false, hint: '端点固定为 DashScope 多模态生成接口。' },
+    { id: 'openai-tts', protocol: 'openai-tts', name: 'OpenAI TTS', baseUrl: 'https://api.openai.com/v1', model: 'tts-1', voice: 'alloy', editableBaseUrl: true, hint: 'OpenAI 官方语音合成，兼容 /audio/speech 的服务也可以直接改地址使用。' },
+    { id: 'openai-tts-groq', protocol: 'openai-tts', name: 'Groq TTS', baseUrl: 'https://api.groq.com/openai/v1', model: 'playai-tts', voice: 'Fritz-PlayAI', editableBaseUrl: true, hint: 'Groq 的 OpenAI 兼容语音合成。' },
+    { id: 'openai-tts-silicon', protocol: 'openai-tts', name: '硅基流动 TTS', baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/CosyVoice2-0.5B', voice: 'FunAudioLLM/CosyVoice2-0.5B:alex', editableBaseUrl: true, hint: '硅基流动的 OpenAI 兼容语音合成，音色按服务商文档填写。' }
 ]);
 const ASR_PROTOCOL_PRESETS = Object.freeze([
-    { id: 'aliyun', name: '阿里百炼', baseUrl: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation', model: 'qwen3-asr-flash', editableBaseUrl: true, hint: '这里的 Key 与语音输出的 DashScope Key 各自独立。' },
-    { id: 'mimo', name: '小米 MiMo', baseUrl: 'https://api.xiaomimimo.com', model: 'mimo-v2.5-asr', editableBaseUrl: true, hint: '凭据与 MiMo 语音输出各自独立。' }
+    { id: 'aliyun', protocol: 'aliyun', name: '阿里百炼', baseUrl: 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation', model: 'qwen3-asr-flash', editableBaseUrl: true, hint: '这里的 Key 与语音输出的 DashScope Key 各自独立。' },
+    { id: 'mimo', protocol: 'mimo', name: '小米 MiMo', baseUrl: 'https://api.xiaomimimo.com', model: 'mimo-v2.5-asr', editableBaseUrl: true, hint: '凭据与 MiMo 语音输出各自独立。' },
+    { id: 'openai-asr', protocol: 'openai-asr', name: 'OpenAI Whisper', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1', editableBaseUrl: true, hint: 'OpenAI 官方语音转文字，走 /audio/transcriptions。' },
+    { id: 'openai-asr-groq', protocol: 'openai-asr', name: 'Groq Whisper', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo', editableBaseUrl: true, hint: 'Groq 的 OpenAI 兼容语音转文字。' },
+    { id: 'openai-asr-silicon', protocol: 'openai-asr', name: '硅基流动 SenseVoice', baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall', editableBaseUrl: true, hint: '硅基流动的 OpenAI 兼容语音转文字。' }
 ]);
 const EMBEDDING_PROTOCOL_PRESETS = Object.freeze([
-    { id: 'openai-compatible', name: 'OpenAI 兼容 /embeddings', baseUrl: 'https://api.siliconflow.cn/v1', model: 'bge-m3', hint: '任何提供标准 /v1/embeddings 的服务：硅基流动、Jina、Ollama、自建中转。' }
+    { id: 'openai-compatible', protocol: 'openai-compatible', name: 'OpenAI 兼容 /embeddings', baseUrl: 'https://api.siliconflow.cn/v1', model: 'BAAI/bge-m3', hint: '任何提供标准 /v1/embeddings 的服务：硅基流动、Jina、Ollama、自建中转。' },
+    { id: 'embedding-openai', protocol: 'openai-compatible', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small', hint: 'OpenAI 官方嵌入模型，模型可改 text-embedding-3-large。' },
+    { id: 'embedding-silicon', protocol: 'openai-compatible', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'BAAI/bge-m3', hint: '硅基流动的 OpenAI 兼容嵌入接口。' },
+    { id: 'embedding-qwen', protocol: 'openai-compatible', name: '阿里百炼', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'text-embedding-v4', hint: 'DashScope 的 OpenAI 兼容嵌入接口。' },
+    { id: 'embedding-zhipu', protocol: 'openai-compatible', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'embedding-3', hint: '智谱的 OpenAI 兼容嵌入接口。' },
+    { id: 'embedding-jina', protocol: 'openai-compatible', name: 'Jina', baseUrl: 'https://api.jina.ai/v1', model: 'jina-embeddings-v3', hint: 'Jina 的 OpenAI 兼容嵌入接口。' },
+    { id: 'embedding-ollama', protocol: 'openai-compatible', name: 'Ollama（本地）', baseUrl: 'http://127.0.0.1:11434/v1', model: 'bge-m3', hint: '本机 Ollama 的 OpenAI 兼容嵌入接口；需要本机或局域网来源。' }
 ]);
 const RERANK_PROTOCOL_PRESETS = Object.freeze([
-    { id: 'rerank', name: '通用 /rerank', baseUrl: 'https://api.jina.ai/v1', model: 'jina-reranker-v2-base-multilingual', hint: 'Jina / Cohere / 硅基流动等提供的 /v1/rerank 接口，query + 文档列表 → 按相关度排序。' }
+    { id: 'rerank', protocol: 'rerank', name: 'Jina Reranker', baseUrl: 'https://api.jina.ai/v1', model: 'jina-reranker-v2-base-multilingual', hint: 'Jina / Cohere / 硅基流动等提供的 /v1/rerank 接口，query + 文档列表 → 按相关度排序。' },
+    { id: 'rerank-silicon', protocol: 'rerank', name: '硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'BAAI/bge-reranker-v2-m3', hint: '硅基流动的 /v1/rerank 接口。' },
+    { id: 'rerank-cohere', protocol: 'rerank', name: 'Cohere', baseUrl: 'https://api.cohere.com/v2', model: 'rerank-v3.5', hint: 'Cohere 的 /v2/rerank 接口。' }
 ]);
 const API_SECRET_NAMES = Object.freeze([
     'apiKey', 'minimaxApiKey', 'dashscopeApiKey', 'asrApiKey', 'mimoApiKey', 'mimoTtsApiKey', 'openaiTtsApiKey',

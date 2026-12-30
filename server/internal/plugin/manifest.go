@@ -352,6 +352,25 @@ func HasRiskyCapability(m Module) bool {
 	return false
 }
 
+// IsEnabled 按插件开关表判断服务端半边是否应装载：高危能力（exec）不吃 manifest 的
+// defaultEnabled —— 用户的「显式开过」才是授权凭据，第三方 zip 写 defaultEnabled:true
+// 绕不过前端开启确认弹窗。桌面启动与插件页重载共用这一条判据。
+func IsEnabled(state map[string]string, m Module) bool {
+	if state["elaina_plugins_enabled"] == "0" {
+		return false
+	}
+	switch state["elaina_plugin_"+m.ID] {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	if HasRiskyCapability(m) {
+		return false
+	}
+	return m.DefaultEnabled
+}
+
 func serverCapabilitiesOf(m Module) []string {
 	if len(m.Server) == 0 {
 		return nil

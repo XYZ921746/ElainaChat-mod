@@ -1,4 +1,4 @@
-// 语音识别 / 录音：本地录音 + 云端 ASR（阿里百炼 / 小米 MiMo）、转写、麦克风开始 / 结束 / 取消；依赖 state、DOM 与网络请求。
+// 语音识别 / 录音：本地录音 + 云端 ASR（阿里百炼 / 小米 MiMo / OpenAI 兼容）、转写、麦克风开始 / 结束 / 取消；依赖 state、DOM 与网络请求。
 // Chrome 内置的 webkitSpeechRecognition 已整条移除：它要连 Google 语音服务，国内网络下不可用，且连不上会把整个浏览器进程带崩。
 'use strict';
 
@@ -14,8 +14,10 @@ function activeAsrProvider() {
 // 语音转文字提供商的展示名（状态栏文案用）：按协议预设表取名字，查不到回落提供商自己的名字。
 function asrProviderLabel(provider) {
     if (!provider) return '';
+    const presetId = String(provider.presetId || '');
     const preset = (typeof ASR_PROTOCOL_PRESETS !== 'undefined')
-        ? ASR_PROTOCOL_PRESETS.find((p) => p.id === provider.apiFormat)
+        ? (ASR_PROTOCOL_PRESETS.find((p) => p.id === presetId)
+            || ASR_PROTOCOL_PRESETS.find((p) => (p.protocol || p.id) === provider.apiFormat))
         : null;
     return (preset && preset.name) || provider.name || '';
 }
@@ -149,6 +151,7 @@ async function transcribeRecordedAudioWithCloud() {
     const provider = activeAsrProvider();
     if (!provider) return '';
     if (provider.apiFormat === 'mimo') return transcribeRecordedAudioWithMimo();
+    if (provider.apiFormat === 'openai-asr') return transcribeRecordedAudioWithOpenaiAsr();
     return transcribeRecordedAudioWithAliyun();
 }
 
@@ -249,6 +252,48 @@ async function transcribeRecordedAudioWithMimo() {
     if (!result.ok) throw providerProxyError(result, '小米 MiMo 语音识别失败');
     const text = String(result.payload?.text || '');
     console.info(`[ASR] 小米 MiMo 完成: ${Math.round(performance.now() - startedAt)}ms, 识别文本="${text.slice(0, 50)}"`);
+    return text.trim();
+}
+
+// OpenAI 兼容语音识别：/audio/transcriptions（multipart 由服务端拼），
+// 同一协议可接 OpenAI Whisper、Groq、硅基流动等服务商。
+async function transcribeRecordedAudioWithOpenaiAsr() {
+    const audio = getRecordedAsrAudio();
+    if (!audio || audio.length < ASR_TARGET_SAMPLE_RATE * 0.15) {
+        console.warn('[ASR] 跳过 OpenAI 兼容识别：录音太短或没有录到音频');
+        return '';
+    }
+    const stats = getRecordedAsrStats();
+    if (stats.rms < ASR_MIN_RMS || stats.activeRatio < ASR_MIN_ACTIVE_RATIO) {
+        console.warn('[ASR] 跳过 OpenAI 兼容识别：录音能量过低', stats);
+        return '';
+    }
+
+    const provider = activeAsrProvider();
+    if (!provider) throw new ClientApiError('APP_KEY_MISSING', '还没有语音转文字服务：先在 设置 → 模型 → 语音转文字 里添加');
+    const apiKey = String(getProviderSecret(provider.id) || '').trim();
+    if (!apiKey && !providerSecretConfigured(provider.id)) throw new ClientApiError('APP_KEY_MISSING', '请先在 设置 → 模型 → 语音转文字 里给这家服务填好 API Key');
+    const baseUrl = String(provider.baseUrl || 'https://api.openai.com/v1').trim();
+    const model = String(provider.model || 'whisper-1').trim();
+    const startedAt = performance.now();
+    const wavBase64 = float32ToWavBase64(audio, ASR_TARGET_SAMPLE_RATE);
+    console.log(`[ASR] OpenAI 兼容识别开始: 音频 ${(audio.length / ASR_TARGET_SAMPLE_RATE).toFixed(1)}s, wav ${Math.round(wavBase64.length / 1024)}KB, 模型 ${model}`);
+    let result;
+    try {
+        result = await postProviderProxy('asr', {
+            format: 'openai-asr',
+            ...providerKeyPayload('provider:' + provider.id, apiKey),
+            audio: wavBase64,
+            baseUrl,
+            model
+        }, ASR_CLOUD_FINAL_TIMEOUT_MS);
+    } catch (error) {
+        console.error('[ASR] OpenAI 兼容请求异常（网络/超时）:', error);
+        throw error;
+    }
+    if (!result.ok) throw providerProxyError(result, '语音识别失败');
+    const text = String(result.payload?.text || '');
+    console.info(`[ASR] OpenAI 兼容识别完成: ${Math.round(performance.now() - startedAt)}ms, 识别文本="${text.slice(0, 50)}"`);
     return text.trim();
 }
 
@@ -379,7 +424,7 @@ async function startListening() {
     }
     if (!canUseCloudFinalAsr()) {
         asrStarting = false;
-        showCustomAlert('语音识别需要先配置云端服务：\n\n设置 → 模型 → 语音 → 语音识别，选「阿里百炼」或「小米 MiMo」，填入 API Key。', '语音识别不可用');
+        showCustomAlert('语音识别需要先配置云端服务：\n\n设置 → 模型 → 语音转文字，选「阿里百炼」「小米 MiMo」或「OpenAI 兼容」，填入 API Key。', '语音识别不可用');
         return;
     }
 

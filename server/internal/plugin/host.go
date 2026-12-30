@@ -65,6 +65,7 @@ type Host struct {
 	log     *logx.Logger
 
 	mu          sync.Mutex
+	reloadMu    sync.Mutex
 	routes      []*routeRec
 	statics     []*staticRec
 	uploadRoots map[string]struct{}
@@ -95,8 +96,8 @@ func (h *Host) logf(level, format string, args ...any) {
 	}
 }
 
-// LoadAll 只在服务启动时调用一次：路由是常驻注册表，运行中热加载会让
-// 「哪些接口存在」随运行状态漂移，出问题时无法复现。
+// LoadAll 只在服务启动时调用一次：路由是常驻注册表，运行中的磁盘变更不自动热跟；
+// 用户显式切换插件时由插件页调用 Reload 重建，保证每次「哪些接口存在」都对应一次可复现的装载动作。
 func (h *Host) LoadAll(modules []Module, isEnabled func(Module) bool) Status {
 	h.loadedAt = time.Now()
 	for _, module := range modules {
@@ -122,6 +123,31 @@ func (h *Host) LoadAll(modules []Module, isEnabled func(Module) bool) Status {
 		h.loadOne(module, decl)
 	}
 	return h.Status()
+}
+
+// Reload 按最新插件清单重建服务端半边：只在用户显式切换插件后由插件页调用。
+// 磁盘上新装 / 声明变更仍需要一次显式触发（启动装载或这里的重载），不做后台热跟，
+// 这样「哪些接口存在」始终和一次可复现的装载动作对应。
+func (h *Host) Reload(modules []Module, isEnabled func(Module) bool) Status {
+	h.reloadMu.Lock()
+	defer h.reloadMu.Unlock()
+	fresh := New(h.modsDir, h.log)
+	status := fresh.LoadAll(modules, isEnabled)
+	h.mu.Lock()
+	h.routes = fresh.routes
+	h.statics = fresh.statics
+	h.uploadRoots = fresh.uploadRoots
+	h.loaded = fresh.loaded
+	h.loadedAt = fresh.loadedAt
+	h.mu.Unlock()
+	loaded := 0
+	for _, result := range status.Mods {
+		if result.OK {
+			loaded++
+		}
+	}
+	h.logf("info", "服务端半边已按最新开关重建（已装载 %d 个，扫描到 %d 个插件目录）", loaded, len(modules))
+	return status
 }
 
 func (h *Host) loadOne(module Module, decl *ServerDecl) {
@@ -645,8 +671,8 @@ type StatusView struct {
 	Failed       []map[string]any `json:"failed"`
 }
 
-// StatusFor 按当前磁盘上的插件清单核对常驻注册表。路由只在启动时装载，
-// 运行中新增或改了声明都必须如实报 needsRestart，而不是让用户面对静默 404。
+// StatusFor 按当前磁盘上的插件清单核对常驻注册表。磁盘变化不自动热跟：
+// 运行中新增或改了声明都必须如实报 needsRestart，直到用户触发一次重载。
 func (h *Host) StatusFor(installed []Module) StatusView {
 	h.mu.Lock()
 	defer h.mu.Unlock()

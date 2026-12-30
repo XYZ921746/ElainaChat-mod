@@ -253,6 +253,57 @@ func TestProviderASRMimoShape(t *testing.T) {
 	}
 }
 
+func TestProviderASROpenAIUsesMultipart(t *testing.T) {
+	var gotPath, gotAuth, gotType, gotModel, gotFilename, parseErr string
+	var gotFile []byte
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotType = r.Header.Get("Content-Type")
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			parseErr = err.Error()
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		gotModel = r.FormValue("model")
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			parseErr = err.Error()
+			return
+		}
+		defer file.Close()
+		gotFilename = header.Filename
+		gotFile, _ = io.ReadAll(file)
+		_, _ = w.Write([]byte(`{"text":" 你好 "}`))
+	}))
+	defer upstream.Close()
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderASR(rec, providerRequest(t, map[string]any{
+		"format": "openai-asr", "key": "ok", "audio": base64.StdEncoding.EncodeToString([]byte("RIFF-wav")),
+		"baseUrl": upstream.URL + "/v1", "model": "whisper-1",
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("状态 %d：%s", rec.Code, rec.Body.String())
+	}
+	payload := providerJSON(t, rec.Body.Bytes())
+	if payload["text"] != "你好" {
+		t.Fatalf("识别文本不对：%v", payload)
+	}
+	if parseErr != "" {
+		t.Fatalf("multipart 解析失败：%s", parseErr)
+	}
+	if gotPath != "/v1/audio/transcriptions" || gotAuth != "Bearer ok" {
+		t.Fatalf("路径/认证头不对：%s %s", gotPath, gotAuth)
+	}
+	if !strings.HasPrefix(gotType, "multipart/form-data; boundary=") {
+		t.Fatalf("Content-Type 不是 multipart：%s", gotType)
+	}
+	if gotModel != "whisper-1" || gotFilename != "audio.wav" || string(gotFile) != "RIFF-wav" {
+		t.Fatalf("表单字段不对：model=%s file=%s bytes=%q", gotModel, gotFilename, gotFile)
+	}
+}
+
 func TestProviderSearchValidation(t *testing.T) {
 	h := New(logx.Discard())
 	cases := []struct {

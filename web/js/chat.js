@@ -50,14 +50,24 @@ function withChatDeadline(promise, ms) {
 
 async function callAI(text, options = {}, settings = null) {
     // callAI 是对话的唯一出口：调用方没点名 settings（即非回退链）时优先用「当前会话设定」里给这段对话指定的模型；
-    //   没绑或对失效则保持 null 落到默认模型。记忆摘要 / 翻译走 callChatAPI，不经过这里，继续跟随默认。
-    if (!settings) {
-        const convSettings = conversationChatSettings(getCurrentConversation());
+    //   没绑或对失效则保持 null 落到默认模型。options.conversationId 允许插件按指定会话取上下文（桌宠绑定对话）。
+    const targetConversationId = String((options && options.conversationId) || '');
+    const targetConversation = (options && options.conversation)
+        ? options.conversation
+        : (targetConversationId
+            ? ((typeof state !== 'undefined' && state && Array.isArray(state.conversations))
+                ? state.conversations.find((c) => c && c.id === targetConversationId) || null
+                : null)
+            : (typeof getCurrentConversation === 'function' ? getCurrentConversation() : null));
+    if (!settings && targetConversation) {
+        const convSettings = conversationChatSettings(targetConversation);
         if (convSettings) settings = convSettings;
     }
+    if (targetConversation) options = { ...options, conversation: targetConversation };
     const hasImage = isSafeComposerImageDataUrl(options.imageDataUrl);
+    const requestSettings = settings || (targetConversation ? conversationChatSettings(targetConversation) : null) || activeChatSettings();
     // 生效判据：模型级覆盖优先（指定了转述模型 = 开，明确不使用 = 关），没覆盖才看全局开关与绑定。
-    const visionCfg = resolveVisionConfig(settings || effectiveChatSettings());
+    const visionCfg = resolveVisionConfig(requestSettings);
     const hasVision = visionCfg.enabled === true;
     if (hasImage && hasVision && !options.directImage) {
         try {
@@ -91,13 +101,9 @@ async function callAI(text, options = {}, settings = null) {
             throw new ClientApiError('VISION_FAILED', '图片转述失败：' + visionErr);
         }
     } else if (hasImage && !hasVision && !options.directImage) {
-        if (!state._visionHintShown) {
-            state._visionHintShown = true;
-            showCustomAlert(
-                '未配置视觉模型，图片将直接发送给当前模型（若当前模型不支持图片会报错）。\n建议在 设置 → 模型 里指定图片转述模型：当前模型的「参数」或「总览 → 图片转述」，选一个多模态模型（如 Qwen-VL / Qwen2.5-VL），图片会自动转述成文字后再回答。',
-                '图片模式提示'
-            );
-        }
+        // 没配转述模型不等于不能看图：直接把图交给当前对话模型。支持图片的模型会正常工作并缓存结论；
+        // 不支持的模型会在请求失败后给出明确提示，不在发请求前逼用户先配视觉模型。
+        options = { ...options, directImage: true, imageDirectUser: true };
     }
     // 先探测这台电脑的真实位置再拼提示词（它决定 AI 知不知道桌面在哪）；整段包 try/catch，探测失败不能让对话发不出去。
     try { await detectAgentRoots(); } catch { /* 忽略 */ }
@@ -137,14 +143,17 @@ async function callAI(text, options = {}, settings = null) {
         const visionUnsupported = /not a multimodal|not multimodal|does not support (image|vision)|vision.*not supported|multimodal model|image.*not supported|不支持.{0,4}图片|无法.{0,4}图片/i
             .test(String((err && err.message) || err));
         if (hasImage && options.directImage && !options.imageRetried && visionUnsupported) {
-            console.warn('[Agent] 主模型不支持图片，改用文字继续：', (err && err.message) || err);
-            state._agentImageUnsupported = true;
             try {
                 if (typeof rememberModelImageVerdict === 'function') {
                     const eff = settings || activeChatSettings();
                     rememberModelImageVerdict(false, eff.baseUrl, eff.model);
                 }
             } catch (e) { /* 缓存失败不该挡住回退 */ }
+            if (options.imageDirectUser) {
+                throw new ClientApiError('IMAGE_UNSUPPORTED', '当前对话模型不能直接处理图片：图片未发送给模型');
+            }
+            console.warn('[Agent] 主模型不支持图片，改用文字继续：', (err && err.message) || err);
+            state._agentImageUnsupported = true;
             if (!state._agentImageUnsupportedShown) {
                 state._agentImageUnsupportedShown = true;
                 showCustomAlert('当前主模型不支持图片，所以这次"看屏幕"只能读到文字（控件清单）。\n\n'

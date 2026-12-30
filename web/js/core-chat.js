@@ -172,6 +172,13 @@ function getClientErrorPresentation(error) {
                     + hint
             };
         }
+        case 'IMAGE_UNSUPPORTED':
+            return {
+                title: '当前模型不能看图',
+                message: '图片没有发送给模型：当前对话模型不支持图片输入。\n'
+                    + '\n· 换用支持图片的对话模型（如 Qwen-VL / GLM-4V / GPT-4o 等）；'
+                    + '\n· 或在 设置 → 模型 → 图片转述 里配置一个视觉模型，由它先看图。'
+            };
         case 'EMPTY_MODEL_OUTPUT':
             return { title: '模型未生成回复', message: apiError.message || '模型返回了空内容或仅返回思考内容，请重试。' };
         case 'SERVER_MISCONFIGURED':
@@ -216,6 +223,25 @@ function stripChatFunctionSuffix(baseUrl) {
 function chatProviderById(id) {
     const list = Array.isArray(state.settings.chatProviders) ? state.settings.chatProviders : [];
     return list.find(p => p && p.id === id) || null;
+}
+
+function normalizeModelNames(source) {
+    const out = {};
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return out;
+    for (const [id, name] of Object.entries(source)) {
+        const key = String(id || '').trim();
+        const text = typeof name === 'string' ? name.trim() : '';
+        if (key && text && text !== key) out[key] = text;
+    }
+    return out;
+}
+
+// 显示名只作用于界面文本；存储与请求里的模型名始终是上游 id，避免别名被当 model 发给服务商。
+function modelDisplayName(provider, model) {
+    const id = String(model == null ? '' : model);
+    if (!provider || !provider.modelNames || typeof provider.modelNames !== 'object' || Array.isArray(provider.modelNames)) return id;
+    const name = provider.modelNames[id];
+    return typeof name === 'string' && name.trim() ? name.trim() : id;
 }
 
 /** 一张卡映射成请求 settings；model 由**调用方给的对**决定（一张卡可勾选多个模型）。 */
@@ -427,6 +453,13 @@ function effectiveConversationModel() {
     if (!conv || !conv.modelPair) return '';
     const pair = validChatModelPair(conv.modelPair);
     return pair ? pair.model : '';
+}
+
+function activeModelDisplayName() {
+    const conv = (typeof getCurrentConversation === 'function') ? getCurrentConversation() : null;
+    const pair = (conv && validChatModelPair(conv.modelPair)) || validChatModelPair(state.settings.defaultChatModel);
+    if (!pair) return '';
+    return modelDisplayName(chatProviderById(pair.providerId), pair.model);
 }
 
 // 失败回退链：按用户排的先后顺序把回退对逐个映射成请求 settings，剔除失效对与「和默认同对」的项（同对回退等于把同一次失败再撞一遍）；数组顺序即回退顺序。

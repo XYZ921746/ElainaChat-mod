@@ -255,6 +255,7 @@
     <link rel="stylesheet" href="/css/pages-luxe.css">
     <link rel="stylesheet" href="/css/mobile-shell.css">
     <link rel="stylesheet" href="/css/settings.css">
+    <link rel="stylesheet" href="/css/desktop-shell.css">
     <!-- 工具类必须排在整条 CSS 链最后：`.hidden` 要能压过组件类自带的 display
          （例如 .modal-code-wrap 的 flex），同权重下只有后加载才赢；
          运行时引擎的注入顺序同样在最后，这里保持一致的层叠语义。 -->
@@ -332,7 +333,7 @@
             <div id="sidebarModSlot" class="px-3 flex-shrink-0"></div>
 
             <div id="sidebarFooter" class="px-4 py-3 border-t border-white/50 flex-shrink-0">
-                <div id="appVersionFooter" data-version="2.3.1" class="text-center text-[10px] text-dim select-none">v2.3.1 · 魔女之旅</div>
+                <div id="appVersionFooter" data-version="2.4.0" class="text-center text-[10px] text-dim select-none">v2.4.0 · 魔女之旅</div>
             </div>
         </aside>
 
@@ -402,6 +403,18 @@
                     <span id="topbarPullCord" class="topbar-pull-cord" aria-hidden="true"></span>
                     <img src="/icons/elaina-curtain.png" alt="" draggable="false">
                 </button>
+                <div id="desktopWindowControls" role="group" aria-label="窗口控制">
+                    <button id="winMinBtn" type="button" title="最小化" aria-label="最小化">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6 12h12"/></svg>
+                    </button>
+                    <button id="winMaxBtn" type="button" title="最大化" aria-label="最大化">
+                        <svg class="win-icon-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.2"/></svg>
+                        <svg class="win-icon-restore" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="8.5" y="5.5" width="10" height="10" rx="1.1"/><path d="M15.5 15.5v2a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h2" stroke-linecap="round"/></svg>
+                    </button>
+                    <button id="winCloseBtn" type="button" title="关闭" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>
+                    </button>
+                </div>
             </header>
 
             <div id="initialState" class="flex-1 flex flex-col items-center justify-center px-6">
@@ -983,14 +996,12 @@
                         <section id="modelChatListPane" class="model-pane-section">
                             <div class="model-pane-head">
                                 <span class="model-pane-title">提供商</span>
-                                <button type="button" class="model-add-btn" data-model-add="chat">＋ 新增</button>
                             </div>
                             <div id="chatProviderList" class="prov-list"></div>
                         </section>
                         <section id="modelAsrListPane" class="model-pane-section hidden">
                             <div class="model-pane-head">
                                 <span class="model-pane-title">提供商</span>
-                                <button type="button" class="model-add-btn" data-model-add="asr">＋ 新增</button>
                             </div>
                             <div id="asrProviderHome" class="prov-section">
                                 <div id="asrProviderList" class="prov-list"></div>
@@ -999,7 +1010,6 @@
                         <section id="modelTtsListPane" class="model-pane-section hidden">
                             <div class="model-pane-head">
                                 <span class="model-pane-title">提供商</span>
-                                <button type="button" class="model-add-btn" data-model-add="tts">＋ 新增</button>
                             </div>
                             <div id="ttsProviderHome" class="prov-section">
                                 <div id="ttsProviderList" class="prov-list"></div>
@@ -1008,7 +1018,6 @@
                         <section id="modelEmbeddingListPane" class="model-pane-section hidden">
                             <div class="model-pane-head">
                                 <span class="model-pane-title">提供商</span>
-                                <button type="button" class="model-add-btn" data-model-add="embedding">＋ 新增</button>
                             </div>
                             <div id="embeddingProviderHome" class="prov-section">
                                 <div id="embeddingProviderList" class="prov-list"></div>
@@ -1017,7 +1026,6 @@
                         <section id="modelRerankListPane" class="model-pane-section hidden">
                             <div class="model-pane-head">
                                 <span class="model-pane-title">提供商</span>
-                                <button type="button" class="model-add-btn" data-model-add="rerank">＋ 新增</button>
                             </div>
                             <div id="rerankProviderHome" class="prov-section">
                                 <div id="rerankProviderList" class="prov-list"></div>
@@ -1026,8 +1034,8 @@
                     </div>
                     <div id="modelPaneDetail" class="model-pane-detail flex-1 min-w-0 overflow-y-auto scroll-soft">
                         <div id="modelDetailPlaceholder" class="model-detail-empty hidden">
-                            <p class="model-detail-empty-text">请选择一个提供商</p>
-                            <p class="model-detail-empty-hint">左侧列表点一家，或点「＋ 新增」</p>
+                            <p class="model-detail-empty-text">还没有添加提供商</p>
+                            <p class="model-detail-empty-hint">点击右上角「添加模型」开始</p>
                         </div>
                         <section id="chatCardPane" class="model-pane-section hidden">
                             <div class="prov-detail-head">
@@ -1041,6 +1049,7 @@
                                         <button id="ttsProviderBack" type="button" class="prov-back">← 返回</button>
                                         <span id="ttsProviderDetailTitle" class="prov-detail-title"></span>
                                     </div>
+                                    <div id="ttsProviderHead"></div>
                                     <div class="prov-detail-body space-y-3">
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">名称</label>
@@ -1142,6 +1151,9 @@
                                             <button id="ttsProviderTest" type="button" class="btn-secondary text-xs">测试连接</button>
                                                                         <span id="ttsDefaultBadge" class="text-[11px] text-accent"></span>
                                         </div>
+                                        <div class="prov-detail-danger">
+                                            <button id="ttsProviderDelete" type="button" class="btn-secondary text-xs">删除此提供商</button>
+                                        </div>
                                         <div class="mt-4 pt-3 border-t border-[var(--pixso-line)]">
                                             <div class="text-xs text-[var(--pixso-brown)]">朗读播放</div>
                                             <p class="text-[11px] text-[var(--text-muted)] leading-relaxed mt-1">对所有文字转语音提供商生效。</p>
@@ -1193,6 +1205,7 @@
                                         <button id="asrProviderBack" type="button" class="prov-back">← 返回</button>
                                         <span id="asrProviderDetailTitle" class="prov-detail-title"></span>
                                     </div>
+                                    <div id="asrProviderHead"></div>
                                     <div class="prov-detail-body space-y-3">
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">名称</label>
@@ -1224,11 +1237,24 @@
                                                 <input id="settingMimoAsrModel" autocomplete="off" type="text" class="modal-input text-sm" placeholder="mimo-v2.5-asr">
                                             </div>
                                         </div>
+                                        <div id="openaiAsrFields" class="space-y-3 hidden">
+                                            <div>
+                                                <label class="text-xs text-dim mb-1 block">ASR 模型</label>
+                                                <input id="settingOpenaiAsrModel" autocomplete="off" type="text" class="modal-input text-sm" placeholder="whisper-1">
+                                            </div>
+                                            <details class="rd-more">
+                                                <summary>OpenAI 兼容语音识别</summary>
+                                                <p>走 <code class="text-dim">/v1/audio/transcriptions</code>。OpenAI 可填 <code class="text-dim">whisper-1</code> / <code class="text-dim">gpt-4o-transcribe</code>；Groq 常用 <code class="text-dim">whisper-large-v3-turbo</code>；硅基流动常用 <code class="text-dim">FunAudioLLM/SenseVoiceSmall</code>。</p>
+                                            </details>
+                                        </div>
                                         <div class="flex flex-wrap items-center gap-2 pt-1">
                                             <button id="asrProviderTest" type="button" class="btn-secondary text-xs">测试</button>
                                                                         <span id="asrDefaultBadge" class="text-[11px] text-accent"></span>
                                         </div>
                                         <span id="asrProviderTestStatus" class="text-[11px] text-dim"></span>
+                                        <div class="prov-detail-danger">
+                                            <button id="asrProviderDelete" type="button" class="btn-secondary text-xs">删除此提供商</button>
+                                        </div>
                                     </div>
                                 </div>
                                 <div id="embeddingProviderDetail" class="prov-detail hidden">
@@ -1236,6 +1262,7 @@
                                         <button id="embeddingProviderBack" type="button" class="prov-back">← 返回</button>
                                         <span id="embeddingProviderDetailTitle" class="prov-detail-title"></span>
                                     </div>
+                                    <div id="embeddingProviderHead"></div>
                                     <div class="prov-detail-body space-y-3">
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">名称</label>
@@ -1260,6 +1287,9 @@
                                             <button id="embeddingProviderTest" type="button" class="btn-secondary text-xs">测试连接</button>
                                                                         <span id="embeddingDefaultBadge" class="text-[11px] text-accent"></span>
                                         </div>
+                                        <div class="prov-detail-danger">
+                                            <button id="embeddingProviderDelete" type="button" class="btn-secondary text-xs">删除此提供商</button>
+                                        </div>
                                     </div>
                                 </div>
                                 <div id="rerankProviderDetail" class="prov-detail hidden">
@@ -1267,6 +1297,7 @@
                                         <button id="rerankProviderBack" type="button" class="prov-back">← 返回</button>
                                         <span id="rerankProviderDetailTitle" class="prov-detail-title"></span>
                                     </div>
+                                    <div id="rerankProviderHead"></div>
                                     <div class="prov-detail-body space-y-3">
                                         <div>
                                             <label class="text-xs text-dim mb-1 block">名称</label>
@@ -1290,6 +1321,9 @@
                                         <div class="flex flex-wrap items-center gap-2 pt-1">
                                             <button id="rerankProviderTest" type="button" class="btn-secondary text-xs">测试连接</button>
                                                                         <span id="rerankDefaultBadge" class="text-[11px] text-accent"></span>
+                                        </div>
+                                        <div class="prov-detail-danger">
+                                            <button id="rerankProviderDelete" type="button" class="btn-secondary text-xs">删除此提供商</button>
                                         </div>
                                     </div>
                                 </div>
@@ -2156,7 +2190,7 @@
             <div class="conversation-prompt-head" title="拖动卡片">
                 <div class="conversation-prompt-head-copy">
                     <b>当前会话设定</b>
-                    <i>只对这段对话生效 · 点上方模型按钮收起</i>
+                    <i>只对这段对话生效 · 点右上模型按钮收起</i>
                 </div>
             </div>
             <div class="conversation-prompt-body scroll-soft">
@@ -2388,6 +2422,7 @@
 <script defer src="/js/info-tip.js"></script>
 <script defer src="/js/init.js"></script>
     <script defer src="/js/mobile-shell.js"></script>
+    <script defer src="/js/desktop-shell.js"></script>
 
 <div id="agentPermSheet" class="hidden fixed inset-0 z-50 items-center justify-center p-4 modal-overlay">
         <div class="modal-panel agent-perm-sheet w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden animate-modal-pop">

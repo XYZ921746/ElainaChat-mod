@@ -19,6 +19,7 @@ type HostCapability =
     | 'conversations'
     | 'speech'
     | 'dictation'
+    | 'proactiveMessage'
     | 'localServer';
 
 /** `host.require(key)` 的返回：找到且就绪时给出对方插件的句柄，否则 `{ ok:false, reason }`。 */
@@ -81,8 +82,11 @@ interface ElainaHostApi {
     error(...args: any[]): void;
     getConversation(): any;
     getMessages(): any[];
+    getMessagesFor(conversationId: string): any[];
+    listConversations(): Array<{ id: string; title: string; messageCount: number; updatedAt: string }>;
+    activateConversation(conversationId: string): boolean;
     getUiMode(): { notes: boolean; diary: boolean };
-    sendUserMessage(text: string, opts?: { imageDataUrl?: string }): boolean;
+    sendUserMessage(text: string, opts?: { imageDataUrl?: string; conversationId?: string }): boolean;
     renderText(text: string): string;
     speak(text: string, opts?: any): any;
     speechConfigured(): boolean;
@@ -90,6 +94,8 @@ interface ElainaHostApi {
     dictate(action?: 'start' | 'stop' | 'toggle'): any;
     dictationConfigured(): boolean;
     dictationState(): string;
+    generateProactiveMessage(text: string, opts?: { imageDataUrl?: string; maxTokens?: number; signal?: AbortSignal; conversationId?: string }): Promise<string>;
+    appendProactiveMessage(text: string, opts?: { conversationId?: string }): boolean;
     alert(message: string, title?: string): void;
     confirm(message: string, title?: string): Promise<boolean>;
     storage: any;
@@ -165,7 +171,7 @@ interface ElainaModsApi {
     openModSettings(id: string): boolean;
     hasModSettings(id: string): boolean;
     settingsOpeners(): string[];
-    markAppReady(): void;
+    markAppReady(detail?: { announcementPending?: boolean }): void;
     on(event: string, handler: (detail?: any) => void): () => void;
     hasListeners(event: string): boolean;
     slotNames(): string[];

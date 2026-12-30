@@ -1,6 +1,6 @@
 # server
 
-Go 版服务端，**电脑版与安卓版运行时本体**：启动脚本、Windows 外壳与打包都以
+服务端，**电脑版与安卓版运行时本体**：启动脚本、Windows 外壳与打包都以
 `server/bin/elaina-server.exe` 为准。服务端是静态编译的单文件；插件服务端半边
 按「收窄 ctx 契约」实现（见 `开发文档.md` 的插件章节）。仓库里只有这一套服务端实现；
 服务端行为回归由 `go test ./...` 与 `scripts/` 下以本目录二进制为夹具的检查脚本覆盖。
@@ -29,7 +29,7 @@ Go 版服务端，**电脑版与安卓版运行时本体**：启动脚本、Wind
   启动时把旧 Store 类目 JSON 一次性迁进来并归档到 `main/memory/legacy-backup-*`（幂等标记；
   标记置位后顶层残留文件只归档、不再导入，避免复活用户已删除的记忆）
 - `/api/memory/items/{upsert,delete,ids}`、`/api/memory/search`、`/api/memory/timeline`：记忆条目的
-  行级读写与 FTS5 全文检索（契约见 `开发文档.md` 表 A28）
+  行级读写与 FTS5 全文检索（契约见 `开发文档.md` 表 A33）
 - `/api/memory/index/{status,upsert,begin,commit,delete,reset}` 与 `GET /api/memory/index`：向量索引
   （派生缓存，按 `(指纹, id)` 复合键分桶，可随时重建；不进备份）。`begin` 无条件接管同指纹构建并清空旧行，
   `commit` 校验 buildId；未 commit 的桶读出为空，旧 build 的写入/提交返回 409

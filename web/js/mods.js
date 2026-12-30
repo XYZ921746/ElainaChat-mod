@@ -109,6 +109,7 @@
     /* 'app-ready' 是否已经发生过（由 `ElainaMods.markAppReady()` 在 init() 末尾置位）。单独存状态而不是只依赖事件：
      * mod 加载是异步的，晚注册的 mod 会错过一次性事件（见 host.on 里的补调）。 */
     let appReadyFired = false;
+    let appReadyDetail = {};
 
     //  宿主插槽 +「注册即副作用」：宿主只负责挖插槽（settings.tabs / header.actions…），mod 用 host.slot(name, spec) 注册。
     //  每项注册都记成可撤销贡献（停用 deactivate 摘掉但留 spec；启用 activate 挂回、不重跑工厂；卸载 dispose 真删），
@@ -135,7 +136,7 @@
 
     const {
         slotImpls, registerSlot, renderItemSlot, injectStyleLink, validateSlotSpec, defineSlot,
-    } = window.ElainaModsSlots({ addContribution, guardMod, guardModAsync, resolveModAsset });
+    } = window.ElainaModsSlots({ addContribution, guardMod, guardModAsync, resolveModAsset, contributionSet });
 
     /** 简易事件总线（宿主 ↔ 插件、插件 ↔ 插件） */
     const bus = new Map();
@@ -178,6 +179,7 @@
         awaitNativeModRoot, getModRoot: () => MOD_ROOT,
         sortByDependency, pullUpPrerequisites, findMissingDeps,
         loadOne, logLoadSummary, getRegistry: () => registry, autoDisableBroken,
+        emit: (event, detail) => dispatch(event, detail),
     });
 
     /* 把事件广播给总线上的订阅者：总线上的回调在 `host.on` 里已各自包了隔离，这里只做分发（两处各拦一次会让日志重复）。
@@ -203,6 +205,7 @@
         registerSlot, slotImpls, injectStyleLink,
         promptHintText, promptHints, ensurePromptHintContribution,
         guardModAsync, guardMod, bus, isAppReady: () => appReadyFired,
+        getAppReadyDetail: () => appReadyDetail,
         addContribution, dispatch, HOST_CAPABILITIES, bindFlatDragSort,
     });
 
@@ -230,7 +233,10 @@
         scriptDirs: modScriptDirs,
         getModRoot: () => MOD_ROOT,
         isAppReady: () => appReadyFired,
-        markAppReadyState: () => { appReadyFired = true; },
+        markAppReadyState: (detail) => {
+            appReadyFired = true;
+            appReadyDetail = (detail && typeof detail === 'object') ? detail : {};
+        },
         /* 某插件登记的 Agent 工具名清单（诊断/插件自查用；插件卡片不展示，工具用途由插件 README 说明）。 */
         agentToolsOf: (modId) => {
             const b = host().agentTools;

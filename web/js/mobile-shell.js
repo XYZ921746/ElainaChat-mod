@@ -62,7 +62,8 @@
             closeSettingsIfOpen();
             if (key === 'chat') {
                 closeMine();
-                clickExisting('railChatBtn');
+                if (typeof showMobileList === 'function') showMobileList();
+                else clickExisting('railChatBtn');
             } else if (key === 'memories') {
                 closeMine();
                 openMemories();
@@ -1019,6 +1020,18 @@
         var scroll = document.createElement('div');
         scroll.className = 'mm-scroll';
 
+        var head = document.createElement('div');
+        head.className = 'mm-page-head';
+        var ht = document.createElement('div');
+        ht.className = 'mm-ph-title';
+        ht.textContent = '我的';
+        var hs = document.createElement('div');
+        hs.className = 'mm-ph-sub';
+        hs.textContent = '偏好、模型与系统设置';
+        head.appendChild(ht);
+        head.appendChild(hs);
+        scroll.appendChild(head);
+
         var profile = document.createElement('button');
         profile.type = 'button';
         profile.className = 'mm-profile';
@@ -1069,11 +1082,11 @@
         // 三个高级设置子页（数据 / 密码 / 更新）相邻成组，日志（独立页）放最后。
         var dataSystemRows = [
             { icon: MINE_ICONS.data, title: '我的数据', desc: '导入 / 导出 / 局域网共享', onClick: function () { openSettingsSection('tab-advanced', 'dataSettingsSection', '我的数据'); } },
+            { icon: MINE_ICONS.lock, title: '访问密码', desc: '本机与局域网登录凭据', onClick: function () { openSettingsSection('tab-advanced', 'authSettingsSection', '访问密码'); } },
+            { icon: ICONS.globe, title: '外部接口', desc: 'QQ / 微信 / OneBot 接入', onClick: function () { openSettingsSection('tab-advanced', 'externalSettingsSection', '外部接口'); } },
             { icon: MINE_ICONS.about, title: '关于', desc: '版本、作者与 GitHub 仓库', onClick: function () { openSettingsAt('tab-about'); } },
             { icon: MINE_ICONS.log, title: '日志', desc: '按级别与模块排查', onClick: function () { openSettingsAt('tab-log'); } }
         ];
-        // 访问密码在两端都能设：局域网共享也用它做凭据，手机端与电脑同规则。
-        dataSystemRows.splice(1, 0, { icon: MINE_ICONS.lock, title: '访问密码', desc: '本机与局域网登录凭据', onClick: function () { openSettingsSection('tab-advanced', 'authSettingsSection', '访问密码'); } });
         scroll.appendChild(makeMineGroup('数据与系统', dataSystemRows));
 
         var version = document.createElement('div');
@@ -2066,6 +2079,11 @@
         header.classList.toggle('is-conv', inConv);
         header.classList.toggle('is-pages', inPages);
         header.classList.toggle('is-home', home);
+        var mainInput = byId('textInput');
+        if (mainInput) {
+            var ph = isMobile() ? '和伊蕾娜说点什么…' : '和伊蕾娜说点什么...（Enter 发送）';
+            if (mainInput.getAttribute('placeholder') !== ph) mainInput.setAttribute('placeholder', ph);
+        }
         syncHomeGreeting();
     }
 
@@ -2127,6 +2145,14 @@
         wireHomeComposer();
         buildBackBtn();
         buildHomeHeader();
+        var pillBtn = byId('rdModelPill');
+        if (pillBtn && !pillBtn.querySelector('.mm-pill-ic')) {
+            var pillIc = document.createElement('span');
+            pillIc.className = 'mm-pill-ic';
+            pillIc.innerHTML = ICONS.model;
+            pillBtn.appendChild(pillIc);
+            pillBtn.setAttribute('aria-label', '模型与会话设定');
+        }
         buildSheet();
         syncModSlots();
         watchModSlots();

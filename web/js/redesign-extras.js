@@ -16,8 +16,11 @@
 
     function currentModel() {
         try {
-            // 这段对话在「当前会话设定」里绑定了模型时，胶囊显示会话自己的；否则显示
-            //   「默认模型」那张卡的模型名（state.settings.model 只是迁移源，不跟随用户切换）。
+            // 会话绑定了模型时优先用会话的，否则用全局默认模型；胶囊文字取显示名，缺显示名时显示 id。
+            if (typeof activeModelDisplayName === 'function') {
+                const displayName = activeModelDisplayName();
+                if (displayName) return displayName;
+            }
             if (typeof effectiveConversationModel === 'function') {
                 const convModel = String(effectiveConversationModel() || '');
                 if (convModel) return convModel;

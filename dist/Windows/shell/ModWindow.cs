@@ -164,6 +164,9 @@ public sealed class ModWindow : Window
     private readonly string _additionalArgs;
     private bool _jsDragging;
     private WpfPoint _jsDragStart;
+    private DispatcherTimer? _cursorTimer;
+    private int _lastCursorX = int.MinValue;
+    private int _lastCursorY = int.MinValue;
 
     /// <summary>页面主动关闭（close 请求 / 替换式重开）时不再回发 closed —— 页面自己知道结果；
     /// 只有用户/系统直接关窗（或 WebView2 初始化失败）才通知主页面复位状态。</summary>
@@ -260,6 +263,10 @@ public sealed class ModWindow : Window
                 var core = _web.CoreWebView2!;
                 core.WebMessageReceived += OnMessage;
                 core.Navigate(url);
+                // 页面收不到穿透区域外的鼠标移动：由壳轮询系统光标并按窗口内坐标推给页面。
+                _cursorTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
+                _cursorTimer.Tick += (s, e) => PushCursor();
+                _cursorTimer.Start();
             }
             catch (Exception ex)
             {
@@ -269,6 +276,26 @@ public sealed class ModWindow : Window
                 Close();
             }
         };
+    }
+
+    private void PushCursor()
+    {
+        try
+        {
+            var core = _web?.CoreWebView2;
+            if (core == null || !IsVisible) return;
+            var pos = WinForms.Cursor.Position;
+            var src = System.Windows.Interop.HwndSource.FromVisual(this);
+            var m = src?.CompositionTarget?.TransformToDevice;
+            double scale = m.HasValue && m.Value.M11 > 0 ? m.Value.M11 : 1.0;
+            int lx = (int)Math.Round(pos.X / scale - Left);
+            int ly = (int)Math.Round(pos.Y / scale - Top);
+            if (lx == _lastCursorX && ly == _lastCursorY) return;
+            _lastCursorX = lx;
+            _lastCursorY = ly;
+            core.PostWebMessageAsJson("{\"type\":\"mod-window-cursor\",\"x\":" + lx + ",\"y\":" + ly + "}");
+        }
+        catch { }
     }
 
     /// <summary>页面报上来的可交互矩形（人物/菜单），页面 CSS 坐标 = DIP，摊平成 [x,y,w,h,…]。</summary>
@@ -344,6 +371,7 @@ public sealed class ModWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _saveDefer.Stop();
+        _cursorTimer?.Stop();
         if (!ClosedByPage) _onClosed(_id);
         base.OnClosed(e);
     }

@@ -423,6 +423,8 @@ async function migrateLegacyChatProviderSettings() {
         p.selectedModels = Array.from(new Set(p.selectedModels.map((m) => String(m || '').trim()).filter(Boolean)));
         if (!Array.isArray(p.models)) p.models = [];
         p.models = Array.from(new Set(p.models.map((m) => String(m || '').trim()).filter(Boolean)));
+        p.modelNames = normalizeModelNames(p.modelNames);
+        if (!Object.keys(p.modelNames).length) delete p.modelNames;
         // 模型级参数只保留认识的字段：旧数据 / 手改 JSON / 别的设备写入的脏值都在进内存前收敛一次。
         normalizeProviderModelSettings(p);
     });
@@ -484,8 +486,9 @@ async function migrateLegacyTtsAsrProviders() {
         };
         let migrated = true;
         for (const preset of TTS_PROTOCOL_PRESETS) {
-            const old = legacy[preset.id] || {};
+            const old = legacy[preset.id];
             const keyName = legacyKeyNames[preset.id];
+            if (!old || !keyName) continue;
             const hasKey = secretKeylessMode
                 ? settingSecretConfigured(keyName)
                 : Boolean(String(old.key || '').trim());

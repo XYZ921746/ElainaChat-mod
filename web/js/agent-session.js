@@ -14,9 +14,9 @@ const AGENT_SESSION_ASK_LIMIT = 3;
 
 let agentSession = null;
 
-// 会话承载的执行型操作命名空间：phone（手机）、file（文件）、pc（命令 / 搜索）。
-// app（整理记忆、问用户等角色动作）与 mcp 不进来 —— 那些不是"派出去做"的事，留在主对话。
-const AGENT_SESSION_EXEC_NS = ['phone', 'file', 'pc'];
+// 会话承载的执行型操作命名空间：phone（手机）、file（文件）、pc（命令 / 搜索）、mod（插件工具）。
+// app（整理记忆等角色动作）与 mcp 不进来 —— 角色动作留在主对话；插件工具是否可用由其自身声明与开关决定。
+const AGENT_SESSION_EXEC_NS = ['phone', 'file', 'pc', 'mod'];
 
 function agentSessionActive() {
     return Boolean(agentSession && agentSession.active === true);
@@ -56,7 +56,8 @@ function agentSessionStart(goal) {
 function agentSessionBriefing(goal) {
     const execOps = agentSessionExecutionOps();
     const hasPhone = execOps.some((op) => op.ns === 'phone');
-    const hasPc = execOps.some((op) => op.ns !== 'phone');
+    const hasPc = execOps.some((op) => op.ns === 'file' || op.ns === 'pc');
+    const hasMod = execOps.some((op) => op.ns === 'mod');
     const lines = [
         '# 操作子代理任务简报',
         '',
@@ -99,11 +100,13 @@ function agentSessionBriefing(goal) {
         const skill = (typeof agentPhoneSkillText === 'function') ? agentPhoneSkillText() : '';
         if (skill) lines.push('', skill);
     }
-    if (hasPc) {
+    if (hasPc || hasMod) {
         const manuals = execOps.filter((op) => op.ns !== 'phone')
             .map((op) => (typeof ElainaOps !== 'undefined' && ElainaOps.manualFor) ? ElainaOps.manualFor(op.name) : '')
             .filter(Boolean);
         if (manuals.length) lines.push('', manuals.join('\n\n'));
+    }
+    if (hasPc) {
         lines.push('',
             '## PC 操作注意',
             '文件 / 命令 / 搜索返回的结果就是操作结果，直接依据它决定下一步；',
@@ -587,8 +590,8 @@ async function agentSessionStep(rt, staleRun) {
                 }
                 continue;
             }
-            if (op && (op.ns === 'file' || op.ns === 'pc')) {
-                // PC 操作同样由执行器自己路由观察（会话中观察进会话并调度续跑），这里只负责发起
+            if (op && (op.ns === 'file' || op.ns === 'pc' || op.ns === 'mod')) {
+                // file / pc / mod 执行器在无 traceItem 时自行把观察路由进会话并调度续跑，这里只负责发起
                 void ElainaOps.invoke(toolName, toolArgs, { access: currentAgentAccess() });
                 routed = true;
                 continue;

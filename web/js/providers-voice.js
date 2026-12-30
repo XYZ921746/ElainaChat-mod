@@ -10,8 +10,10 @@ function updateAsrProviderUI() {
     const apiFormat = provider ? provider.apiFormat : '';
     const dashscope = document.getElementById('dashscopeAsrFields');
     const mimoFields = document.getElementById('mimoAsrFields');
+    const openaiFields = document.getElementById('openaiAsrFields');
     if (dashscope) dashscope.classList.toggle('hidden', apiFormat !== 'aliyun');
     if (mimoFields) mimoFields.classList.toggle('hidden', apiFormat !== 'mimo');
+    if (openaiFields) openaiFields.classList.toggle('hidden', apiFormat !== 'openai-asr');
 }
 
 function updateTtsProviderUI() {
@@ -47,7 +49,8 @@ function detectTtsProtocolByHost(baseUrl) {
 function detectAsrProtocolByHost(baseUrl) {
     const h = String(baseUrl || '').toLowerCase();
     if (h.includes('dashscope.aliyuncs')) return 'aliyun';
-    return 'mimo';
+    if (h.includes('xiaomimimo')) return 'mimo';
+    return 'openai-asr';
 }
 
 // ---- TTS / ASR 供应商页与连接测试 ----
@@ -76,6 +79,14 @@ function fillTtsProviderDetail(prov) {
     const preset = ttsPresetFor(prov);
     const nameInput = document.getElementById('settingTtsProviderName');
     if (nameInput) nameInput.value = prov.name || '';
+    const title = document.getElementById('ttsProviderDetailTitle');
+    if (title) title.textContent = prov.name || '文字转语音';
+    const head = document.getElementById('ttsProviderHead');
+    if (head) head.innerHTML = modelProviderHeadHtml(prov, {
+        kindLabel: '文字转语音',
+        protocolLabel: (preset && preset.name) || prov.apiFormat || 'TTS',
+        model: prov.model || ''
+    });
     const baseRow = document.getElementById('ttsBaseUrlRow');
     const baseInput = document.getElementById('settingTtsBaseUrl');
     if (baseRow) baseRow.classList.toggle('hidden', !(preset && preset.editableBaseUrl));
@@ -158,17 +169,19 @@ function backToTtsProviderList() {
 function addTtsProviderFromPreset(presetId, initial = {}) {
     commitTtsProviderDetail();
     const s = state.settings;
-    const preset = TTS_PROTOCOL_PRESETS.find((x) => x.id === presetId);
+    const preset = TTS_PROTOCOL_PRESETS.find((x) => x.id === presetId)
+        || TTS_PROTOCOL_PRESETS.find((x) => (x.protocol || x.id) === presetId);
     if (!preset) return;
     if (!Array.isArray(s.ttsProviders)) s.ttsProviders = [];
     const id = newProviderId('tts');
     s.ttsProviders.push({
         id,
+        presetId: preset.id,
         name: String(initial.name || '').trim() || preset.name,
-        apiFormat: preset.id,
+        apiFormat: preset.protocol || preset.id,
         baseUrl: String(initial.baseUrl || '').trim() || preset.baseUrl || '',
         model: String(initial.model || '').trim() || preset.model || '',
-        voice: preset.voice || '',
+        voice: String(initial.voice || preset.voice || '').trim(),
         voiceDesignPrompt: ''
     });
     if (String(initial.apiKey || '').trim()) setProviderSecret(id, initial.apiKey);
@@ -268,6 +281,14 @@ function fillAsrProviderDetail(prov) {
     const preset = asrPresetFor(prov);
     const nameInput = document.getElementById('settingAsrProviderName');
     if (nameInput) nameInput.value = prov.name || '';
+    const title = document.getElementById('asrProviderDetailTitle');
+    if (title) title.textContent = prov.name || '语音转文字';
+    const head = document.getElementById('asrProviderHead');
+    if (head) head.innerHTML = modelProviderHeadHtml(prov, {
+        kindLabel: '语音转文字',
+        protocolLabel: (preset && preset.name) || prov.apiFormat || 'ASR',
+        model: prov.model || ''
+    });
     const baseInput = document.getElementById('settingAsrBaseUrl');
     if (baseInput) {
         baseInput.value = String(prov.baseUrl || '');
@@ -287,6 +308,7 @@ function fillAsrProviderDetail(prov) {
     const val = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
     val('settingDashscopeAsrModel', prov.apiFormat === 'aliyun' ? (prov.model || 'qwen3-asr-flash') : '');
     val('settingMimoAsrModel', prov.apiFormat === 'mimo' ? (prov.model || 'mimo-v2.5-asr') : '');
+    val('settingOpenaiAsrModel', prov.apiFormat === 'openai-asr' ? (prov.model || 'whisper-1') : '');
     const badge = document.getElementById('asrDefaultBadge');
     if (badge) badge.textContent = prov.id === state.settings.defaultAsrProviderId ? '✓ 当前默认' : '';
 }
@@ -306,6 +328,8 @@ function commitAsrProviderDetail() {
         prov.model = trim('settingDashscopeAsrModel', 'qwen3-asr-flash');
     } else if (prov.apiFormat === 'mimo') {
         prov.model = trim('settingMimoAsrModel', 'mimo-v2.5-asr');
+    } else if (prov.apiFormat === 'openai-asr') {
+        prov.model = trim('settingOpenaiAsrModel', 'whisper-1');
     }
 }
 
@@ -329,14 +353,16 @@ function backToAsrProviderList() {
 function addAsrProviderFromPreset(presetId, initial = {}) {
     commitAsrProviderDetail();
     const s = state.settings;
-    const preset = ASR_PROTOCOL_PRESETS.find((x) => x.id === presetId);
+    const preset = ASR_PROTOCOL_PRESETS.find((x) => x.id === presetId)
+        || ASR_PROTOCOL_PRESETS.find((x) => (x.protocol || x.id) === presetId);
     if (!preset) return;
     if (!Array.isArray(s.asrProviders)) s.asrProviders = [];
     const id = newProviderId('asr');
     s.asrProviders.push({
         id,
+        presetId: preset.id,
         name: String(initial.name || '').trim() || preset.name,
-        apiFormat: preset.id,
+        apiFormat: preset.protocol || preset.id,
         baseUrl: String(initial.baseUrl || '').trim() || preset.baseUrl || '',
         model: String(initial.model || '').trim() || preset.model || ''
     });
@@ -391,7 +417,7 @@ async function testAsrProviderDraft() {
                 return;
             }
             const result = await postProviderProxy('asr', {
-                format: prov.apiFormat === 'mimo' ? 'mimo' : 'aliyun',
+                format: prov.apiFormat === 'mimo' ? 'mimo' : (prov.apiFormat === 'openai-asr' ? 'openai-asr' : 'aliyun'),
                 ...providerKeyPayload('provider:' + prov.id, key, secretInputDirty(document.getElementById('settingAsrProviderKey'))),
                 audio: float32ToWavBase64(samples, ASR_TARGET_SAMPLE_RATE),
                 baseUrl,

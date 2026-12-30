@@ -312,23 +312,62 @@ func TestProviderModelsAnthropicRetryStatuses(t *testing.T) {
 	}
 }
 
+func TestProviderModelsReturnsDisplayNames(t *testing.T) {
+	upstream, _ := modelsUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"group/deepseek","display_name":"111"},{"id":"group/k3.2-flash","display_name":"222"},{"id":"plain"}]}`))
+	})
+	h := New(logx.Discard())
+	rec := httptest.NewRecorder()
+	h.HandleProviderModels(rec, providerRequest(t, map[string]any{
+		"endpoint": upstream.URL + "/v1/models", "apiFormat": "openai-compatible",
+	}))
+	payload := providerJSON(t, rec.Body.Bytes())
+	if payload["ok"] != true {
+		t.Fatalf("获取模型列表失败：%s", rec.Body.String())
+	}
+	names, ok := payload["modelNames"].(map[string]any)
+	if !ok || names["group/deepseek"] != "111" || names["group/k3.2-flash"] != "222" {
+		t.Fatalf("modelNames 没带 display_name：%v", payload["modelNames"])
+	}
+	if _, exists := names["plain"]; exists {
+		t.Fatalf("没有 display_name 的模型不应进 modelNames：%v", names)
+	}
+	models := payload["models"].([]any)
+	if len(models) != 3 {
+		t.Fatalf("models 仍应是 id 列表：%v", models)
+	}
+}
+
 func TestParseModelList(t *testing.T) {
 	cases := []struct {
 		payload map[string]any
 		want    []string
+		names   map[string]string
 	}{
 		{map[string]any{"data": []any{
 			map[string]any{"id": "claude-opus-5", "display_name": "Claude Opus 5"},
 			map[string]any{"id": "claude-haiku-4-5"},
-		}}, []string{"claude-haiku-4-5", "claude-opus-5"}},
-		{map[string]any{"data": []any{"b-model", map[string]any{"id": "a-model"}}}, []string{"a-model", "b-model"}},
-		{map[string]any{"data": []any{map[string]any{"id": "ok"}, map[string]any{}, map[string]any{"id": ""}, nil}}, []string{"ok"}},
-		{map[string]any{}, []string{}},
+		}}, []string{"claude-haiku-4-5", "claude-opus-5"}, map[string]string{"claude-opus-5": "Claude Opus 5"}},
+		{map[string]any{"data": []any{"b-model", map[string]any{"id": "a-model"}}}, []string{"a-model", "b-model"}, map[string]string{}},
+		{map[string]any{"data": []any{map[string]any{"id": "ok"}, map[string]any{}, map[string]any{"id": ""}, nil}}, []string{"ok"}, map[string]string{}},
+		{map[string]any{"data": []any{
+			map[string]any{"id": "same", "display_name": " same "},
+			map[string]any{"id": "empty", "display_name": "  "},
+		}}, []string{"empty", "same"}, map[string]string{}},
+		{map[string]any{}, []string{}, map[string]string{}},
 	}
 	for _, tc := range cases {
-		got := parseModelList(tc.payload)
+		got, names := parseModelList(tc.payload)
 		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
-			t.Fatalf("parseModelList(%v)=%v，期望 %v", tc.payload, got, tc.want)
+			t.Fatalf("parseModelList(%v) 模型=%v，期望 %v", tc.payload, got, tc.want)
+		}
+		if len(names) != len(tc.names) {
+			t.Fatalf("parseModelList(%v) 显示名=%v，期望 %v", tc.payload, names, tc.names)
+		}
+		for k, want := range tc.names {
+			if names[k] != want {
+				t.Fatalf("parseModelList(%v) names[%s]=%q，期望 %q", tc.payload, k, names[k], want)
+			}
 		}
 	}
 }

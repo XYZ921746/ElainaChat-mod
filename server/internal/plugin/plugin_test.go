@@ -200,6 +200,58 @@ func TestLoadAndDispatch(t *testing.T) {
 	}
 }
 
+func TestReloadRebuildsRoutes(t *testing.T) {
+	mods := t.TempDir()
+	writeDemoPlugin(t, mods, `
+		export function register(ctx) {
+			ctx.route('GET', '/api/demo/ping', (req, res) => {
+				ctx.json(res, 200, { ok: true });
+			});
+		}
+	`)
+	modules, err := Scan(mods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := New(mods, logx.New("", false))
+	host.LoadAll(modules, func(Module) bool { return true })
+	if rec := doPlugin(host, http.MethodGet, "/api/demo/ping", nil); rec.Code != 200 {
+		t.Fatalf("初始装载后路由应可用：%d %s", rec.Code, rec.Body.String())
+	}
+
+	host.Reload(modules, func(Module) bool { return false })
+	if rec := doPlugin(host, http.MethodGet, "/api/demo/ping", nil); rec.Code != 404 {
+		t.Fatalf("停用后重载应移除路由：%d %s", rec.Code, rec.Body.String())
+	}
+
+	host.Reload(modules, func(Module) bool { return true })
+	if rec := doPlugin(host, http.MethodGet, "/api/demo/ping", nil); rec.Code != 200 {
+		t.Fatalf("重新启用后重载应恢复路由：%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReloadRejectsCollision(t *testing.T) {
+	mods := t.TempDir()
+	writeDemoPlugin(t, mods, `export function register(ctx) { ctx.route('GET', '/api/demo/ping', (req, res) => ctx.json(res, 200, {})); }`)
+	writeFile(t, filepath.Join(mods, "other", "manifest.json"), `{
+		"id":"other","entry":"index.js",
+		"server":{"entry":"server.mjs","routes":["/api/demo"],"capabilities":["route-register"]}
+	}`)
+	writeFile(t, filepath.Join(mods, "other", "server.mjs"), `export function register(ctx) { ctx.route('GET', '/api/demo/other', (req, res) => ctx.json(res, 200, {})); }`)
+	modules, err := Scan(mods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := New(mods, logx.New("", false))
+	host.LoadAll(modules, func(m Module) bool { return m.ID == "demo" })
+	status := host.Reload(modules, func(Module) bool { return true })
+	for _, result := range status.Mods {
+		if result.ID == "other" && (result.OK || !strings.Contains(result.Error, "重叠")) {
+			t.Fatalf("重载应保留路由冲突保护：%+v", result)
+		}
+	}
+}
+
 func TestCapabilityGate(t *testing.T) {
 	mods := t.TempDir()
 	writeDemoPlugin(t, mods, `
@@ -356,7 +408,7 @@ func TestExecTimeoutIsClamped(t *testing.T) {
 		in   time.Duration
 		want time.Duration
 	}{
-		{0, execTimeoutMin},                     // 0 / 负数被抬到下限
+		{0, execTimeoutMin},                      // 0 / 负数被抬到下限
 		{500 * time.Millisecond, execTimeoutMin}, // 太短：几乎必然失败
 		{30 * time.Second, 30 * time.Second},     // 正常值原样
 		{time.Hour, execTimeoutMax},              // 插件想独占 VM 锁一小时

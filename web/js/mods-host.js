@@ -141,7 +141,7 @@
             openModSettings, hasModSettings, createModStorage, registerSlot, slotImpls,
             injectStyleLink, promptHintText, promptHints, ensurePromptHintContribution,
             guardModAsync, bus, isAppReady, addContribution, dispatch,
-            HOST_CAPABILITIES, guardMod,
+            HOST_CAPABILITIES, guardMod, getAppReadyDetail,
         } = deps || {};
 
     function coreHostApi({ manifest, name, log, groups, lifecycle }) {
@@ -229,6 +229,37 @@
                 const c = this.getConversation();
                 return (c && Array.isArray(c.messages)) ? c.messages : [];
             },
+            /** 列出会话摘要（绑定对话选择器用；不带消息正文，避免把整份聊天记录复制给插件） */
+            listConversations() {
+                const st = host().state;
+                const list = (st && Array.isArray(st.conversations)) ? st.conversations : [];
+                return list.map((c) => ({
+                    id: String(c && c.id || ''),
+                    title: String(c && (c.title || c.id) || '未命名对话'),
+                    messageCount: (c && Array.isArray(c.messages)) ? c.messages.length : 0,
+                    updatedAt: String(c && c.updatedAt || ''),
+                })).filter((c) => c.id);
+            },
+            /** 取指定会话的消息数组（引用，插件只读遍历）；会话不存在返回空数组 */
+            getMessagesFor(conversationId) {
+                const id = String(conversationId || '');
+                if (!id) return [];
+                const st = host().state;
+                const c = (st && Array.isArray(st.conversations))
+                    ? st.conversations.find((x) => x && x.id === id) : null;
+                return (c && Array.isArray(c.messages)) ? c.messages : [];
+            },
+            /** 把主界面切到指定会话（绑定对话的语音输入等宿主链路仍以当前会话为准） */
+            activateConversation(conversationId) {
+                const id = String(conversationId || '');
+                if (!id) return false;
+                const H = host();
+                const st = H.state;
+                const c = (st && Array.isArray(st.conversations))
+                    ? st.conversations.find((x) => x && x.id === id) : null;
+                if (!c || typeof H.loadConversation !== 'function') return false;
+                try { H.loadConversation(id); return true; } catch (e) { return false; }
+            },
             /** 当前是否处于某个特殊页面模式（便签/日记），插件据此决定要不要显示 */
             getUiMode() {
                 const st = host().state;
@@ -242,7 +273,11 @@
                     const msg = String(text || '').trim();
                     if (!msg) return false;
                     const H = host();
-                    const c = this.getConversation();
+                    const requestedId = String((opts && opts.conversationId) || '');
+                    const st = H.state;
+                    const c = requestedId
+                        ? ((st && Array.isArray(st.conversations)) ? st.conversations.find((x) => x && x.id === requestedId) : null)
+                        : this.getConversation();
                     if (!c || typeof H.sendUserMessage !== 'function' || typeof H.newId !== 'function') return false;
 
                     const message = {
@@ -327,6 +362,19 @@
                 return d ? String(d.state || 'idle') : 'idle';
             },
 
+            /* 主动消息（桌宠 / 定时提醒）：触发提示词不写进对话，用当前角色与最近上下文生成一条回复；
+             * 插件判断要不要说出口，说了再经 appendProactiveMessage 落成一条 AI 消息。 */
+            async generateProactiveMessage(text, opts) {
+                const pm = host().proactiveMessage;
+                if (!pm || typeof pm.generate !== 'function') throw new Error('宿主没有主动消息生成能力');
+                return pm.generate(text, opts);
+            },
+            appendProactiveMessage(text, opts) {
+                const pm = host().proactiveMessage;
+                if (!pm || typeof pm.append !== 'function') return false;
+                return pm.append(text, opts);
+            },
+
             /* 弹一个提示框（带标题）。不让插件直接调宿主的**内部实现** window.showCustomAlert
              * （宿主改名或改签名就会悄悄弄坏插件）；没有该能力时回落到原生 alert，不让重要提示消失。 */
             alert(message, title) {
@@ -401,7 +449,8 @@
                     // 'app-ready' 是"一次性、且可能已经发生过"的事件：慢加载的 mod 会永远等不到它，
                     //   所以订阅时若它已经发生过，立刻补调一次
                     if (event === 'app-ready' && isAppReady()) {
-                        guardModAsync(manifest.id, 'app-ready 处理', () => handler());
+                        const detail = typeof getAppReadyDetail === 'function' ? getAppReadyDetail() : {};
+                        guardModAsync(manifest.id, 'app-ready 处理', () => handler(detail));
                     }
                 };
                 const detach = () => {
@@ -700,7 +749,7 @@
             hasModSettings, registerSlot, slotImpls, injectStyleLink,
             promptHintText, promptHints, ensurePromptHintContribution,
             guardModAsync, guardMod, bus, isAppReady, addContribution, dispatch,
-            HOST_CAPABILITIES, bindFlatDragSort,
+            HOST_CAPABILITIES, bindFlatDragSort, getAppReadyDetail,
         } = deps;
     /* 宿主内部接口（`window.ElainaHost`）—— 插件系统的唯一宿主依赖面。本文件不直接摸 `handleUserInput`、
      * `renderMessageText`、`state` 这些宿主内部名字，一律经这张表取，宿主改名时插件才不会在运行到那一步才炸。 */
@@ -730,7 +779,7 @@
                 registerSlot, slotImpls, injectStyleLink, promptHintText, promptHints,
                 ensurePromptHintContribution, guardModAsync, bus,
                 isAppReady, addContribution, dispatch,
-                HOST_CAPABILITIES, guardMod,
+                HOST_CAPABILITIES, guardMod, getAppReadyDetail,
             });
         }
         return _hostCore;

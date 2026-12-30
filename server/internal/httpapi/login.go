@@ -431,6 +431,8 @@ var loginTemplate = template.Must(template.New("login").Parse(`<!DOCTYPE html>
     transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
   }
   input::placeholder { color: var(--rd-text-3); }
+  /* WebView2（Edge 内核）会给密码框注入原生显隐眼睛，页面已有自己的按钮，这里隐藏避免重复。 */
+  input::-ms-reveal { display: none; }
   input:focus { border-color: var(--rd-accent); box-shadow: 0 0 0 3px var(--rd-accent-soft); }
   input[aria-invalid="true"] { border-color: var(--rd-danger-border); }
   input[aria-invalid="true"]:focus { border-color: var(--rd-danger); box-shadow: 0 0 0 3px var(--rd-danger-soft); }

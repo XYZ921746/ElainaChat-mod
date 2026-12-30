@@ -51,6 +51,12 @@ function fillSimpleProviderDetail(kind, prov) {
         keyInput.placeholder = secretInputPlaceholder(providerSecretConfigured(prov.id));
     }
     val(isEmbedding ? 'settingEmbeddingModel' : 'settingRerankModel', String(prov.model || ''));
+    const head = document.getElementById(isEmbedding ? 'embeddingProviderHead' : 'rerankProviderHead');
+    if (head) head.innerHTML = modelProviderHeadHtml(prov, {
+        kindLabel: isEmbedding ? '嵌入' : '重排序',
+        protocolLabel: isEmbedding ? 'OpenAI 兼容 /embeddings' : '通用 /rerank',
+        model: prov.model || ''
+    });
     const badge = document.getElementById(isEmbedding ? 'embeddingDefaultBadge' : 'rerankDefaultBadge');
     const currentDefault = String(isEmbedding ? state.settings.defaultEmbeddingProviderId : state.settings.defaultRerankProviderId || '');
     if (badge) badge.textContent = prov.id === currentDefault ? '✓ 当前默认' : '';
@@ -150,11 +156,12 @@ async function fetchSimpleProviderModels(kind) {
     btn.disabled = true;
     btn.textContent = '⏳ 获取中…';
     try {
-        const models = await fetchModelList(prov.baseUrl, getProviderSecret(prov.id), 'openai-compatible', { providerId: prov.id });
+        const { models, modelNames } = await fetchModelList(prov.baseUrl, getProviderSecret(prov.id), 'openai-compatible', { providerId: prov.id });
         if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
         const modelInput = document.getElementById(kind === 'embedding' ? 'settingEmbeddingModel' : 'settingRerankModel');
         if (modelInput && !String(modelInput.value || '').trim()) modelInput.value = models[0];
-        showCustomAlert('可用模型（前 30 个）：\n' + models.slice(0, 30).join('\n')
+        const lines = models.slice(0, 30).map((m) => (modelNames[m] ? modelNames[m] + ' (' + m + ')' : m));
+        showCustomAlert('可用模型（前 30 个）：\n' + lines.join('\n')
             + (models.length > 30 ? '\n… 共 ' + models.length + ' 个' : ''), '获取模型');
     } catch (err) {
         showCustomAlert(modelFetchFailureText(err), '获取模型');
@@ -204,7 +211,7 @@ function resetModelProviderPages() {
 }
 
 // 模型页：五分类常驻导航 + 左列表右详情双栏
-// 「模型」是设置面板之外的顶层页面（与记忆页同级）：顶部分类胶囊常驻（对话 / 语音转文字 /
+// 「模型」是设置面板之外的顶层页面（与记忆页同级）：顶部分类卡片常驻（对话 / 语音转文字 /
 // 文字转语音 / 嵌入 / 重排序）；宽屏左栏列表、右栏详情 —— 未选中时给占位符，
 // 对话类的右栏默认是默认模型与回退设置。窄屏上下堆叠。
 
@@ -259,7 +266,7 @@ function syncModelPageVisibility() {
         const visible = modelSectionView === 'providers' && modelFilter === entry.key;
         pane.classList.toggle('hidden', !visible);
         const title = pane.querySelector('.model-pane-title');
-        if (title) title.textContent = entry.name;
+        if (title) title.textContent = '已添加 ' + modelProviderList(entry.key).length + ' 家';
     });
     const modelTab = document.getElementById('tab-model');
     if (modelSectionView === 'providers') {
@@ -321,7 +328,6 @@ function renderModelPage() {
     renderEmbeddingProviderPage(false);
     renderRerankProviderPage(false);
     syncModelPageVisibility();
-    syncModelAddButtons();
 }
 
 /** 切到某个分类：先提交当前草稿，再清编辑态 —— 编辑状态不跨分类保留。 */
@@ -494,7 +500,9 @@ function renderModelFilterNav() {
         const count = modelProviderList(entry.key).length;
         return '<button type="button" class="model-filter-btn' + (modelFilter === entry.key ? ' is-active' : '') + '"'
             + ' data-model-filter="' + entry.key + '" role="tab" aria-selected="' + (modelFilter === entry.key ? 'true' : 'false') + '">'
-            + escapeHtml(entry.name) + '<span class="model-filter-count">' + count + '</span></button>';
+            + '<span class="model-filter-icon" aria-hidden="true">' + escapeHtml(modelAddKindAvatar(entry.key)) + '</span>'
+            + '<span class="model-filter-copy"><span class="model-filter-name">' + escapeHtml(entry.name) + '</span>'
+            + '<span class="model-filter-count">' + count + ' 家提供商</span></span></button>';
     }).join('');
 }
 
@@ -1016,7 +1024,7 @@ function renderModelOverview() {
         + '<div class="mo-card-head"><span class="mo-kind-dot" aria-hidden="true">' + escapeHtml(modelAddKindAvatar('chat')) + '</span><span class="mo-kind-label">对话</span>'
         + (chatPair ? '<span class="mo-status">已配置</span>' : (pairs.length ? '<span class="mo-status is-empty">未指定</span>' : '')) + '</div>'
         + '<div class="mo-card-body"><div class="mo-main">'
-        + (chatPair ? '<div class="mo-model">' + escapeHtml(chatPair.model) + '</div>' : '')
+        + (chatPair ? '<div class="mo-model">' + escapeHtml(modelDisplayName(chatProvider, chatPair.model)) + '</div>' : '')
         + '<div class="mo-sub">' + (chatProvider
             ? escapeHtml((chatProvider.name || '未命名') + ' · ' + modelProtocolLabel('chat', chatProvider) + ' · ' + (Array.isArray(chatProvider.selectedModels) ? chatProvider.selectedModels.length : 0) + ' 个可用模型')
             : '先到「我的模型」添加一家对话服务') + '</div>'

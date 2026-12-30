@@ -2579,8 +2579,8 @@ async function caseAgentSession(c) {
 
     // 六、工具调用：子代理在支持 function calling 的供应商上走原生工具（标签退为兜底）。
     c.ok(/function agentSessionTools\(/.test(session) && /agentSessionExecutionOps\(\)/.test(session)
-        && /const AGENT_SESSION_EXEC_NS = \['phone', 'file', 'pc'\]/.test(session),
-        '★ 会话工具清单从 ElainaOps 注册表单一来源取执行型操作（phone / file / pc）');
+        && /const AGENT_SESSION_EXEC_NS = \['phone', 'file', 'pc', 'mod'\]/.test(session),
+        '★ 会话工具清单从 ElainaOps 注册表单一来源取执行型操作（phone / file / pc / mod）');
     c.ok(/options\.tools = agentSessionTools\(\)/.test(session)
         && !/shouldTeachTags/.test(session),
         '★ 子代理始终传 tools（不再按 shouldTeachTags 门控）');
@@ -2623,9 +2623,9 @@ async function caseAgentSession(c) {
     c.ok((files.match(/if \(typeof agentSessionStart === 'function'\) agentSessionStart\(state\._agentGoal\);/g) || []).length === 2
         && /if \(typeof agentSessionStart === 'function'\) agentSessionStart\(state\._agentGoal\);/.test(search),
         '★ PC 执行器入口启动会话（与手机侧同款；标签 / 工具 / 会话三条通道都覆盖）');
-    c.ok(/op\.ns === 'file' \|\| op\.ns === 'pc'/.test(session)
+    c.ok(/op\.ns === 'file' \|\| op\.ns === 'pc' \|\| op\.ns === 'mod'/.test(session)
         && /void ElainaOps\.invoke\(toolName, toolArgs, \{ access: currentAgentAccess\(\) \}\);/.test(session),
-        '★ 会话步把 file / pc 工具调用路由回 ElainaOps（观察由执行器进会话）');
+        '★ 会话步把 file / pc / mod 工具调用路由回 ElainaOps（观察由执行器进会话）');
     c.ok(/function agentSessionRouteResult\(/.test(session)
         && /agentSessionRouteResult\(/.test(files) && /agentSessionRouteResult\(/.test(search),
         '★ 执行器结果出口统一收口：会话模式观察进会话（含紧凑摘要回主对话协议对）');
@@ -2647,8 +2647,13 @@ async function caseAgentSession(c) {
             { name: 'web_search', tool: 'web_search', ns: 'pc' },
             { name: 'file_ls', tool: 'list_files', ns: 'file' },
             { name: 'app_memory', tool: 'organize_memory', ns: 'app' },
+            { name: 'mod__demo__act', tool: 'mod__demo__act', ns: 'mod' },
         ],
-        manualFor: (name) => (name === 'web_search' ? '# Agent 能力：联网搜索' : ''),
+        manualFor: (name) => {
+            if (name === 'web_search') return '# Agent 能力：联网搜索';
+            if (name === 'mod__demo__act') return '# 插件工具说明书';
+            return '';
+        },
     };
     vm.runInContext(extractVariable(session, 'AGENT_SESSION_EXEC_NS') + '\n'
         + extractFnFrom(session, 'agentSessionExecutionOps') + '\n'
@@ -2659,8 +2664,28 @@ async function caseAgentSession(c) {
     const pcBriefing = pcSandbox.__pcBriefing('查一下今天的天气写进桌面备忘');
     c.ok(/# 操作子代理任务简报/.test(pcBriefing) && /# Agent 能力：联网搜索/.test(pcBriefing),
         'PC 简报带通用标题与可用操作的说明书（app 命名空间不进会话手册）');
+    c.ok(/# 插件工具说明书/.test(pcBriefing), 'mod 命名空间的插件工具手册进入子代理简报');
     c.ok(/## PC 操作注意/.test(pcBriefing), 'PC 简报带 PC 专属注意事项');
     c.ok(!/手机查看界面/.test(pcBriefing), 'PC 简报不带手机坐标规则');
+
+    const modOnlySandbox = makeVmSandbox({});
+    modOnlySandbox.window = modOnlySandbox;
+    modOnlySandbox.ElainaOps = {
+        availableOps: () => [
+            { name: 'mod__demo__act', tool: 'mod__demo__act', ns: 'mod' },
+            { name: 'app_memory', tool: 'organize_memory', ns: 'app' },
+        ],
+        manualFor: (name) => (name === 'mod__demo__act' ? '# 插件工具说明书' : ''),
+    };
+    vm.runInContext(extractVariable(session, 'AGENT_SESSION_EXEC_NS') + '\n'
+        + extractFnFrom(session, 'agentSessionExecutionOps') + '\n'
+        + extractVariable(session, 'AGENT_SESSION_RECENT_CHAT') + '\n'
+        + extractVariable(session, 'AGENT_SESSION_ASK_LIMIT') + '\n'
+        + extractFnFrom(session, 'agentSessionBriefing') + '\n'
+        + 'window.__modBriefing = agentSessionBriefing;', modOnlySandbox, { filename: 'agentSessionBriefingMod.js' });
+    const modBriefing = modOnlySandbox.__modBriefing('去 B 站学点东西');
+    c.ok(/# 插件工具说明书/.test(modBriefing) && !/## PC 操作注意/.test(modBriefing),
+        '仅有插件工具的简报带插件手册且不混入文件删除类 PC 注意事项');
 }
 
 const only = process.argv[2];

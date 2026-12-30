@@ -52,7 +52,10 @@ dist/Windows/
 - 启动：以固定端口（shell.json 的 port，默认 4123）拉起 `server\elaina-server.exe`，
   探测 `/api/server-info` 就绪后打开窗口；失败弹窗并附日志尾部
 - 进程：服务端二进制挂在 kill-on-close 作业对象上，壳被结束（含强杀/崩溃）时内核保证连带退出
-- 托盘：关闭窗口 = 最小化到托盘；托盘右键「退出」才是真退出
+- 窗口：无边框，系统标题栏不显示；最小化 / 最大化·还原 / 关闭在页面顶栏右侧（`web/js/desktop-shell.js`），
+  顶栏空白或标题处按住可拖动窗口、双击切换最大化，窗口四边与四角 5px 热区可缩放；
+  窗口底色跟随页面当前主题（缩放/最大化时不露异色边），壳与页面间 `window-*` 消息在 `Form1.cs` 的 `OnShellWebMessage`
+- 托盘：关闭窗口（含页面右上角的关闭按钮）= 最小化到托盘；托盘右键「退出」才是真退出
 - 单实例：同目录重复启动会唤出已有窗口
 - 数据：应用数据在 `app\data\`（便携式）；WebView2 缓存在 `%LOCALAPPDATA%\ElainaChat`
 - 运行形态：给服务端传 `ELAINA_EDITION=windows`，服务端经 `/api/server-info` 转给

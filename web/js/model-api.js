@@ -211,7 +211,7 @@ async function chatRerankFallback(query, docs, target, apiKey, topN) {
 // baseUrl 统一含版本段（…/v1），端点直接在它后面拼 —— 与对话提供商的地址习惯一致。
 async function callEmbeddingAPI(texts, { providerId = '' } = {}) {
     const target = resolveModelProvider('embedding', providerId);
-    if (!target) throw new ClientApiError('APP_KEY_MISSING', '还没有嵌入服务：先在 设置 → 模型 → 嵌入 里点「＋新增」添加一家');
+    if (!target) throw new ClientApiError('APP_KEY_MISSING', '还没有嵌入服务：先在 设置 → 模型 → 我的模型 里点「添加模型」添加一家');
     const apiKey = String(getProviderSecret(target.provider.id) || '').trim();
     const input = (Array.isArray(texts) ? texts : [texts]).map((t) => String(t ?? ''));
     if (!input.length || input.some((t) => !t.trim())) throw new ClientApiError('BAD_REQUEST', '嵌入输入里有空文本');
@@ -236,7 +236,7 @@ async function callEmbeddingAPI(texts, { providerId = '' } = {}) {
 // 返回 results[{ index, relevance_score }]。归一化成按相关度降序的 [{ index, relevanceScore }]，index 指回传入的 documents。
 async function callRerankAPI(query, documents, { topN = 0, providerId = '' } = {}) {
     const target = resolveModelProvider('rerank', providerId);
-    if (!target) throw new ClientApiError('APP_KEY_MISSING', '还没有重排序服务：先在 设置 → 模型 → 重排序 里点「＋新增」添加一家');
+    if (!target) throw new ClientApiError('APP_KEY_MISSING', '还没有重排序服务：先在 设置 → 模型 → 我的模型 里点「添加模型」添加一家');
     const apiKey = String(getProviderSecret(target.provider.id) || '').trim();
     const docs = (Array.isArray(documents) ? documents : [documents]).map((d) => String(d ?? ''));
     if (!docs.length || docs.some((d) => !d.trim())) throw new ClientApiError('BAD_REQUEST', '重排序的文档列表里有空文本');

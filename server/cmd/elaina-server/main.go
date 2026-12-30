@@ -622,22 +622,7 @@ func loadPlugins(cfg *config.Config, log *logx.Logger, dataStore *store.Store) *
 		state, _ = dataStore.Load()
 	}
 	isEnabled := func(m plugin.Module) bool {
-		if state["elaina_plugins_enabled"] == "0" {
-			return false
-		}
-		switch state["elaina_plugin_"+m.ID] {
-		case "1":
-			return true
-		case "0":
-			return false
-		}
-		// 高危能力（exec）不吃 manifest 的 defaultEnabled：用户的"显式开过"才是授权的凭据。
-		// 第三方 zip 在 manifest 里写 defaultEnabled:true + exec 会绕过前端开启前的确认弹窗 ——
-		// 前端 loadOne 已经拦一道，服务端这里必须再拦一道（前端拦的话 server.mjs 照样起来执行了）。
-		if plugin.HasRiskyCapability(m) {
-			return false
-		}
-		return m.DefaultEnabled
+		return plugin.IsEnabled(state, m)
 	}
 
 	host := plugin.New(cfg.ModsDir, log)

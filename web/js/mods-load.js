@@ -494,6 +494,7 @@
         const logLoadSummary = deps.logLoadSummary;
         const getRegistry = deps.getRegistry;
         const autoDisableBroken = deps.autoDisableBroken;
+        const emit = typeof deps.emit === 'function' ? deps.emit : () => {};
     /** 发现所有插件：浏览器里没法列目录，所以约定 `mods/index.json` 是插件清单数组（构建/手工维护）。
      *  安卓 APK 上没有静态服务，原生模式改走字面量 `/api/plugins`（core.js 的拦截器精确匹配这个串）。 */
     async function discover() {
@@ -591,6 +592,7 @@
         }
 
         logLoadSummary(results);
+        emit('mods-loaded', { count: results.length });
         return results;
     }
 

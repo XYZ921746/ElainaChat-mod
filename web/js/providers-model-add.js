@@ -42,10 +42,10 @@ async function detectChatProtocolForCreate(baseUrl, apiKey) {
         for (const url of c.urls) {
             try {
                 const result = await getJsonFromDevice(url, c.headers, 15000);
-                const models = result.ok ? parseModelList(result.payload) : [];
+                const parsed = result.ok ? parseModelList(result.payload) : { models: [], modelNames: {} };
                 // 有模型列表 = 这个协议对。空列表不算命中（有些网关对任何路径都回 200 + 空 data）。
-                if (models.length) {
-                    return { id: c.id, label: c.label, keyOk: true, models };
+                if (parsed.models.length) {
+                    return { id: c.id, label: c.label, keyOk: true, models: parsed.models, modelNames: parsed.modelNames };
                 }
                 if (result.ok) {
                     if (!evidence) evidence = { id: c.id, label: c.label, keyOk: false, reason: 'empty' };
@@ -76,7 +76,18 @@ const MODEL_ADD_CHAT_PRESETS = [
     { id: 'anthropic', name: 'Anthropic', url: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5', models: ['claude-sonnet-4-5', 'claude-haiku-4-5'], protocol: 'anthropic' },
     { id: 'gemini', name: 'Google Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro', models: ['gemini-2.5-pro', 'gemini-2.5-flash'], protocol: 'openai-compatible' },
     { id: 'qwen', name: '通义千问', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', models: ['qwen-plus', 'qwen-max', 'qwen-turbo'], protocol: 'openai-compatible' },
-    { id: 'mimo', name: '小米 MiMo', url: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.5', models: ['mimo-v2.5'], protocol: 'openai-compatible' }
+    { id: 'mimo', name: '小米 MiMo', url: 'https://api.xiaomimimo.com/v1', model: 'mimo-v2.5', models: ['mimo-v2.5'], protocol: 'openai-compatible' },
+    { id: 'kimi', name: '月之暗面 Kimi', url: 'https://api.moonshot.cn/v1', model: 'kimi-k3.2-flash', models: ['kimi-k3.2-flash', 'kimi-k3.1-pro', 'kimi-k3', 'kimi-k2.6'], protocol: 'openai-compatible' },
+    { id: 'zhipu', name: '智谱 GLM', url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.4', models: ['glm-5.4', 'glm-5.3-flash', 'glm-5.2'], protocol: 'openai-compatible' },
+    { id: 'minimax', name: 'MiniMax', url: 'https://api.minimax.cn/v1', model: 'MiniMax-M4', models: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'], protocol: 'openai-compatible' },
+    { id: 'doubao', name: '火山方舟（豆包）', url: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-2-1-pro-260915', models: ['doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915', 'doubao-seed-2-2-turbo-261215', 'doubao-seed-evolving'], protocol: 'openai-compatible' },
+    { id: 'hunyuan', name: '腾讯混元', url: 'https://tokenhub.tencentmaas.com/v1', model: 'hy3', models: ['hy3'], protocol: 'openai-compatible' },
+    { id: 'qianfan', name: '百度千帆', url: 'https://qianfan.baidubce.com/v2', model: 'ernie-4.5-turbo-128k', models: ['ernie-4.5-turbo-128k', 'ernie-x1-turbo-32k'], protocol: 'openai-compatible' },
+    { id: 'spark', name: '讯飞星火', url: 'https://spark-api-open.xf-yun.com/v1', model: '4.0Ultra', models: ['4.0Ultra', 'generalv3.5', 'generalv3', 'lite'], protocol: 'openai-compatible' },
+    { id: 'xai', name: 'xAI Grok', url: 'https://api.x.ai/v1', model: 'grok-4', models: ['grok-4', 'grok-3-mini'], protocol: 'openai-compatible' },
+    { id: 'mistral', name: 'Mistral', url: 'https://api.mistral.ai/v1', model: 'mistral-large-latest', models: ['mistral-large-latest', 'mistral-small-latest'], protocol: 'openai-compatible' },
+    { id: 'groq', name: 'Groq', url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', models: ['llama-3.3-70b-versatile', 'openai/gpt-oss-120b'], protocol: 'openai-compatible' },
+    { id: 'openrouter', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', models: ['openai/gpt-4o-mini', 'openai/gpt-4o'], protocol: 'openai-compatible' }
 ];
 
 let modelAddState = null;
@@ -90,7 +101,7 @@ function modelAddPresets(kind) {
             url: p.baseUrl || '',
             model: p.model || '',
             models: p.model ? [p.model] : [],
-            protocol: p.id,
+            protocol: p.protocol || p.id,
             fixed: !p.editableBaseUrl,
             hint: p.hint || ''
         }));
@@ -102,7 +113,7 @@ function modelAddPresets(kind) {
             url: p.baseUrl || '',
             model: p.model || '',
             models: p.model ? [p.model] : [],
-            protocol: p.id,
+            protocol: p.protocol || p.id,
             fixed: !p.editableBaseUrl,
             hint: p.hint || ''
         }));
@@ -110,12 +121,12 @@ function modelAddPresets(kind) {
     if (kind === 'embedding') {
         return EMBEDDING_PROTOCOL_PRESETS.map((p) => ({
             id: p.id, name: p.name, url: p.baseUrl || '', model: p.model || '',
-            models: p.model ? [p.model] : [], protocol: p.id, hint: p.hint || ''
+            models: p.model ? [p.model] : [], protocol: p.protocol || p.id, hint: p.hint || ''
         }));
     }
     return RERANK_PROTOCOL_PRESETS.map((p) => ({
         id: p.id, name: p.name, url: p.baseUrl || '', model: p.model || '',
-        models: p.model ? [p.model] : [], protocol: p.id, hint: p.hint || ''
+        models: p.model ? [p.model] : [], protocol: p.protocol || p.id, hint: p.hint || ''
     }));
 }
 
@@ -134,6 +145,7 @@ function newModelAddState(kind) {
         key: '',
         model: '',
         models: [],
+        modelNames: {},
         detected: null,
         fixed: false,
         presetProtocol: '',
@@ -232,8 +244,8 @@ function renderModelAddModelChips() {
         ? '<span class="model-add-hint">… 共 ' + models.length + ' 个，可直接输入模型名，保存后可在详情里筛选。</span>'
         : '';
     return '<div class="model-add-chip-row">'
-        + shown.map((m) => '<button type="button" class="model-add-chip' + (m === s.model ? ' is-on' : '') + '" data-ma-model="' + escapeHtml(m) + '">'
-            + (m === s.model ? '✓ ' : '') + escapeHtml(m) + '</button>').join('')
+        + shown.map((m) => '<button type="button" class="model-add-chip' + (m === s.model ? ' is-on' : '') + '" data-ma-model="' + escapeHtml(m) + '" title="' + escapeHtml(m) + '">'
+            + (m === s.model ? '✓ ' : '') + escapeHtml(modelDisplayName(s, m)) + '</button>').join('')
         + more
         + '</div>';
 }
@@ -309,6 +321,7 @@ function applyModelAddPreset(presetId) {
     s.url = preset.url || '';
     s.model = preset.model || '';
     s.models = Array.isArray(preset.models) ? preset.models.slice() : [];
+    s.modelNames = {};
     s.fixed = Boolean(preset.fixed);
     s.presetProtocol = preset.protocol || '';
     if (s.fixed) {
@@ -332,6 +345,7 @@ function openModelAddCustom() {
     s.url = '';
     s.model = '';
     s.models = [];
+    s.modelNames = {};
     s.fixed = false;
     s.presetProtocol = '';
     s.detected = null;
@@ -383,6 +397,7 @@ async function runModelAddDetect() {
             // 探测命中的就是 /models 的返回：直接拿来当候选，用户不必先保存再点一次「获取模型」。
             if (Array.isArray(hit.models) && hit.models.length) {
                 s.models = hit.models.slice();
+                s.modelNames = normalizeModelNames(hit.modelNames);
                 refreshModelAddChips();
             }
         } else if (s.presetProtocol && CHAT_API_FORMATS[s.presetProtocol]) {
@@ -440,11 +455,16 @@ async function createModelFromAdd() {
         baseUrl: s.url.trim(),
         apiKey: s.key.trim(),
         model: s.model.trim(),
-        models: Array.isArray(s.models) ? s.models.slice() : []
+        models: Array.isArray(s.models) ? s.models.slice() : [],
+        modelNames: normalizeModelNames(s.modelNames)
     };
+    // 选过预设时保留预设 id，详情页才能显示对应服务商的默认音色/提示；
+    // 用户手动改了协议地址时仍以实际识别出的协议为准。
+    const pickedPreset = s.presetId ? modelAddPresets(s.kind).find((p) => p.id === s.presetId) : null;
+    const presetKey = pickedPreset && (pickedPreset.protocol || pickedPreset.id) === protocol ? s.presetId : protocol;
     if (s.kind === 'chat') addChatProvider(protocol, initial);
-    else if (s.kind === 'tts') addTtsProviderFromPreset(protocol, initial);
-    else if (s.kind === 'asr') addAsrProviderFromPreset(protocol, initial);
+    else if (s.kind === 'tts') addTtsProviderFromPreset(presetKey, initial);
+    else if (s.kind === 'asr') addAsrProviderFromPreset(presetKey, initial);
     else addSimpleProvider(s.kind, initial);
 
     const newId = s.kind === 'chat' ? chatProviderEditingId
@@ -501,10 +521,11 @@ async function fetchModelAddModels() {
         const protocol = s.kind === 'chat'
             ? ((s.detected && s.detected.id) || s.presetProtocol || 'openai-compatible')
             : 'openai-compatible';
-        const models = await fetchModelList(url, key, protocol, { forceInline: true });
+        const { models, modelNames } = await fetchModelList(url, key, protocol, { forceInline: true });
         if (modelAddState !== s) return;   // 用户已离开添加页：结果作废，别写到空状态上
         if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
         s.models = models;
+        s.modelNames = modelNames;
         if (!String(s.model || '').trim()) {
             s.model = models[0];
             const modelEl = document.querySelector('#modelAddBody [data-ma-model-input]');

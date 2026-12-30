@@ -179,10 +179,11 @@
         settingsOpeners: () => [...settingsOpeners.keys()],
         /* 宿主在 init() 末尾调一次：广播 app-ready 并记下"已发生"。
          * 之后才注册的 mod 订阅时会被立刻补调（见 host.on），慢加载也不会漏掉这个信号。 */
-        markAppReady() {
+        markAppReady(detail) {
             if (isAppReady()) return;
-            markAppReadyState();
-            emit('app-ready', {});
+            const payload = (detail && typeof detail === 'object') ? detail : {};
+            markAppReadyState(payload);
+            emit('app-ready', payload);
         },
         on(event, handler) {
             if (!bus.has(event)) bus.set(event, new Set());

@@ -36,6 +36,38 @@ func (s *Server) handlePluginsList(w http.ResponseWriter, r *http.Request) {
 	}, nil)
 }
 
+// handlePluginReload 按当前 store 里的插件开关重建服务端半边：插件页在用户显式切换
+// 插件后调用它，避免「前端已启用、服务端接口仍是 404」的体验。只接受本机请求：
+// 重载会重新执行已安装插件的 server.mjs，和安装一样属于本机管理动作。
+func (s *Server) handlePluginReload(w http.ResponseWriter, r *http.Request) {
+	if !isLocal(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "message": "只有本机可以重载插件"}, nil)
+		return
+	}
+	if s.plugins == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "message": "插件系统未启用"}, nil)
+		return
+	}
+	modules, _, err := s.packages.ScanMods()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": "扫描插件目录失败：" + err.Error()}, nil)
+		return
+	}
+	state := map[string]string{}
+	if s.store != nil {
+		loaded, loadErr := s.store.Load()
+		if loadErr != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "message": "读取插件开关失败：" + loadErr.Error()}, nil)
+			return
+		}
+		state = loaded
+	}
+	status := s.plugins.Reload(modules, func(m plugin.Module) bool { return plugin.IsEnabled(state, m) })
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "status": status, "serverRoutes": s.plugins.StatusFor(modules),
+	}, nil)
+}
+
 // handlePluginOpenFolder 是让服务进程唤起本机程序的特权操作：只限本机，
 // 且只认 ?id=<插件id> 或 ?dir=1，不把任意路径交给 shell。
 func (s *Server) handlePluginOpenFolder(w http.ResponseWriter, r *http.Request) {

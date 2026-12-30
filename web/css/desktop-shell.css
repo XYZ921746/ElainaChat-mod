@@ -1,0 +1,146 @@
+/* 桌面壳（WebView2）专用外观：无边框窗口把系统标题栏换成页内控件。
+   默认不显示；只有 desktop-shell.js 在壳内给 html 挂上 desktop-shell 类后才生效。 */
+
+html.rd #desktopWindowControls { display: none; }
+
+html.rd.desktop-shell #desktopWindowControls {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    order: 9999;
+    height: 32px;
+    margin-left: 2px;
+    padding-left: 6px;
+    border-left: 1px solid var(--rd-border);
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+html.rd.desktop-shell #desktopWindowControls button {
+    appearance: none;
+    -webkit-appearance: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--rd-text-2);
+    cursor: pointer;
+    transition: background-color .14s ease, color .14s ease;
+}
+
+html.rd.desktop-shell #desktopWindowControls button svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+    pointer-events: none;
+}
+
+html.rd.desktop-shell #desktopWindowControls button:hover {
+    background: var(--rd-hover);
+    color: var(--rd-text);
+}
+
+html.rd.desktop-shell #desktopWindowControls button:active { background: var(--rd-active); }
+html.rd.desktop-shell #desktopWindowControls button:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 1px; }
+
+html.rd.desktop-shell #winMaxBtn .win-icon-restore { display: none; }
+html.rd.desktop-shell #winMaxBtn.is-maximized .win-icon-max { display: none; }
+html.rd.desktop-shell #winMaxBtn.is-maximized .win-icon-restore { display: block; }
+
+html.rd.desktop-shell #winCloseBtn:hover { background: #e81123; color: #fff; }
+html.rd.desktop-shell #winCloseBtn:active { background: #c50f1f; color: #fff; }
+
+/* 无边框窗口依靠 5px 的边缘热区承接拖拽缩放：与系统边框同宽，不遮住页面主体。 */
+html.rd.desktop-shell .desktop-resize-handle {
+    position: fixed;
+    z-index: 2147483000;
+    -webkit-user-select: none;
+    user-select: none;
+}
+html.rd.desktop-shell .desktop-resize-handle[data-dir="n"] { top: 0; left: 6px; right: 6px; height: 5px; cursor: ns-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="s"] { bottom: 0; left: 6px; right: 6px; height: 5px; cursor: ns-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="w"] { top: 6px; bottom: 6px; left: 0; width: 5px; cursor: ew-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="e"] { top: 6px; bottom: 6px; right: 0; width: 5px; cursor: ew-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="nw"] { top: 0; left: 0; width: 6px; height: 6px; cursor: nwse-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="ne"] { top: 0; right: 0; width: 6px; height: 6px; cursor: nesw-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="sw"] { bottom: 0; left: 0; width: 6px; height: 6px; cursor: nesw-resize; }
+html.rd.desktop-shell .desktop-resize-handle[data-dir="se"] { bottom: 0; right: 0; width: 6px; height: 6px; cursor: nwse-resize; }
+
+html.rd.desktop-shell.desktop-maximized .desktop-resize-handle { display: none; }
+
+html.rd.desktop-shell #chatHeader {
+    -webkit-user-select: none;
+    user-select: none;
+}
+html.rd.desktop-shell #chatHeader input,
+html.rd.desktop-shell #chatHeader textarea {
+    -webkit-user-select: text;
+    user-select: text;
+}
+
+/* MyGo 壳的拖拽区与排除项：自定义属性由 MyGo 读取，浏览器里没有任何效果。
+   顶栏与侧栏标题区作为拖拽区（按钮等交互元素由 MyGo 和下面的 no-drag 排除）；
+   最大化时摘掉拖拽区，改由 desktop-shell.js 按指针位移还原并移动窗口
+   （MyGo 原生拖动区在 Windows 最大化时只还原到之前的位置、不跟随鼠标）。 */
+html.rd.desktop-shell.mygo-shell:not(.desktop-maximized) #chatHeader,
+html.rd.desktop-shell.mygo-shell:not(.desktop-maximized) #sidebarBrand { --app-region: drag; }
+html.rd.desktop-shell.mygo-shell #chatHeader button,
+html.rd.desktop-shell.mygo-shell #chatHeader a,
+html.rd.desktop-shell.mygo-shell #chatHeader input,
+html.rd.desktop-shell.mygo-shell #chatHeader textarea,
+html.rd.desktop-shell.mygo-shell #chatHeader select,
+html.rd.desktop-shell.mygo-shell #chatHeader [contenteditable="true"],
+html.rd.desktop-shell.mygo-shell #chatHeader #headerModSlot,
+html.rd.desktop-shell.mygo-shell #chatHeader #announcePanel,
+html.rd.desktop-shell.mygo-shell #sidebarBrand button {
+    --app-region: no-drag;
+}
+
+/* 顶栏卷起后子项会收起（layout-full.css），窗口控制需要留在窗口右上角可点。 */
+html.rd.desktop-shell.rd-topbar-hidden #mainContent > header > #desktopWindowControls {
+    position: fixed;
+    top: 10px;
+    right: 16px;
+    z-index: 60;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+@media (min-width: 981px) {
+    /* 顶栏卷起后保留一条 16px 的透明拖拽条：否则顶栏高度归零，窗口没有可抓取的位置。 */
+    html.rd.desktop-shell.rd-topbar-hidden #mainContent > header {
+        flex: 0 0 16px !important;
+        min-height: 16px !important;
+        height: 16px !important;
+        background: transparent !important;
+        --app-region: drag;
+    }
+}
+
+@media (max-width: 980px) {
+    html.rd.desktop-shell #desktopWindowControls {
+        height: 30px;
+        margin-left: 0;
+        padding-left: 4px;
+        gap: 0;
+    }
+    html.rd.desktop-shell #desktopWindowControls button {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+    }
+    html.rd.desktop-shell #desktopWindowControls button svg {
+        width: 14px;
+        height: 14px;
+    }
+    html.rd.desktop-shell.rd-topbar-hidden #mainContent > header > #desktopWindowControls {
+        top: 6px;
+        right: 10px;
+    }
+}

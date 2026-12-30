@@ -23,10 +23,12 @@ web/live2d/models/*
 #   dist/Windows/   桌面壳源码 —— **入库**（壳源码 shell/ 与打包建议 README.md）；
 #                   下载的工具链 tools\ 与产物 out\ 留在本机。打包脚本不入仓库，
 #                   怎么打包由 fork 者自行决定（见各 README 的打包建议）。
+#   dist/Desktop/   跨平台桌面壳源码（Go + MyGo）—— **入库**（shell/ 与 README.md）。
 dist/*
 !dist/README.md
 !dist/Android/
 !dist/Windows/
+!dist/Desktop/
 !dist/Docker/
 dist/Windows/*
 !dist/Windows/README.md

@@ -629,7 +629,9 @@ async function caseModIdentity(c) {
                 const av = readFileSync(path.join(MODS, avDirName, 'index.js'), 'utf8');
                 c.ok(/host\.assetBase|assetUrl/.test(av),
                     '★ elaina-avatar 用宿主给的 assetBase 解析资源（不写死目录名）');
-                c.ok(/window\.ElainaAvatar/.test(av), 'elaina-avatar 仍暴露 ElainaAvatar 接口给依赖方');
+                c.ok(!/window\.ElainaAvatar\s*=/.test(stripComments(av))
+                    && /fromText/.test(av) && /\bsrc\b/.test(av),
+                    'elaina-avatar 由工厂导出 api（src / fromText）供 host.require 取用，不挂 window.ElainaAvatar 全局');
             }
         }
     } finally {
@@ -2306,7 +2308,7 @@ async function caseLegacyStorageMigration(c) {
 
 // 7. 服务端半边启用门禁：停用的插件不装载、总开关关闭时全部不装载、已装载成功不误报需重启。
 // 原锚在已删除的 server/mod-server.mjs（createModServer 白盒 loadAll/status/_routes）；改锚 Go 服务端：
-// 启用状态经 ELAINA_PLUGIN_STATE_FILE 下发（Go 只在启动时装载一次路由，"需重启"语义因此成立），
+// 启用状态经 ELAINA_PLUGIN_STATE_FILE 下发（启动时只装载一次路由；插件页切换时另有 /api/plugins/reload 显式重载，"需重启"语义仍用于新装/声明变化），
 // 门禁结论从 /api/plugins 的 serverRoutes（装载状态）与路由是否真的可达（404/200）两侧断言。
 async function caseModServerGate(c) {
     const tmp = tempDirFactory('elaina-modgate-');

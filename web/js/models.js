@@ -15,11 +15,17 @@ function modelsEndpointFor(baseUrl, apiFormat) {
 
 function parseModelList(payload) {
     const raw = Array.isArray(payload?.data) ? payload.data : [];
-    return raw
-        .map(item => (typeof item === 'string' ? item : item?.id))
-        .filter(Boolean)
-        .map(String)
-        .sort((a, b) => a.localeCompare(b));
+    const models = [];
+    const names = {};
+    for (const item of raw) {
+        const id = typeof item === 'string' ? item : (item && typeof item === 'object' ? item.id : null);
+        if (!id) continue;
+        const text = String(id);
+        models.push(text);
+        if (item && typeof item === 'object' && typeof item.display_name === 'string') names[text] = item.display_name;
+    }
+    models.sort((a, b) => a.localeCompare(b));
+    return { models, modelNames: normalizeModelNames(names) };
 }
 
 /* 端点规则必须留在前端：它得与对话地址同源（…/messages → …/models），而对话协议目前还在前端。
@@ -43,7 +49,7 @@ async function fetchModelList(baseUrl, apiKey, apiFormat, { providerId = '', for
     }
     const models = Array.isArray(result.payload?.models) ? result.payload.models : [];
     if (!models.length) throw new Error('接口未返回模型列表（data 为空），可能该服务不支持 /models');
-    return models;
+    return { models, modelNames: normalizeModelNames(result.payload?.modelNames) };
 }
 
 /** 把服务端的失败码与证据拼成给用户看的排错文案（码 → 怎么办；证据 → 具体该试什么）。 */

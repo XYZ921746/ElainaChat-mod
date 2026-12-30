@@ -107,6 +107,6 @@ keyAlias / keyPassword`），它们都被 `.gitignore` 排除——**不要提�
 
 1. 打开 APK 的设置页。
 2. 选择 API 格式（OpenAI 兼容、Anthropic、Gemini 或 Ollama）并填写自己的 Key；
-   如需语音，可切换 MiniMax、豆包或阿里千问 Qwen-TTS 并填写对应凭据与音色。
+   如需语音，可在「模型 → 文字转语音」添加 MiMo、MiniMax、Qwen-TTS、OpenAI、Groq 或硅基流动等服务及对应凭据与音色。
 3. 默认使用所选格式的官方地址，也可以填写用户自己的自定义 Base URL。
-4. 如需 Android 语音输入，可选择阿里百炼并填写自己的 DashScope Key。
+4. 如需 Android 语音输入，可在「模型 → 语音转文字」添加阿里百炼、小米 MiMo 或 OpenAI 兼容 Whisper 服务并填写 Key。
